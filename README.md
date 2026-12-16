@@ -15,7 +15,8 @@ This is an independent interoperability implementation written from the protocol
 | Host mode, key / screen images, key colour, backlight | tested on hardware, including from a fresh plug-in |
 | Background service `modhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
 | Base / knob / slider LEDs | knob brightness tested by read-back; colour and mode untested |
-| Tray icon, settings window, autostart, installer | not started |
+| Tray icon, start with Windows, config reload | tray tested on hardware; start with Windows untested |
+| Settings window, installer | not started |
 | Firmware update | will not be implemented |
 
 ## Build
@@ -36,14 +37,28 @@ target-dir = "C:/path/outside/the/sandbox"
 
 ## Running the service
 
-Quit the vendor MasterHUB app first (including its tray icon): it takes the screens back.
+Quit the vendor MasterHUB app first (including its tray icon), and turn off its entry in Task
+Manager → Startup apps: it takes the screens back.
 
 ```powershell
-modhubd --config examples\config.toml
+modhubd
 ```
 
-Without `--config` it reads `%APPDATA%\modhub\config.toml`. [`examples/config.toml`](examples/config.toml)
-documents every option. Press Ctrl+C to stop: the screens go back to their stored logo.
+`modhubd` runs in the notification area. Its menu shows how many modules are connected and has:
+
+- **Profile**: switch profiles.
+- **Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
+  picked up on their own within a second; a config with errors is ignored and the old one kept,
+  with the reason in the log.
+- **Open log**: `%LOCALAPPDATA%\modhub\modhubd.log` (or `--log <file>`).
+- **Start with Windows**: adds or removes `modhub` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from.
+- **Quit**: the screens go back to their stored logo.
+
+Without `--config` it reads `%APPDATA%\modhub\config.toml`, and writes a starter copy of
+[`examples/config.toml`](examples/config.toml) there on first run; that file documents every
+option. Only one copy runs at a time. `--no-tray` runs without the icon (stop with Ctrl+C); run
+from a terminal, it prints its log there too.
 
 - Keys are numbered 0..14 row by row from the top-left; knobs are `left`, `middle`, `right`;
   wheels are `left`, `right`. Turn bindings follow the direction for `volume` and `scroll`, or take
@@ -75,7 +90,8 @@ cargo run -p modhub-cli -- led-brightness knobs 255 100
 - `crates/modhub-proto`: device table, packet encoders/decoders, HID descriptor parser. Pure, unit-tested.
 - `crates/modhub-device`: `hidapi` I/O and image preparation.
 - `crates/modhub-cli`: the `modhub` command-line tool.
-- `crates/modhub-daemon`: `modhubd`, the background service (config, actions, rendering, Core Audio volume).
+- `crates/modhub-daemon`: `modhubd`, the background service (config, actions, rendering, Core Audio volume,
+  tray icon, start with Windows).
 
 ## Licence
 

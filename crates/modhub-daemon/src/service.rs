@@ -1,0 +1,488 @@
+//! The device loop: owns the modules, draws the active profile, turns input into actions.
+//!
+//! Runs on its own thread. The tray (or Ctrl+C) talks to it through [`Command`]s and a stop
+//! flag; it reports back through [`Status`] updates.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::Context;
+use image::DynamicImage;
+use modhub_device::{Module, imaging};
+use modhub_proto::input::{Dir, Event};
+use modhub_proto::{Family, Model};
+
+use crate::actions::{Effect, Runner};
+use crate::config::{Action, Color, Config, KnobPos, Profile, Screen, WheelSide};
+use crate::log;
+use crate::render::Renderer;
+
+pub const DEFAULT_KEY_BG: Color = Color([0, 0, 0]);
+pub const DEFAULT_FG: Color = Color([255, 255, 255]);
+const JPEG_QUALITY: u8 = 90;
+
+/// Requests from the tray.
+#[derive(Debug)]
+pub enum Command {
+    SwitchProfile(String),
+    Reload,
+}
+
+/// What the tray shows.
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub profiles: Vec<String>,
+    pub active: String,
+    pub modules: usize,
+    /// The last config reload failed with this message (the previous config stays in use).
+    pub error: Option<String>,
+}
+
+/// How the service is controlled from outside its thread.
+pub struct Control {
+    pub stop: Arc<AtomicBool>,
+    pub commands: Receiver<Command>,
+    pub status: Sender<Status>,
+    pub exit_after: Option<Duration>,
+}
+
+/// One opened module and what the service remembers about it.
+struct Attached {
+    module: Module,
+    /// Keypad: key state from the previous report, to fire on press only.
+    held: [bool; 15],
+    /// Dial: the volume state currently drawn, if the screen shows volume.
+    shown_volume: Option<(u8, bool)>,
+}
+
+impl Attached {
+    fn label(&self) -> String {
+        format!(
+            "{} [{}]",
+            self.module.model.name(),
+            self.module.serial.as_deref().unwrap_or("-")
+        )
+    }
+}
+
+pub struct Service {
+    cfg: Config,
+    config_path: PathBuf,
+    config_mtime: Option<SystemTime>,
+    config_error: Option<String>,
+    renderer: Renderer,
+    runner: Runner,
+    active: usize,
+    mods: Vec<Attached>,
+}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+impl Service {
+    pub fn new(cfg: Config, config_path: PathBuf) -> anyhow::Result<Self> {
+        let renderer = Renderer::new(cfg.font.as_deref())?;
+        let active = cfg.start_profile();
+        Ok(Self {
+            runner: Runner::new()?,
+            config_mtime: mtime(&config_path),
+            config_path,
+            config_error: None,
+            cfg,
+            renderer,
+            active,
+            mods: Vec::new(),
+        })
+    }
+
+    fn profile(&self) -> &Profile {
+        &self.cfg.profiles[self.active]
+    }
+
+    fn status(&self) -> Status {
+        Status {
+            profiles: self.cfg.profiles.iter().map(|p| p.name.clone()).collect(),
+            active: self.profile().name.clone(),
+            modules: self.mods.len(),
+            error: self.config_error.clone(),
+        }
+    }
+
+    pub fn run(mut self, ctl: Control) -> anyhow::Result<()> {
+        let mut api = modhub_device::api()?;
+        log!("profile: {}", self.profile().name);
+        let _ = ctl.status.send(self.status());
+
+        let started = Instant::now();
+        let mut last_scan: Option<Instant> = None;
+        let mut last_volume_poll = Instant::now();
+        let mut last_config_check = Instant::now();
+        while !ctl.stop.load(Ordering::SeqCst)
+            && ctl.exit_after.is_none_or(|d| started.elapsed() < d)
+        {
+            let before = (self.mods.len(), self.active);
+            if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                last_scan = Some(Instant::now());
+                self.attach_new(&mut api);
+            }
+            self.poll_input();
+            while let Ok(cmd) = ctl.commands.try_recv() {
+                match cmd {
+                    Command::SwitchProfile(name) => self.switch_profile(&name),
+                    Command::Reload => self.reload(&ctl.status),
+                }
+            }
+            if last_config_check.elapsed() >= Duration::from_secs(1) {
+                last_config_check = Instant::now();
+                if mtime(&self.config_path) != self.config_mtime {
+                    log!("config file changed");
+                    self.reload(&ctl.status);
+                }
+            }
+            if last_volume_poll.elapsed() >= Duration::from_millis(400) {
+                last_volume_poll = Instant::now();
+                self.refresh_volume_screens(false);
+            }
+            if (self.mods.len(), self.active) != before {
+                let _ = ctl.status.send(self.status());
+            }
+            if self.mods.is_empty() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        log!("stopping: handing the screens back");
+        for a in &self.mods {
+            if a.module.model.family() != Family::M0 {
+                let _ = a.module.set_host_mode(false);
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-read the config file. On error keep the current config and report the problem.
+    fn reload(&mut self, status: &Sender<Status>) {
+        self.config_mtime = mtime(&self.config_path);
+        let loaded = Config::load(&self.config_path)
+            .and_then(|cfg| Ok((Renderer::new(cfg.font.as_deref())?, cfg)));
+        match loaded {
+            Ok((renderer, cfg)) => {
+                let keep = self.profile().name.clone();
+                self.active = cfg.index_of(&keep).unwrap_or_else(|| cfg.start_profile());
+                self.cfg = cfg;
+                self.renderer = renderer;
+                self.config_error = None;
+                log!("config reloaded; profile: {}", self.profile().name);
+                self.setup_all();
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                log!("config not reloaded: {msg}");
+                self.config_error = Some(msg);
+            }
+        }
+        let _ = status.send(self.status());
+    }
+
+    /// Open modules that appeared since the last scan and set them up for the active profile.
+    fn attach_new(&mut self, api: &mut modhub_device::HidApi) {
+        let found = match modhub_device::rescan(api) {
+            Ok(f) => f,
+            Err(e) => {
+                log!("scanning for modules: {e}");
+                return;
+            }
+        };
+        for f in found {
+            // A module still being enumerated reports an empty serial; wait for the next scan.
+            if f.serial.as_deref().is_none_or(str::is_empty) {
+                continue;
+            }
+            if self
+                .mods
+                .iter()
+                .any(|a| a.module.model == f.model && a.module.serial == f.serial)
+            {
+                continue;
+            }
+            let Ok(module) = Module::open(api, &f) else {
+                continue;
+            };
+            let mut a = Attached {
+                module,
+                held: [false; 15],
+                shown_volume: None,
+            };
+            log!("connected: {}", a.label());
+            if let Err(e) = self.setup(&mut a) {
+                log!("setting up {}: {e:#}", a.label());
+            }
+            self.mods.push(a);
+        }
+    }
+
+    fn setup_all(&mut self) {
+        let mut mods = std::mem::take(&mut self.mods);
+        for a in &mut mods {
+            if let Err(e) = self.setup(a) {
+                log!("setting up {}: {e:#}", a.label());
+            }
+        }
+        self.mods = mods;
+    }
+
+    /// Put a module into the state the active profile describes.
+    fn setup(&self, a: &mut Attached) -> anyhow::Result<()> {
+        let p = self.profile();
+        let m = &a.module;
+        match m.model {
+            Model::Keypad15 => {
+                m.set_host_mode(true)?;
+                m.set_backlight(p.keypad.backlight.unwrap_or(100))?;
+                let screen = match &p.keypad.screen {
+                    Some(path) => imaging::load(path)
+                        .with_context(|| format!("loading {}", path.display()))?,
+                    None => DynamicImage::ImageRgb8(image::RgbImage::new(
+                        imaging::KEYPAD_SCREEN.0,
+                        imaging::KEYPAD_SCREEN.1,
+                    )),
+                };
+                m.show_screen_jpeg(&imaging::to_jpeg(
+                    &screen,
+                    imaging::KEYPAD_SCREEN,
+                    JPEG_QUALITY,
+                )?)?;
+                for key in 0..15u8 {
+                    let face = key_face(&self.renderer, p, key)?;
+                    m.show_key_jpeg(key, &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?)?;
+                }
+            }
+            Model::DialEncoder => {
+                m.set_host_mode(true)?;
+                m.set_backlight(p.dial.backlight.unwrap_or(100))?;
+                a.shown_volume = None;
+                match &p.dial.screen {
+                    Some(Screen::Volume) => {
+                        let state = self.current_volume();
+                        self.draw_volume(a, state)?;
+                    }
+                    Some(Screen::Image(path)) => {
+                        let img = imaging::load(path)
+                            .with_context(|| format!("loading {}", path.display()))?;
+                        a.module.show_screen_jpeg(&imaging::to_jpeg(
+                            &img,
+                            imaging::DIAL_SCREEN,
+                            JPEG_QUALITY,
+                        )?)?;
+                    }
+                    None => {
+                        let black = DynamicImage::ImageRgb8(image::RgbImage::new(240, 240));
+                        a.module.show_screen_jpeg(&imaging::to_jpeg(
+                            &black,
+                            imaging::DIAL_SCREEN,
+                            JPEG_QUALITY,
+                        )?)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn current_volume(&self) -> Option<(u8, bool)> {
+        self.runner.volume().and_then(|v| v.get().ok())
+    }
+
+    fn draw_volume(&self, a: &mut Attached, state: Option<(u8, bool)>) -> anyhow::Result<()> {
+        let (level, muted) = state.unwrap_or((0, true));
+        let img = DynamicImage::ImageRgb8(self.renderer.volume_screen(
+            imaging::DIAL_SCREEN,
+            level,
+            muted,
+        ));
+        a.module
+            .show_screen_jpeg(&imaging::to_jpeg(&img, imaging::DIAL_SCREEN, JPEG_QUALITY)?)?;
+        a.shown_volume = Some((level, muted));
+        Ok(())
+    }
+
+    /// Redraw dial screens that show the volume, if it changed (or always, with `force`).
+    fn refresh_volume_screens(&mut self, force: bool) {
+        if self.profile().dial.screen != Some(Screen::Volume) {
+            return;
+        }
+        let Some(state) = self.current_volume() else {
+            return;
+        };
+        let mut mods = std::mem::take(&mut self.mods);
+        for a in mods
+            .iter_mut()
+            .filter(|a| a.module.model == Model::DialEncoder)
+        {
+            if (force || a.shown_volume != Some(state))
+                && let Err(e) = self.draw_volume(a, Some(state))
+            {
+                log!("drawing volume on {}: {e:#}", a.label());
+            }
+        }
+        self.mods = mods;
+    }
+
+    /// Read whatever input is waiting on each module and act on it.
+    fn poll_input(&mut self) {
+        let mut lost = Vec::new();
+        let mut todo: Vec<Action> = Vec::new();
+        for (i, a) in self.mods.iter_mut().enumerate() {
+            match a.module.read_events(5) {
+                Ok(Some((_, events))) => {
+                    for e in events {
+                        todo.extend(bindings(&self.cfg.profiles[self.active], a, &e));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    log!("disconnected: {} ({e})", a.label());
+                    lost.push(i);
+                }
+            }
+        }
+        for i in lost.into_iter().rev() {
+            self.mods.remove(i);
+        }
+        for action in todo {
+            self.act(&action);
+        }
+    }
+
+    fn act(&mut self, action: &Action) {
+        match self.runner.run(action) {
+            Ok(Effect::None) => {}
+            Ok(Effect::VolumeChanged) => self.refresh_volume_screens(false),
+            Ok(Effect::SwitchProfile(name)) => self.switch_profile(&name),
+            Err(e) => log!("{action:?}: {e:#}"),
+        }
+    }
+
+    fn switch_profile(&mut self, name: &str) {
+        let Some(i) = self.cfg.index_of(name) else {
+            return;
+        };
+        self.active = i;
+        log!("profile: {name}");
+        self.setup_all();
+    }
+}
+
+/// The face of `key` under profile `p`.
+pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<DynamicImage> {
+    let b = p.key(key);
+    let bg = b
+        .and_then(|b| b.color)
+        .or(p.keypad.key_color)
+        .unwrap_or(DEFAULT_KEY_BG);
+    let fg = b
+        .and_then(|b| b.text_color)
+        .or(p.keypad.text_color)
+        .unwrap_or(DEFAULT_FG);
+    let image = match b.and_then(|b| b.image.as_ref()) {
+        Some(path) => {
+            Some(imaging::load(path).with_context(|| format!("loading {}", path.display()))?)
+        }
+        None => None,
+    };
+    let label = b.and_then(|b| b.label.as_deref());
+    Ok(DynamicImage::ImageRgb8(renderer.key_face(
+        imaging::KEY,
+        bg,
+        image.as_ref(),
+        label,
+        fg,
+    )))
+}
+
+/// The actions one input event triggers under profile `p`.
+fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Action> {
+    let mut out = Vec::new();
+    match e {
+        Event::Keys(state) => {
+            for (i, (&now, was)) in state.iter().zip(a.held.iter_mut()).enumerate() {
+                if now
+                    && !*was
+                    && let Some(action) = p.key(i as u8).and_then(|k| k.action.clone())
+                {
+                    out.push(action);
+                }
+                *was = now;
+            }
+        }
+        Event::DialTurn(dir) => {
+            out.extend(p.dial.turn.as_ref().map(|t| t.action(*dir == Dir::Right)))
+        }
+        Event::DialPress => out.extend(p.dial.press.clone()),
+        Event::KnobTurn { index, dir } => {
+            let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
+            out.extend(
+                knob.and_then(|k| k.turn.as_ref())
+                    .map(|t| t.action(*dir == Dir::Right)),
+            );
+        }
+        Event::KnobPress { index } => {
+            let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
+            out.extend(knob.and_then(|k| k.press.clone()));
+        }
+        Event::Wheel { index, down } => {
+            let wheel = WheelSide::from_index(*index).and_then(|s| p.wheels.get(&s));
+            out.extend(wheel.and_then(|w| w.turn.as_ref()).map(|t| t.action(*down)));
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `--preview`: write every profile's faces and screens as PNGs.
+pub fn preview(cfg: &Config, dir: &Path) -> anyhow::Result<()> {
+    let renderer = Renderer::new(cfg.font.as_deref())?;
+    std::fs::create_dir_all(dir)?;
+    for p in &cfg.profiles {
+        // One sheet per profile: the 3 × 5 keys as they sit on the pad, 8 px apart.
+        let (kw, kh) = imaging::KEY;
+        let gap = 8;
+        let mut sheet = image::RgbImage::from_pixel(
+            5 * kw + 6 * gap,
+            3 * kh + 4 * gap,
+            image::Rgb([90, 90, 90]),
+        );
+        for key in 0..15u8 {
+            let face = key_face(&renderer, p, key)?.to_rgb8();
+            let (col, row) = (key as u32 % 5, key as u32 / 5);
+            image::imageops::overlay(
+                &mut sheet,
+                &face,
+                (gap + col * (kw + gap)) as i64,
+                (gap + row * (kh + gap)) as i64,
+            );
+        }
+        let out = dir.join(format!("{}-keys.png", p.name));
+        sheet.save(&out)?;
+        log!("wrote {}", out.display());
+        if p.dial.screen == Some(Screen::Volume) {
+            for (level, muted) in [(42, false), (42, true)] {
+                let out = dir.join(format!(
+                    "{}-dial-{level}{}.png",
+                    p.name,
+                    if muted { "-muted" } else { "" }
+                ));
+                renderer
+                    .volume_screen(imaging::DIAL_SCREEN, level, muted)
+                    .save(&out)?;
+                log!("wrote {}", out.display());
+            }
+        }
+    }
+    Ok(())
+}

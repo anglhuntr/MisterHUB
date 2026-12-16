@@ -2,28 +2,37 @@
 //!
 //! Owns the MasterHUB modules: puts screen modules under host control when they appear, draws
 //! the active profile's key faces and screens, turns presses and turns into actions, and hands
-//! the screens back to their stored content on exit (Ctrl+C).
+//! the screens back to their stored content when it stops. Lives in the notification area.
+
+// A tray app: no console window of its own. When started from a terminal it attaches to that
+// terminal's console so its output still shows.
+#![windows_subsystem = "windows"]
 
 mod actions;
+mod autostart;
 mod config;
+mod logging;
 mod render;
+mod service;
+mod tray;
 mod volume;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use clap::Parser;
-use image::DynamicImage;
-use modhub_device::{Module, imaging};
-use modhub_proto::Model;
-use modhub_proto::input::{Dir, Event};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::core::{HSTRING, w};
 
-use actions::{Effect, Runner};
-use config::{Action, Color, Config, KnobPos, Profile, Screen, WheelSide};
-use render::Renderer;
+use config::Config;
+use service::{Control, Service};
 
 #[derive(Parser)]
 #[command(
@@ -31,426 +40,152 @@ use render::Renderer;
     about = "modhub background service for Cooler Master MasterHUB modules"
 )]
 struct Args {
-    /// Config file [default: %APPDATA%\modhub\config.toml]
+    /// Config file [default: %APPDATA%\modhub\config.toml, created on first run]
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Log file [default: %LOCALAPPDATA%\modhub\modhubd.log]
+    #[arg(long)]
+    log: Option<PathBuf>,
+    /// Run without the tray icon (stop with Ctrl+C).
+    #[arg(long)]
+    no_tray: bool,
     /// Render every profile's key faces and screens as PNG files into this folder, then exit.
     #[arg(long, value_name = "DIR")]
     preview: Option<PathBuf>,
-    /// Stop cleanly after this many seconds, as if Ctrl+C had been pressed (for testing).
+    /// Stop cleanly after this many seconds (for testing).
     #[arg(long, value_name = "SECS")]
     exit_after: Option<u64>,
 }
 
-const DEFAULT_KEY_BG: Color = Color([0, 0, 0]);
-const DEFAULT_FG: Color = Color([255, 255, 255]);
-const JPEG_QUALITY: u8 = 90;
+/// Whether a console is attached, i.e. whether errors can be printed instead of shown in a box.
+static HAS_CONSOLE: AtomicBool = AtomicBool::new(false);
 
-fn main() -> anyhow::Result<()> {
+const STARTER_CONFIG: &str = include_str!("../../../examples/config.toml");
+
+fn main() {
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
+        HAS_CONSOLE.store(true, Ordering::SeqCst);
+    }
     let args = Args::parse();
-    let path = match args.config.or_else(Config::default_path) {
+    if let Err(e) = run(args) {
+        let msg = format!("{e:#}");
+        log!("error: {msg}");
+        if !HAS_CONSOLE.load(Ordering::SeqCst) {
+            unsafe {
+                MessageBoxW(
+                    None,
+                    &HSTRING::from(msg),
+                    w!("modhub"),
+                    MB_ICONERROR | MB_OK,
+                );
+            }
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run(args: Args) -> anyhow::Result<()> {
+    let log_path = args.log.clone().or_else(logging::default_path);
+    if let Some(p) = &log_path
+        && let Err(e) = logging::init(p)
+    {
+        log!("cannot write the log file {}: {e}", p.display());
+    }
+
+    let explicit = match &args.config {
+        Some(p) => Some(std::path::absolute(p)?),
+        None => None,
+    };
+    let path = match explicit.clone().or_else(Config::default_path) {
         Some(p) => p,
         None => bail!("no --config given and %APPDATA% is not set"),
     };
+    if explicit.is_none() && !path.exists() {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, STARTER_CONFIG)
+            .with_context(|| format!("writing a starter config to {}", path.display()))?;
+        log!("wrote a starter config to {}", path.display());
+    }
     let cfg = Config::load(&path)?;
-    let renderer = Renderer::new(cfg.font.as_deref())?;
-    if let Some(dir) = args.preview {
-        return preview(&cfg, &renderer, &dir);
-    }
-    println!("modhubd: config {}", path.display());
-    Service::new(cfg, renderer)?.run(args.exit_after.map(Duration::from_secs))
-}
-
-/// One opened module and what the service remembers about it.
-struct Attached {
-    module: Module,
-    /// Keypad: key state from the previous report, to fire on press only.
-    held: [bool; 15],
-    /// Dial: the volume state currently drawn, if the screen shows volume.
-    shown_volume: Option<(u8, bool)>,
-}
-
-impl Attached {
-    fn label(&self) -> String {
-        format!(
-            "{} [{}]",
-            self.module.model.name(),
-            self.module.serial.as_deref().unwrap_or("-")
-        )
-    }
-}
-
-struct Service {
-    cfg: Config,
-    renderer: Renderer,
-    runner: Runner,
-    active: usize,
-    mods: Vec<Attached>,
-}
-
-impl Service {
-    fn new(cfg: Config, renderer: Renderer) -> anyhow::Result<Self> {
-        let active = cfg.start_profile();
-        Ok(Self {
-            runner: Runner::new()?,
-            cfg,
-            renderer,
-            active,
-            mods: Vec::new(),
-        })
-    }
-
-    fn profile(&self) -> &Profile {
-        &self.cfg.profiles[self.active]
-    }
-
-    fn run(mut self, exit_after: Option<Duration>) -> anyhow::Result<()> {
-        let stop = Arc::new(AtomicBool::new(false));
-        {
-            let stop = stop.clone();
-            ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst))
-                .context("installing the Ctrl+C handler")?;
+    if let Some(dir) = &args.preview {
+        service::preview(&cfg, dir)?;
+        for size in [32, 128] {
+            let out = dir.join(format!("tray-icon-{size}.png"));
+            image::RgbaImage::from_raw(size, size, tray::icon_rgba(size))
+                .context("icon buffer")?
+                .save(&out)?;
+            log!("wrote {}", out.display());
         }
-        let mut api = modhub_device::api()?;
-        println!("profile: {}", self.profile().name);
-        println!("running; press Ctrl+C to stop");
+        return Ok(());
+    }
 
-        let mut last_scan: Option<Instant> = None;
-        let mut last_volume_poll = Instant::now();
-        let started = Instant::now();
-        while !stop.load(Ordering::SeqCst) && exit_after.is_none_or(|d| started.elapsed() < d) {
-            if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-                last_scan = Some(Instant::now());
-                self.attach_new(&mut api);
-            }
-            self.poll_input();
-            if last_volume_poll.elapsed() >= Duration::from_millis(400) {
-                last_volume_poll = Instant::now();
-                self.refresh_volume_screens(false);
-            }
-            if self.mods.is_empty() {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
+    let _instance = single_instance()?;
+    log!(
+        "modhubd {} starting; config {}",
+        env!("CARGO_PKG_VERSION"),
+        path.display()
+    );
 
-        println!("stopping: handing the screens back");
-        for a in &self.mods {
-            if a.module.model.family() != modhub_proto::Family::M0 {
-                let _ = a.module.set_host_mode(false);
-            }
-        }
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        // Only reachable with a console attached; harmless otherwise.
+        let _ = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst));
+    }
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (status_tx, status_rx) = mpsc::channel();
+    let worker = {
+        let stop = stop.clone();
+        let path = path.clone();
+        let exit_after = args.exit_after.map(Duration::from_secs);
+        std::thread::Builder::new()
+            .name("service".into())
+            .spawn(move || {
+                let result = Service::new(cfg, path).and_then(|s| {
+                    s.run(Control {
+                        stop: stop.clone(),
+                        commands: cmd_rx,
+                        status: status_tx,
+                        exit_after,
+                    })
+                });
+                // Whatever ended the service ends the tray too.
+                stop.store(true, Ordering::SeqCst);
+                result
+            })?
+    };
+
+    let tray_result = if args.no_tray {
         Ok(())
-    }
-
-    /// Open modules that appeared since the last scan and set them up for the active profile.
-    fn attach_new(&mut self, api: &mut modhub_device::HidApi) {
-        let found = match modhub_device::rescan(api) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("scanning for modules: {e}");
-                return;
-            }
-        };
-        for f in found {
-            // A module still being enumerated reports an empty serial; wait for the next scan.
-            if f.serial.as_deref().is_none_or(str::is_empty) {
-                continue;
-            }
-            if self
-                .mods
-                .iter()
-                .any(|a| a.module.model == f.model && a.module.serial == f.serial)
-            {
-                continue;
-            }
-            let Ok(module) = Module::open(api, &f) else {
-                continue;
-            };
-            let mut a = Attached {
-                module,
-                held: [false; 15],
-                shown_volume: None,
-            };
-            println!("connected: {}", a.label());
-            if let Err(e) = self.setup(&mut a) {
-                eprintln!("setting up {}: {e:#}", a.label());
-            }
-            self.mods.push(a);
-        }
-    }
-
-    /// Put a module into the state the active profile describes.
-    fn setup(&self, a: &mut Attached) -> anyhow::Result<()> {
-        let p = self.profile();
-        let m = &a.module;
-        match m.model {
-            Model::Keypad15 => {
-                m.set_host_mode(true)?;
-                m.set_backlight(p.keypad.backlight.unwrap_or(100))?;
-                let screen = match &p.keypad.screen {
-                    Some(path) => imaging::load(path)
-                        .with_context(|| format!("loading {}", path.display()))?,
-                    None => DynamicImage::ImageRgb8(image::RgbImage::new(
-                        imaging::KEYPAD_SCREEN.0,
-                        imaging::KEYPAD_SCREEN.1,
-                    )),
-                };
-                m.show_screen_jpeg(&imaging::to_jpeg(
-                    &screen,
-                    imaging::KEYPAD_SCREEN,
-                    JPEG_QUALITY,
-                )?)?;
-                for key in 0..15u8 {
-                    let face = self.key_face(p, key)?;
-                    m.show_key_jpeg(key, &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?)?;
-                }
-            }
-            Model::DialEncoder => {
-                m.set_host_mode(true)?;
-                m.set_backlight(p.dial.backlight.unwrap_or(100))?;
-                a.shown_volume = None;
-                match &p.dial.screen {
-                    Some(Screen::Volume) => {
-                        let state = self.current_volume();
-                        self.draw_volume(a, state)?;
-                    }
-                    Some(Screen::Image(path)) => {
-                        let img = imaging::load(path)
-                            .with_context(|| format!("loading {}", path.display()))?;
-                        a.module.show_screen_jpeg(&imaging::to_jpeg(
-                            &img,
-                            imaging::DIAL_SCREEN,
-                            JPEG_QUALITY,
-                        )?)?;
-                    }
-                    None => {
-                        let black = DynamicImage::ImageRgb8(image::RgbImage::new(240, 240));
-                        a.module.show_screen_jpeg(&imaging::to_jpeg(
-                            &black,
-                            imaging::DIAL_SCREEN,
-                            JPEG_QUALITY,
-                        )?)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn key_face(&self, p: &Profile, key: u8) -> anyhow::Result<DynamicImage> {
-        let b = p.key(key);
-        let bg = b
-            .and_then(|b| b.color)
-            .or(p.keypad.key_color)
-            .unwrap_or(DEFAULT_KEY_BG);
-        let fg = b
-            .and_then(|b| b.text_color)
-            .or(p.keypad.text_color)
-            .unwrap_or(DEFAULT_FG);
-        let image = match b.and_then(|b| b.image.as_ref()) {
-            Some(path) => {
-                Some(imaging::load(path).with_context(|| format!("loading {}", path.display()))?)
-            }
-            None => None,
-        };
-        let label = b.and_then(|b| b.label.as_deref());
-        Ok(DynamicImage::ImageRgb8(self.renderer.key_face(
-            imaging::KEY,
-            bg,
-            image.as_ref(),
-            label,
-            fg,
-        )))
-    }
-
-    fn current_volume(&self) -> Option<(u8, bool)> {
-        self.runner.volume().and_then(|v| v.get().ok())
-    }
-
-    fn draw_volume(&self, a: &mut Attached, state: Option<(u8, bool)>) -> anyhow::Result<()> {
-        let (level, muted) = state.unwrap_or((0, true));
-        let img = DynamicImage::ImageRgb8(self.renderer.volume_screen(
-            imaging::DIAL_SCREEN,
-            level,
-            muted,
-        ));
-        a.module
-            .show_screen_jpeg(&imaging::to_jpeg(&img, imaging::DIAL_SCREEN, JPEG_QUALITY)?)?;
-        a.shown_volume = Some((level, muted));
-        Ok(())
-    }
-
-    /// Redraw dial screens that show the volume, if it changed (or always, with `force`).
-    fn refresh_volume_screens(&mut self, force: bool) {
-        if self.profile().dial.screen != Some(Screen::Volume) {
-            return;
-        }
-        let Some(state) = self.current_volume() else {
-            return;
-        };
-        let mut mods = std::mem::take(&mut self.mods);
-        for a in mods
-            .iter_mut()
-            .filter(|a| a.module.model == Model::DialEncoder)
-        {
-            if (force || a.shown_volume != Some(state))
-                && let Err(e) = self.draw_volume(a, Some(state))
-            {
-                eprintln!("drawing volume on {}: {e:#}", a.label());
-            }
-        }
-        self.mods = mods;
-    }
-
-    /// Read whatever input is waiting on each module and act on it.
-    fn poll_input(&mut self) {
-        let mut lost = Vec::new();
-        let mut todo: Vec<Action> = Vec::new();
-        for (i, a) in self.mods.iter_mut().enumerate() {
-            match a.module.read_events(5) {
-                Ok(Some((_, events))) => {
-                    for e in events {
-                        todo.extend(bindings(&self.cfg.profiles[self.active], a, &e));
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    println!("disconnected: {} ({e})", a.label());
-                    lost.push(i);
-                }
-            }
-        }
-        for i in lost.into_iter().rev() {
-            self.mods.remove(i);
-        }
-        for action in todo {
-            self.act(&action);
-        }
-    }
-
-    fn act(&mut self, action: &Action) {
-        match self.runner.run(action) {
-            Ok(Effect::None) => {}
-            Ok(Effect::VolumeChanged) => self.refresh_volume_screens(false),
-            Ok(Effect::SwitchProfile(name)) => self.switch_profile(&name),
-            Err(e) => eprintln!("{action:?}: {e:#}"),
-        }
-    }
-
-    fn switch_profile(&mut self, name: &str) {
-        let Some(i) = self.cfg.index_of(name) else {
-            return;
-        };
-        self.active = i;
-        println!("profile: {name}");
-        let mut mods = std::mem::take(&mut self.mods);
-        for a in &mut mods {
-            if let Err(e) = self.setup(a) {
-                eprintln!("setting up {}: {e:#}", a.label());
-            }
-        }
-        self.mods = mods;
-    }
+    } else {
+        let r = tray::run(tray::TrayCtl {
+            stop: stop.clone(),
+            status: status_rx,
+            commands: cmd_tx,
+            config_path: path.clone(),
+            log_path,
+            autostart_command: autostart::command_for(explicit.as_deref())?,
+        });
+        // Leaving the tray (Quit, or an error) stops the service, which hands the screens back.
+        stop.store(true, Ordering::SeqCst);
+        r
+    };
+    let service_result = worker
+        .join()
+        .map_err(|_| anyhow!("the service thread panicked"))?;
+    log!("stopped");
+    service_result.and(tray_result)
 }
 
-/// The actions one input event triggers under profile `p`.
-fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Action> {
-    let mut out = Vec::new();
-    match e {
-        Event::Keys(state) => {
-            for (i, (&now, was)) in state.iter().zip(a.held.iter_mut()).enumerate() {
-                if now
-                    && !*was
-                    && let Some(action) = p.key(i as u8).and_then(|k| k.action.clone())
-                {
-                    out.push(action);
-                }
-                *was = now;
-            }
-        }
-        Event::DialTurn(dir) => {
-            out.extend(p.dial.turn.as_ref().map(|t| t.action(*dir == Dir::Right)))
-        }
-        Event::DialPress => out.extend(p.dial.press.clone()),
-        Event::KnobTurn { index, dir } => {
-            let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
-            out.extend(
-                knob.and_then(|k| k.turn.as_ref())
-                    .map(|t| t.action(*dir == Dir::Right)),
-            );
-        }
-        Event::KnobPress { index } => {
-            let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
-            out.extend(knob.and_then(|k| k.press.clone()));
-        }
-        Event::Wheel { index, down } => {
-            let wheel = WheelSide::from_index(*index).and_then(|s| p.wheels.get(&s));
-            out.extend(wheel.and_then(|w| w.turn.as_ref()).map(|t| t.action(*down)));
-        }
-        _ => {}
-    }
-    out
-}
+/// Held for the life of the process; a second modhubd finds it and gives up.
+struct Instance(#[allow(dead_code)] HANDLE);
 
-/// `--preview`: write every profile's faces and screens as PNGs.
-fn preview(cfg: &Config, renderer: &Renderer, dir: &std::path::Path) -> anyhow::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    for p in &cfg.profiles {
-        // One sheet per profile: the 3 × 5 keys as they sit on the pad, 8 px apart.
-        let (kw, kh) = imaging::KEY;
-        let gap = 8;
-        let mut sheet = image::RgbImage::from_pixel(
-            5 * kw + 6 * gap,
-            3 * kh + 4 * gap,
-            image::Rgb([90, 90, 90]),
-        );
-        for key in 0..15u8 {
-            let bg = p
-                .key(key)
-                .and_then(|b| b.color)
-                .or(p.keypad.key_color)
-                .unwrap_or(DEFAULT_KEY_BG);
-            let fg = p
-                .key(key)
-                .and_then(|b| b.text_color)
-                .or(p.keypad.text_color)
-                .unwrap_or(DEFAULT_FG);
-            let image = match p.key(key).and_then(|b| b.image.as_ref()) {
-                Some(path) => Some(imaging::load(path)?),
-                None => None,
-            };
-            let face = renderer.key_face(
-                imaging::KEY,
-                bg,
-                image.as_ref(),
-                p.key(key).and_then(|b| b.label.as_deref()),
-                fg,
-            );
-            let (col, row) = (key as u32 % 5, key as u32 / 5);
-            image::imageops::overlay(
-                &mut sheet,
-                &face,
-                (gap + col * (kw + gap)) as i64,
-                (gap + row * (kh + gap)) as i64,
-            );
-        }
-        let out = dir.join(format!("{}-keys.png", p.name));
-        sheet.save(&out)?;
-        println!("wrote {}", out.display());
-        if p.dial.screen == Some(Screen::Volume) {
-            for (level, muted) in [(42, false), (42, true)] {
-                let out = dir.join(format!(
-                    "{}-dial-{level}{}.png",
-                    p.name,
-                    if muted { "-muted" } else { "" }
-                ));
-                renderer
-                    .volume_screen(imaging::DIAL_SCREEN, level, muted)
-                    .save(&out)?;
-                println!("wrote {}", out.display());
-            }
-        }
+fn single_instance() -> anyhow::Result<Instance> {
+    let h = unsafe { CreateMutexW(None, true, w!(r"Local\modhubd-single-instance")) }?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        bail!("modhub is already running: look for its icon in the notification area");
     }
-    Ok(())
+    Ok(Instance(h))
 }

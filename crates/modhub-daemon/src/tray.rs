@@ -1,0 +1,221 @@
+//! The notification-area icon and its menu. Runs on the main thread, which also pumps the
+//! Win32 messages the icon needs.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
+
+use anyhow::Context;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::{Icon, TrayIconBuilder};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+};
+
+use crate::autostart;
+use crate::log;
+use crate::service::{Command, Status};
+
+pub struct TrayCtl {
+    pub stop: Arc<AtomicBool>,
+    pub status: Receiver<Status>,
+    pub commands: Sender<Command>,
+    pub config_path: PathBuf,
+    pub log_path: Option<PathBuf>,
+    /// Command line to register for "Start with Windows".
+    pub autostart_command: String,
+}
+
+const PROFILE_ID_PREFIX: &str = "profile:";
+
+pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
+    let menu = Menu::new();
+    let title = MenuItem::new("modhub", false, None);
+    let state = MenuItem::new("Starting…", false, None);
+    let profiles = Submenu::new("Profile", true);
+    let reload = MenuItem::new("Reload config", true, None);
+    let edit = MenuItem::new("Edit config…", true, None);
+    let open_log = MenuItem::new("Open log", ctl.log_path.is_some(), None);
+    let autostart_item = CheckMenuItem::new(
+        "Start with Windows",
+        true,
+        autostart::registered().is_some(),
+        None,
+    );
+    let quit = MenuItem::new("Quit", true, None);
+    menu.append(&title)?;
+    menu.append(&state)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&profiles)?;
+    menu.append(&reload)?;
+    menu.append(&edit)?;
+    menu.append(&open_log)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&autostart_item)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&quit)?;
+
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("modhub")
+        .with_icon(icon())
+        .build()
+        .context("creating the tray icon")?;
+
+    let mut profile_items: Vec<(String, CheckMenuItem)> = Vec::new();
+    let mut active = String::new();
+    while !ctl.stop.load(Ordering::SeqCst) {
+        pump_messages();
+
+        while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            let id = ev.id();
+            if id == quit.id() {
+                log!("quit from the tray");
+                ctl.stop.store(true, Ordering::SeqCst);
+            } else if id == reload.id() {
+                let _ = ctl.commands.send(Command::Reload);
+            } else if id == edit.id() {
+                open_in_notepad(&ctl.config_path);
+            } else if id == open_log.id() {
+                if let Some(p) = &ctl.log_path {
+                    open_in_notepad(p);
+                }
+            } else if id == autostart_item.id() {
+                // The menu has already flipped the tick; make the registry match it.
+                let want = autostart_item.is_checked();
+                let cmd = want.then_some(ctl.autostart_command.as_str());
+                match autostart::set(cmd) {
+                    Ok(()) => log!("start with Windows: {}", if want { "on" } else { "off" }),
+                    Err(e) => {
+                        log!("start with Windows: {e:#}");
+                        autostart_item.set_checked(!want);
+                    }
+                }
+            } else if let Some(name) = id.as_ref().strip_prefix(PROFILE_ID_PREFIX) {
+                let _ = ctl.commands.send(Command::SwitchProfile(name.to_owned()));
+                // Keep exactly one tick until the service confirms.
+                for (n, item) in &profile_items {
+                    item.set_checked(*n == active);
+                }
+            }
+        }
+
+        while let Ok(st) = ctl.status.try_recv() {
+            let names: Vec<&String> = profile_items.iter().map(|(n, _)| n).collect();
+            if names.into_iter().ne(st.profiles.iter()) {
+                for (_, item) in profile_items.drain(..) {
+                    let _ = profiles.remove(&item);
+                }
+                for name in &st.profiles {
+                    let item = CheckMenuItem::with_id(
+                        format!("{PROFILE_ID_PREFIX}{name}"),
+                        name,
+                        true,
+                        false,
+                        None,
+                    );
+                    profiles.append(&item)?;
+                    profile_items.push((name.clone(), item));
+                }
+            }
+            active = st.active.clone();
+            for (n, item) in &profile_items {
+                item.set_checked(*n == active);
+            }
+            let modules = match st.modules {
+                0 => "no modules".to_owned(),
+                1 => "1 module".to_owned(),
+                n => format!("{n} modules"),
+            };
+            state.set_text(match &st.error {
+                Some(_) => "Config error: see the log".to_owned(),
+                None => format!("{modules} · {active}"),
+            });
+            let _ = tray.set_tooltip(Some(format!("modhub · {active} · {modules}")));
+        }
+
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    Ok(())
+}
+
+fn pump_messages() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn open_in_notepad(path: &std::path::Path) {
+    if let Err(e) = std::process::Command::new("notepad.exe").arg(path).spawn() {
+        log!("opening {}: {e}", path.display());
+    }
+}
+
+/// The tray icon, drawn here so no image file has to ship: a dark rounded tile with a
+/// 3 × 2 grid of keys, one of them lit.
+pub fn icon_rgba(size: u32) -> Vec<u8> {
+    let s = size as f32;
+    let radius = s * 0.22;
+    let mut px = vec![0u8; (size * size * 4) as usize];
+    let cell = s * 0.22;
+    let gap = s * 0.07;
+    let grid_w = 3.0 * cell + 2.0 * gap;
+    let grid_h = 2.0 * cell + gap;
+    let (x0, y0) = ((s - grid_w) / 2.0, (s - grid_h) / 2.0);
+    for y in 0..size {
+        for x in 0..size {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            // Rounded-square coverage, anti-aliased over one pixel.
+            let dx = (fx - s / 2.0).abs() - (s / 2.0 - radius);
+            let dy = (fy - s / 2.0).abs() - (s / 2.0 - radius);
+            let outside = dx.max(0.0).hypot(dy.max(0.0)) - radius;
+            let cover = (0.5 - outside).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            let mut rgb = [32u8, 36, 44];
+            let (gx, gy) = (fx - x0, fy - y0);
+            if (0.0..grid_w).contains(&gx) && (0.0..grid_h).contains(&gy) {
+                let (cx, cy) = ((gx / (cell + gap)) as u32, (gy / (cell + gap)) as u32);
+                let in_cell =
+                    gx - cx as f32 * (cell + gap) < cell && gy - cy as f32 * (cell + gap) < cell;
+                if in_cell {
+                    rgb = if (cx, cy) == (0, 0) {
+                        [30, 136, 229]
+                    } else {
+                        [150, 158, 170]
+                    };
+                }
+            }
+            let i = ((y * size + x) * 4) as usize;
+            px[i..i + 3].copy_from_slice(&rgb);
+            px[i + 3] = (cover * 255.0) as u8;
+        }
+    }
+    px
+}
+
+fn icon() -> Icon {
+    const SIZE: u32 = 32;
+    Icon::from_rgba(icon_rgba(SIZE), SIZE, SIZE).expect("icon buffer matches its size")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icon_is_a_rounded_tile() {
+        let size = 32;
+        let px = super::icon_rgba(size);
+        assert_eq!(px.len(), (size * size * 4) as usize);
+        let alpha = |x: u32, y: u32| px[((y * size + x) * 4 + 3) as usize];
+        assert_eq!(alpha(0, 0), 0, "corners are transparent");
+        assert_eq!(alpha(16, 16), 255, "the middle is opaque");
+        assert_eq!(alpha(16, 0), 255, "edges reach the border");
+    }
+}

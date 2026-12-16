@@ -210,7 +210,8 @@ LED index 0 is also the left knob; whether LED indexes 1/2 follow the same swap 
 
 - `modhub-proto`: model table, packet encoders, input decoders, HID descriptor parser (no I/O)
 - `modhub-device`: `hidapi` (windows-native backend), `image` for resize + JFIF encoding
-- `modhubd`: background service (TOML profiles, actions, key labels, live volume dial)
+- `modhubd`: background service (TOML profiles, actions, key labels, live volume dial,
+  tray icon, config reload, start with Windows)
 - `modhub-cli`: `list`, `info`, `watch` (survives unplug/replug), `dump`, `probe`, `pattern`,
   `host-mode`, `backlight`, `key-image`, `key-color`, `screen-image`, `led-color`,
   `led-brightness`, `led-mode`
