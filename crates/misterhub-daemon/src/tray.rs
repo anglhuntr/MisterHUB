@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
@@ -34,6 +34,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let menu = Menu::new();
     let title = MenuItem::new("MisterHUB", false, None);
     let state = MenuItem::new("Starting…", false, None);
+    let settings = MenuItem::new("Settings…", true, None);
     let profiles = Submenu::new("Profile", true);
     let reload = MenuItem::new("Reload config", true, None);
     let edit = MenuItem::new("Edit config…", true, None);
@@ -48,6 +49,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     menu.append(&title)?;
     menu.append(&state)?;
     menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&settings)?;
     menu.append(&profiles)?;
     menu.append(&reload)?;
     menu.append(&edit)?;
@@ -61,6 +63,8 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
         .with_menu(Box::new(menu))
         .with_tooltip("MisterHUB")
         .with_icon(icon())
+        // Left click opens the settings window; right click shows the menu.
+        .with_menu_on_left_click(false)
         .build()
         .context("creating the tray icon")?;
 
@@ -69,11 +73,24 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     while !ctl.stop.load(Ordering::SeqCst) {
         pump_messages();
 
+        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                open_settings(&ctl, &active);
+            }
+        }
+
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             let id = ev.id();
             if id == quit.id() {
                 log!("quit from the tray");
                 ctl.stop.store(true, Ordering::SeqCst);
+            } else if id == settings.id() {
+                open_settings(&ctl, &active);
             } else if id == reload.id() {
                 let _ = ctl.commands.send(Command::Reload);
             } else if id == edit.id() {
@@ -148,6 +165,23 @@ fn pump_messages() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+/// The settings window runs as a second copy of this exe; if one is open already, that copy
+/// brings it to the front and exits.
+fn open_settings(ctl: &TrayCtl, active: &str) {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => return log!("opening settings: {e}"),
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--settings").arg("--config").arg(&ctl.config_path);
+    if !active.is_empty() {
+        cmd.arg("--profile").arg(active);
+    }
+    if let Err(e) = cmd.spawn() {
+        log!("opening settings: {e}");
     }
 }
 

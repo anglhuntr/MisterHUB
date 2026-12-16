@@ -16,7 +16,8 @@ This is an independent interoperability implementation written from the protocol
 | Background service `misterhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
 | Base / knob LEDs: effect, colour, brightness, per-knob colour, per profile | tested on hardware; sliders untested (no module) |
 | Tray icon, start with Windows, config reload | tested on hardware, including start at sign-in |
-| Settings window, installer | not started |
+| Settings window: keys, knobs, dial, wheels, lighting, profiles | tested on hardware |
+| Installer | not started |
 | Firmware update | will not be implemented |
 
 ## Build
@@ -44,8 +45,10 @@ Manager → Startup apps: it takes the screens back.
 misterhubd
 ```
 
-`misterhubd` runs in the notification area. Its menu shows how many modules are connected and has:
+`misterhubd` runs in the notification area. Left-click its icon to open the settings window.
+The right-click menu shows how many modules are connected and has:
 
+- **Settings…**: the settings window (below).
 - **Profile**: switch profiles.
 - **Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
   picked up on their own within a second; a config with errors is ignored and the old one kept,
@@ -74,6 +77,23 @@ from a terminal, it prints its log there too.
 - `misterhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 
+## Settings window
+
+A picture of the hub: click a key, knob, wheel or the dial to choose what it does, and the
+base strip or a module's light button for the LEDs. Each profile has a tab; the ★ marks the one
+MisterHUB starts in. Modules that aren't plugged in are dimmed but can still be set up.
+
+- Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
+- Dial, knobs and wheels: one action for both directions, or one for each; a press action.
+- Lighting: for every profile or one, for all LED modules or one kind, with what each module
+  ends up showing.
+- **Save** (Ctrl+S) writes `config.toml` and the service applies it within a second. Comments
+  and layout in the file are kept, and the version before the first save is kept as
+  `config.toml.bak`. Undo and redo with Ctrl+Z / Ctrl+Y.
+
+It is the same exe (`misterhubd --settings`) in a window of its own, so the hub keeps working
+while it is open. It uses the WebView2 runtime that comes with Windows 10 and 11.
+
 ## Command-line tool
 
 For poking at the hardware directly (close `misterhubd` and the vendor app first):
@@ -95,7 +115,8 @@ cargo run -p misterhub-cli -- led-brightness knobs 255 100
 - `crates/misterhub-device`: `hidapi` I/O and image preparation.
 - `crates/misterhub-cli`: the `misterhub` command-line tool.
 - `crates/misterhub-daemon`: `misterhubd`, the background service (config, actions, rendering, Core Audio volume,
-  tray icon, start with Windows).
+  tray icon, start with Windows) and the settings window (`settings/`: a WebView2 page, HTML/CSS/JS embedded
+  in the exe).
 
 ## Licence
 

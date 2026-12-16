@@ -1,0 +1,271 @@
+//! The config as the settings page sees it (plain JSON), and writing an edited JSON back into
+//! the TOML text without losing the user's comments and layout.
+//!
+//! Saving merges the edit into the parsed document: values that did not change keep their exact
+//! text, changed values keep the comments around them, and new parts are added in the style of
+//! the example config (`[section]` tables, `[[array]]` tables, inline `action = { ... }`).
+//! Whatever comes out is read back and compared with the edit before it is used.
+
+use anyhow::{Context, bail};
+use serde_json::{Map, Value as Json};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+
+/// Keys whose tables are written inline, as `action = { media = "mute" }`.
+const INLINE_KEYS: &[&str] = &["action", "press", "turn"];
+
+/// The config text as JSON.
+pub fn to_json(text: &str) -> anyhow::Result<Json> {
+    let table: toml::Table = toml::from_str(text)?;
+    Ok(serde_json::to_value(table)?)
+}
+
+/// `text` with `edit` applied. Keeps comments where it can; if the merged text would not read
+/// back as `edit`, writes the edit out fresh instead (and says so in the second value).
+pub fn apply(text: &str, edit: &Json) -> anyhow::Result<(String, bool)> {
+    let obj = edit.as_object().context("the config must be a table")?;
+    let merged = (|| {
+        let mut doc: DocumentMut = text.parse()?;
+        merge_table(doc.as_table_mut(), obj, false)?;
+        let out = doc.to_string();
+        // Keep Windows line endings if the file has them (Notepad, git on Windows).
+        anyhow::Ok(if text.contains("\r\n") {
+            out.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            out
+        })
+    })();
+    if let Ok(out) = merged
+        && to_json(&out).ok().as_ref() == Some(edit)
+    {
+        return Ok((out, true));
+    }
+    let mut doc = DocumentMut::new();
+    merge_table(doc.as_table_mut(), obj, false)?;
+    let out = doc.to_string();
+    if to_json(&out).ok().as_ref() != Some(edit) {
+        bail!("the edited settings could not be written as TOML");
+    }
+    Ok((out, false))
+}
+
+fn merge_table(t: &mut dyn TableLike, obj: &Map<String, Json>, inline: bool) -> anyhow::Result<()> {
+    let gone: Vec<String> = t
+        .iter()
+        .map(|(k, _)| k.to_owned())
+        .filter(|k| !obj.contains_key(k))
+        .collect();
+    for k in gone {
+        t.remove(&k);
+    }
+    for (k, v) in obj {
+        match t.get_mut(k) {
+            Some(item) => merge_item(item, k, v, inline)?,
+            None => {
+                t.insert(k, new_item(k, v, inline)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_item(item: &mut Item, key: &str, v: &Json, inline: bool) -> anyhow::Result<()> {
+    match (&mut *item, v) {
+        (Item::Table(t), Json::Object(o)) => {
+            merge_table(t, o, false)?;
+            // A table that now holds only sub-tables needs no header of its own.
+            if !o.is_empty() && o.values().all(Json::is_object) && !has_inline(key) {
+                t.set_implicit(true);
+            }
+            Ok(())
+        }
+        (Item::ArrayOfTables(a), Json::Array(xs))
+            if !xs.is_empty() && xs.iter().all(Json::is_object) =>
+        {
+            merge_array_of_tables(a, xs)
+        }
+        (Item::Value(Value::InlineTable(t)), Json::Object(o)) => merge_table(t, o, true),
+        (Item::Value(val), _) if !v.is_object() || inline || has_inline(key) => {
+            if value_json(val) == *v {
+                return Ok(());
+            }
+            let mut nv = new_value(v)?;
+            *nv.decor_mut() = val.decor().clone();
+            *val = nv;
+            Ok(())
+        }
+        _ => {
+            *item = new_item(key, v, inline)?;
+            Ok(())
+        }
+    }
+}
+
+/// Elements are matched by position: the settings page adds new ones at the end and removes
+/// them where they are, so most elements keep their comments.
+fn merge_array_of_tables(a: &mut ArrayOfTables, xs: &[Json]) -> anyhow::Result<()> {
+    while a.len() > xs.len() {
+        a.remove(a.len() - 1);
+    }
+    for (i, x) in xs.iter().enumerate() {
+        let o = x.as_object().expect("checked by the caller");
+        match a.get_mut(i) {
+            Some(t) => merge_table(t, o, false)?,
+            None => {
+                let mut t = Table::new();
+                merge_table(&mut t, o, false)?;
+                a.push(t);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_inline(key: &str) -> bool {
+    INLINE_KEYS.contains(&key)
+}
+
+fn new_item(key: &str, v: &Json, inline: bool) -> anyhow::Result<Item> {
+    let inline = inline || has_inline(key);
+    Ok(match v {
+        Json::Object(o) if !inline => {
+            let mut t = Table::new();
+            merge_table(&mut t, o, false)?;
+            t.set_implicit(!o.is_empty() && o.values().all(Json::is_object));
+            Item::Table(t)
+        }
+        Json::Array(xs) if !inline && !xs.is_empty() && xs.iter().all(Json::is_object) => {
+            let mut a = ArrayOfTables::new();
+            merge_array_of_tables(&mut a, xs)?;
+            Item::ArrayOfTables(a)
+        }
+        _ => Item::Value(new_value(v)?),
+    })
+}
+
+fn new_value(v: &Json) -> anyhow::Result<Value> {
+    Ok(match v {
+        Json::String(s) => s.as_str().into(),
+        Json::Bool(b) => (*b).into(),
+        Json::Number(n) => match n.as_i64() {
+            Some(i) => i.into(),
+            None => n.as_f64().context("number out of range")?.into(),
+        },
+        Json::Array(xs) => {
+            let mut a = toml_edit::Array::new();
+            for x in xs {
+                a.push(new_value(x)?);
+            }
+            Value::Array(a)
+        }
+        Json::Object(o) => {
+            let mut t = InlineTable::new();
+            merge_table(&mut t, o, true)?;
+            Value::InlineTable(t)
+        }
+        Json::Null => bail!("TOML has no empty value"),
+    })
+}
+
+fn value_json(v: &Value) -> Json {
+    match v {
+        Value::String(s) => Json::String(s.value().clone()),
+        Value::Integer(i) => (*i.value()).into(),
+        Value::Float(f) => (*f.value()).into(),
+        Value::Boolean(b) => (*b.value()).into(),
+        Value::Datetime(d) => Json::String(d.value().to_string()),
+        Value::Array(a) => Json::Array(a.iter().map(value_json).collect()),
+        Value::InlineTable(t) => Json::Object(
+            t.iter()
+                .map(|(k, v)| (k.to_owned(), value_json(v)))
+                .collect(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const EXAMPLE: &str = include_str!("../../../../examples/config.toml");
+
+    fn edit(text: &str, f: impl FnOnce(&mut Json)) -> String {
+        let mut j = to_json(text).unwrap();
+        f(&mut j);
+        let (out, kept) = apply(text, &j).unwrap();
+        assert!(kept, "comments were dropped:\n{out}");
+        assert_eq!(to_json(&out).unwrap(), j);
+        out
+    }
+
+    #[test]
+    fn unchanged_is_byte_for_byte() {
+        assert_eq!(edit(EXAMPLE, |_| {}), EXAMPLE);
+    }
+
+    #[test]
+    fn changes_keep_comments() {
+        let out = edit(EXAMPLE, |j| {
+            j["lighting"]["brightness"] = json!(40);
+            j["profiles"][0]["keys"][1]["label"] = json!("Back");
+            j["profiles"][1]["lighting"]["color"] = json!("#00FF00");
+        });
+        assert!(out.contains("brightness = 40"));
+        assert!(out.contains("label = \"Back\""));
+        assert!(out.contains("# Purple LEDs while editing"));
+        assert!(out.contains("color = \"#00FF00\""));
+        assert!(out.starts_with("# misterhubd example configuration."));
+    }
+
+    #[test]
+    fn new_parts_go_in_the_right_profile() {
+        let out = edit(EXAMPLE, |j| {
+            // The first profile gains a section, the second a key and a knob.
+            j["profiles"][0]["knobs"]["left"]["color"] = json!("#FF0000");
+            j["profiles"][0]["lighting"] = json!({ "knobs": { "effect": "breathing" } });
+            j["profiles"][1]["keys"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "key": 7, "label": "Find", "action": { "keys": "ctrl+f" } }));
+            j["profiles"][1]["knobs"] = json!({ "middle": { "press": { "media": "mute" } } });
+        });
+        assert!(out.contains("action = { keys = \"ctrl+f\" }"), "{out}");
+        assert!(out.contains("press = { media = \"mute\" }"), "{out}");
+        assert!(
+            !out.contains("[profiles.lighting]\n\n[profiles.lighting.knobs]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn removing_and_adding_profiles() {
+        edit(EXAMPLE, |j| {
+            j["profiles"].as_array_mut().unwrap().remove(0);
+            j["profile"] = json!("edit");
+        });
+        edit(EXAMPLE, |j| {
+            j["profiles"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "name": "games", "keys": [{ "key": 0, "label": "A" }],
+                    "dial": { "turn": { "clockwise": { "keys": "a" }, "anticlockwise": { "keys": "b" } } } }));
+        });
+    }
+
+    #[test]
+    fn turn_can_change_shape() {
+        let out = edit(EXAMPLE, |j| {
+            j["profiles"][0]["knobs"]["right"]["turn"] = json!({ "volume": 3 });
+            j["profiles"][0]["dial"]["turn"] = json!({ "clockwise": { "media": "next" }, "anticlockwise": { "media": "previous" } });
+        });
+        assert!(out.contains("turn = { volume = 3 }"), "{out}");
+    }
+
+    #[test]
+    fn from_nothing() {
+        let j = json!({ "profiles": [{ "name": "a", "keypad": { "backlight": 50 } }] });
+        let (out, _) = apply("", &j).unwrap();
+        assert_eq!(to_json(&out).unwrap(), j);
+        assert!(out.contains("[[profiles]]"));
+    }
+}

@@ -1,0 +1,449 @@
+//! The settings window: a WebView2 page, embedded in the exe, that edits `config.toml`.
+//!
+//! It runs as its own process (`misterhubd --settings`), started from the tray, so the hub
+//! keeps working while it is open and a problem in the window can't take the service down. It
+//! only ever writes the config file; the running service notices the change and applies it.
+//!
+//! The page talks to this side with small JSON messages (`{id, cmd, args}`), answered through
+//! `MH.reply(id, ok, value)`.
+
+mod doc;
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use serde_json::{Value as Json, json};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::windows::WindowExtWindows;
+use tao::window::{Icon, Theme, Window, WindowBuilder};
+use windows::Win32::Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HWND};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DwmSetWindowAttribute};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+};
+use windows::core::{HSTRING, w};
+use wry::http::{Request, Response, header};
+use wry::{WebContext, WebView, WebViewBuilder};
+
+use crate::config::Config;
+use crate::log;
+
+const TITLE: &str = "MisterHUB Settings";
+/// Page background, also used for the title bar and the window before the page draws.
+const BACKGROUND: [u8; 3] = [0x14, 0x14, 0x17];
+
+const INDEX_HTML: &str = include_str!("ui/index.html");
+const APP_CSS: &str = include_str!("ui/app.css");
+const APP_JS: &str = include_str!("ui/app.js");
+
+pub struct Options {
+    pub config: PathBuf,
+    /// Profile to show first (the tray passes the active one).
+    pub profile: Option<String>,
+}
+
+enum UserEvent {
+    Ipc(String),
+}
+
+/// Open the window, or bring the one already open to the front. Returns when it closes.
+pub fn run(opts: Options) -> anyhow::Result<()> {
+    if !first_instance()? {
+        focus_existing();
+        return Ok(());
+    }
+    log!("settings: open, config {}", opts.config.display());
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let window = WindowBuilder::new()
+        .with_title(TITLE)
+        .with_inner_size(LogicalSize::new(1240.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(980.0, 640.0))
+        .with_theme(Some(Theme::Dark))
+        .with_window_icon(Icon::from_rgba(crate::tray::icon_rgba(64), 64, 64).ok())
+        .build(&event_loop)
+        .context("creating the settings window")?;
+    tint_title_bar(&window);
+
+    let data_dir = std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("MisterHUB").join("WebView2"));
+    let mut context = WebContext::new(data_dir);
+    let config_dir = opts
+        .config
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let proxy = event_loop.create_proxy();
+    let [r, g, b] = BACKGROUND;
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_background_color((r, g, b, 255))
+        .with_custom_protocol("misterhub".into(), move |_, req| serve(&config_dir, &req))
+        .with_ipc_handler(move |req| {
+            let _ = proxy.send_event(UserEvent::Ipc(req.into_body()));
+        })
+        // Links never take the window away from the settings page.
+        .with_navigation_handler(|url| url.starts_with("http://misterhub.localhost/"))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_devtools(cfg!(debug_assertions))
+        .with_url("misterhub://localhost/index.html")
+        .build(&window)
+        .context("starting WebView2 (is the WebView2 Runtime installed?)")?;
+
+    let mut state = State::new(opts);
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                // The page asks about unsaved changes, then sends `close`.
+                if webview.evaluate_script("MH.requestClose()").is_err() {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(UserEvent::Ipc(body)) => {
+                let close = state.handle(&body, &window, &webview);
+                if close {
+                    log!("settings: closed");
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+struct State {
+    opts: Options,
+    /// The file's text when last read or written, to notice edits made elsewhere meanwhile.
+    on_disk: Option<String>,
+    backed_up: bool,
+    hid: Option<misterhub_device::HidApi>,
+}
+
+impl State {
+    fn new(opts: Options) -> Self {
+        Self {
+            opts,
+            on_disk: None,
+            backed_up: false,
+            hid: None,
+        }
+    }
+
+    /// Answer one message from the page. Returns true when the window should close.
+    fn handle(&mut self, body: &str, window: &Window, webview: &WebView) -> bool {
+        let msg: Json = match serde_json::from_str(body) {
+            Ok(m) => m,
+            Err(e) => {
+                log!("settings: bad message from the page: {e}");
+                return false;
+            }
+        };
+        let id = msg["id"].as_u64().unwrap_or(0);
+        let args = &msg["args"];
+        let cmd = msg["cmd"].as_str().unwrap_or("");
+        if cmd == "close" {
+            return true;
+        }
+        let result = match cmd {
+            "load" => self.load(),
+            "save" => self.save(args),
+            "devices" => Ok(self.devices()),
+            "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg"])),
+            "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
+            "pickProgram" => Ok(self.pick_program(window)),
+            "openConfig" => {
+                open_in_notepad(&self.opts.config);
+                Ok(Json::Null)
+            }
+            other => Err(anyhow::anyhow!("unknown command {other:?}")),
+        };
+        let (ok, value) = match result {
+            Ok(v) => (true, v),
+            Err(e) => (false, Json::String(format!("{e:#}"))),
+        };
+        let script = format!("MH.reply({id},{ok},{value})");
+        if let Err(e) = webview.evaluate_script(&script) {
+            log!("settings: replying to the page: {e}");
+        }
+        false
+    }
+
+    fn load(&mut self) -> anyhow::Result<Json> {
+        let path = &self.opts.config;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        self.on_disk = Some(text.clone());
+        // Show what's wrong with the file, but still open it if it is valid TOML.
+        let problem = Config::parse(&text).err().map(|e| format!("{e:#}"));
+        let (config, syntax) = match doc::to_json(&text) {
+            Ok(j) => (j, None),
+            Err(e) => (Json::Null, Some(format!("{e:#}"))),
+        };
+        Ok(json!({
+            "path": path.display().to_string(),
+            "config": config,
+            "syntaxError": syntax,
+            "problem": problem,
+            "startProfile": self.opts.profile.take(),
+            "version": env!("CARGO_PKG_VERSION"),
+        }))
+    }
+
+    fn save(&mut self, args: &Json) -> anyhow::Result<Json> {
+        let path = self.opts.config.clone();
+        let edit = &args["config"];
+        let force = args["force"].as_bool().unwrap_or(false);
+        let current = std::fs::read_to_string(&path).unwrap_or_default();
+        if !force && self.on_disk.as_deref().is_some_and(|t| t != current) {
+            return Ok(json!({ "conflict": true }));
+        }
+        let (text, kept_comments) = doc::apply(&current, edit)?;
+        if let Err(e) = Config::parse(&text) {
+            return Ok(json!({ "invalid": format!("{e:#}") }));
+        }
+        if !self.backed_up && !current.is_empty() {
+            let bak = path.with_extension("toml.bak");
+            match std::fs::write(&bak, &current) {
+                Ok(()) => self.backed_up = true,
+                Err(e) => log!("settings: backing up to {}: {e}", bak.display()),
+            }
+        }
+        write_atomically(&path, &text)?;
+        self.on_disk = Some(text);
+        if !kept_comments {
+            log!("settings: rewrote {} without its comments", path.display());
+        }
+        log!("settings: saved {}", path.display());
+        Ok(json!({ "saved": true, "keptComments": kept_comments }))
+    }
+
+    /// Modules plugged in now, one entry per module.
+    fn devices(&mut self) -> Json {
+        let found = match &mut self.hid {
+            Some(api) => misterhub_device::rescan(api).ok(),
+            None => match misterhub_device::api() {
+                Ok(api) => {
+                    let list = misterhub_device::enumerate(&api);
+                    self.hid = Some(api);
+                    Some(list)
+                }
+                Err(e) => {
+                    log!("settings: listing modules: {e}");
+                    None
+                }
+            },
+        };
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for f in found.unwrap_or_default() {
+            let id = (f.model, f.serial.clone());
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            out.push(json!({
+                "kind": kind_name(f.model),
+                "name": f.model.name(),
+                "serial": f.serial,
+            }));
+        }
+        Json::Array(out)
+    }
+
+    fn pick(&self, window: &Window, title: &str, exts: &[&str]) -> Json {
+        let dir = self.config_dir();
+        let picked = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter(
+                title
+                    .trim_start_matches("Choose an ")
+                    .trim_start_matches("Choose a "),
+                exts,
+            )
+            .set_directory(&dir)
+            .set_parent(window)
+            .pick_file();
+        match picked {
+            // Inside the config folder, store it relative so the folder can move.
+            Some(p) => Json::String(match p.strip_prefix(&dir) {
+                Ok(rel) => rel.display().to_string(),
+                Err(_) => p.display().to_string(),
+            }),
+            None => Json::Null,
+        }
+    }
+
+    fn pick_program(&self, window: &Window) -> Json {
+        rfd::FileDialog::new()
+            .set_title("Choose a program")
+            .add_filter("Programs", &["exe", "bat", "cmd", "lnk"])
+            .add_filter("Any file", &["*"])
+            .set_parent(window)
+            .pick_file()
+            .map_or(Json::Null, |p| Json::String(p.display().to_string()))
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        self.opts
+            .config
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    }
+}
+
+fn kind_name(m: misterhub_proto::Model) -> &'static str {
+    use misterhub_proto::Model;
+    match m {
+        Model::Base => "base",
+        Model::Keypad15 => "keypad",
+        Model::DialEncoder => "dial",
+        Model::Knob3 => "knobs",
+        Model::Roller => "roller",
+        Model::Slider5 => "sliders",
+    }
+}
+
+/// Write beside the file, then swap it in, so the service never reads half a config.
+fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
+    let tmp = path.with_extension("toml.saving");
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+/// The page, its script and style, and the user's images (for previews).
+fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let uri = req.uri();
+    let (body, mime): (Cow<'static, [u8]>, &str) = match uri.path() {
+        "/" | "/index.html" => (INDEX_HTML.as_bytes().into(), "text/html; charset=utf-8"),
+        "/app.css" => (APP_CSS.as_bytes().into(), "text/css; charset=utf-8"),
+        "/app.js" => (APP_JS.as_bytes().into(), "text/javascript; charset=utf-8"),
+        "/file" => match uri
+            .query()
+            .and_then(|q| q.strip_prefix("p="))
+            .map(percent_decode)
+        {
+            Some(p) => match image_file(config_dir, &p) {
+                Some((bytes, mime)) => (bytes.into(), mime),
+                None => return status(404),
+            },
+            None => return status(400),
+        },
+        _ => return status(404),
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body)
+        .unwrap_or_else(|_| status(500))
+}
+
+fn status(code: u16) -> Response<Cow<'static, [u8]>> {
+    Response::builder()
+        .status(code)
+        .body(Cow::Borrowed(&[][..]))
+        .expect("a bare status response is valid")
+}
+
+/// Only image files are served, so a page can't read anything else from the disk.
+fn image_file(config_dir: &Path, p: &str) -> Option<(Vec<u8>, &'static str)> {
+    let path = config_dir.join(p);
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => return None,
+    };
+    std::fs::read(&path).ok().map(|b| (b, mime))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn open_in_notepad(path: &Path) {
+    if let Err(e) = std::process::Command::new("notepad.exe").arg(path).spawn() {
+        log!("settings: opening {}: {e}", path.display());
+    }
+}
+
+/// Colour the title bar like the page (Windows 11; ignored by older versions).
+fn tint_title_bar(window: &Window) {
+    let [r, g, b] = BACKGROUND;
+    let color = COLORREF(u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
+    let hwnd = HWND(window.hwnd() as _);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&color as *const COLORREF).cast(),
+            size_of::<COLORREF>() as u32,
+        );
+    }
+}
+
+/// One settings window at a time. The mutex handle is never closed, so it lasts until the
+/// process ends.
+fn first_instance() -> anyhow::Result<bool> {
+    unsafe { CreateMutexW(None, true, w!(r"Local\misterhub-settings")) }?;
+    Ok(unsafe { GetLastError() } != ERROR_ALREADY_EXISTS)
+}
+
+fn focus_existing() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(None, &HSTRING::from(TITLE)) {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_query_paths() {
+        assert_eq!(percent_decode("img%5Cplay%20key.png"), r"img\play key.png");
+        assert_eq!(percent_decode("C%3A%2Fx.png"), "C:/x.png");
+        assert_eq!(percent_decode("50%"), "50%");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn serves_only_images() {
+        let dir = std::env::temp_dir();
+        assert!(image_file(&dir, "config.toml").is_none());
+        assert!(image_file(&dir, "nothing-here.png").is_none());
+    }
+}

@@ -14,6 +14,7 @@ mod config;
 mod logging;
 mod render;
 mod service;
+mod settings;
 mod tray;
 mod volume;
 
@@ -55,6 +56,12 @@ struct Args {
     /// Stop cleanly after this many seconds (for testing).
     #[arg(long, value_name = "SECS")]
     exit_after: Option<u64>,
+    /// Open the settings window instead of running the service.
+    #[arg(long)]
+    settings: bool,
+    /// With --settings: the profile to show first.
+    #[arg(long, requires = "settings")]
+    profile: Option<String>,
 }
 
 /// Whether a console is attached, i.e. whether errors can be printed instead of shown in a box.
@@ -110,6 +117,13 @@ fn run(args: Args) -> anyhow::Result<()> {
         std::fs::write(&path, STARTER_CONFIG)
             .with_context(|| format!("writing a starter config to {}", path.display()))?;
         log!("wrote a starter config to {}", path.display());
+    }
+    if args.settings {
+        // Opens even when the config has mistakes, so they can be fixed there.
+        return settings::run(settings::Options {
+            config: path,
+            profile: args.profile,
+        });
     }
     let cfg = Config::load(&path)?;
     if let Some(dir) = &args.preview {
