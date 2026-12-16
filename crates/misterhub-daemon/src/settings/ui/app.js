@@ -150,7 +150,32 @@ function commit(fn, { panel = false, tag = null } = {}) {
   fn(S.doc);
   renderStage();
   if (panel) renderPanel();
+  autosave();
   renderTop();
+}
+
+/* Auto-save: a moment after the last change the config is saved, so the hub follows along
+   as you edit. Quick changes in a row (typing, dragging a slider) become one save. */
+const AUTOSAVE_MS = 700;
+
+function autosave() {
+  clearTimeout(S.autoTimer);
+  S.autoTimer = setTimeout(autosaveNow, AUTOSAVE_MS);
+}
+
+async function autosaveNow() {
+  S.autoTimer = null;
+  if (!dirty()) { renderTop(); return; }
+  // A question is on screen (a shortcut being recorded, or the file changed): ask again later.
+  if (!$('#modal').hidden || S.recording) { autosave(); return; }
+  if (S.saving) { S.saveAgain = true; return; }
+  S.saving = true;
+  try {
+    await save(false, true);
+  } finally {
+    S.saving = false;
+  }
+  if (S.saveAgain) { S.saveAgain = false; autosave(); }
 }
 
 function undo(back = true) {
@@ -162,6 +187,7 @@ function undo(back = true) {
   S.p = Math.min(S.p, S.doc.profiles.length - 1);
   S.lastTag = null;
   renderAll();
+  autosave();
 }
 
 /* ------------------------------------------------------------------ config knowledge */
@@ -458,9 +484,10 @@ function renderTop() {
     h('button', { class: 'tab add', title: 'Add a profile', onclick: (e) => addProfileMenu(e.currentTarget) }, icon('plus')),
   );
   const d = dirty();
+  const waiting = d && problems().length > 0;
   const st = $('#status');
-  st.textContent = d ? 'Unsaved changes' : (S.savedNote || '');
-  st.className = `status${d ? ' dirty' : ''}`;
+  st.textContent = !d ? (S.savedNote || '') : waiting ? 'Not saved: fix what’s marked' : 'Saving…';
+  st.className = `status${waiting ? ' dirty' : ''}`;
   $('#save').disabled = !d;
   $('#undo').disabled = !S.undo.length;
   $('#redo').disabled = !S.redo.length;
@@ -1852,10 +1879,13 @@ function problems() {
   return out;
 }
 
-async function save(force = false) {
+/** Save the config. `auto` is a save on its own after a change: it says so quietly. */
+async function save(force = false, auto = false) {
   if (!S.doc) return false;
+  clearTimeout(S.autoTimer);
+  S.autoTimer = null;
   const errs = problems();
-  if (errs.length) { banner(`Not saved yet:\n${errs.slice(0, 5).join('\n')}`); return false; }
+  if (errs.length) { banner(`Not saved yet:\n${errs.slice(0, 5).join('\n')}`); renderTop(); return false; }
   const cfg = finalDoc();
   let r;
   try {
@@ -1870,7 +1900,7 @@ async function save(force = false) {
       text: 'The file was changed outside this window since it was opened.\nOverwrite it with your changes here, or reload it and lose them?',
       buttons: [{ label: 'Cancel', value: null }, { label: 'Reload from file', value: 'reload' }, { label: 'Overwrite', value: 'force', kind: 'primary' }],
     });
-    if (v === 'force') return save(true);
+    if (v === 'force') return save(true, auto);
     if (v === 'reload') await load();
     return false;
   }
@@ -1878,7 +1908,12 @@ async function save(force = false) {
   S.saved = JSON.stringify(cfg);
   S.savedNote = 'Saved';
   banner(null);
-  toast(r.keptComments ? 'Saved. MisterHUB applies it in a moment.' : 'Saved. (The comments in config.toml could not be kept this time.)');
+  if (!auto) toast('Saved. MisterHUB applies it in a moment.');
+  if (!r.keptComments && !S.toldComments) {
+    // Once a window is enough.
+    S.toldComments = true;
+    toast('Saved. (The comments in config.toml could not be kept this time.)');
+  }
   renderTop();
   return true;
 }
@@ -1896,13 +1931,15 @@ async function reloadFromFile() {
 
 async function requestClose() {
   if (!$('#modal').hidden) return;
+  // A change still waiting to be saved on its own is saved now.
+  if (dirty() && !problems().length && await save(false, true)) { MH.send('close'); return; }
   if (!dirty()) { MH.send('close'); return; }
   const v = await modal({
-    title: 'Save your changes?',
-    text: 'You have changes that are not saved yet.',
-    buttons: [{ label: 'Cancel', value: null }, { label: 'Don’t save', value: 'discard' }, { label: 'Save', value: 'save', kind: 'primary' }],
+    title: 'Close without your last changes?',
+    text: 'Some changes can’t be saved until what’s marked is fixed.',
+    buttons: [{ label: 'Keep editing', value: null, kind: 'primary' }, { label: 'Close without them', value: 'discard' }],
   });
-  if (v === 'discard' || (v === 'save' && await save())) MH.send('close');
+  if (v === 'discard') MH.send('close');
 }
 
 function renderAll() {

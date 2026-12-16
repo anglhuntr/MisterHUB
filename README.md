@@ -111,7 +111,7 @@ shows it as `slot=`). A module may hang over the base's edge, and is drawn that 
 that isn't plugged in takes its usual spot if that is free, or waits below the base.
 
 The **Horizontal / Vertical** switch at the top left says how the hub sits (lying flat or standing
-up). The board turns to match, and once saved (`orientation` in the config) MisterHUB turns the
+up), kept as `orientation` in the config. The board turns to match, and MisterHUB turns the
 pictures on the keys and the dial so they read upright on a standing hub. It's a choice rather
 than read from the hub, as in the vendor app: the base has a tilt sensor, but on the base tested
 it reported "flat" in every position.
@@ -132,9 +132,11 @@ where ours came from.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
 - General: start-up profile, press timing, font, and the switch for scripts and AI assistants,
   with the line to paste for Claude Code or Claude Desktop.
-- **Save** (Ctrl+S) writes `config.toml` and the service applies it within a second. Comments
-  and layout in the file are kept, and the version before the first save is kept as
-  `config.toml.bak`. Undo and redo with Ctrl+Z / Ctrl+Y.
+- Changes save themselves a moment after you make them, and the service applies them within a
+  second, so the hub follows along as you edit (**Save** or Ctrl+S saves at once). A change
+  that isn't valid yet waits, marked, until it is. Comments and layout in the file are kept, and
+  the version before the first save is kept as `config.toml.bak`. Undo and redo with Ctrl+Z /
+  Ctrl+Y; they save too.
 
 It is the same exe (`misterhubd --settings`) in a window of its own, so the hub keeps working
 while it is open. It uses the WebView2 runtime that comes with Windows 10 and 11.
