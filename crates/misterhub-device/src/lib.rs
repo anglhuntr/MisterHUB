@@ -1,6 +1,7 @@
 //! Device discovery and I/O over HID.
 
 pub mod imaging;
+pub mod placement;
 
 pub use hidapi::HidApi;
 

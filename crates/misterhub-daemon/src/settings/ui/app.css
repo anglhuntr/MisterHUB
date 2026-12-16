@@ -122,7 +122,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 /* ---------- the board of modules ---------- */
-.board { position: absolute; left: 50%; top: 50%; width: 800px; height: 640px; transform-origin: center; }
+.board { position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
+/* The base plate and its empty spots; modules sit on top of it. */
+.card.plate { background: linear-gradient(160deg, #1d1d21 0%, #141417 70%, #121214 100%); }
+.socket { position: absolute; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); }
+.strip.base-strip { top: auto; bottom: 6px; margin-top: 0; height: 6px; border-radius: 3px; }
+.card.shelf { outline: 1px dashed rgba(255, 255, 255, 0.12); outline-offset: 6px; }
+/* A module drawn upright and turned the way it sits on the base; its text is turned back. */
+.card-turn { position: absolute; left: 50%; top: 50%; transform-origin: center; }
+.card-turn .key .num, .card-turn .knob-name, .card-turn .dial-screen > * { transform: rotate(var(--unturn, 0deg)); }
+.card-turn .wheel span { transform: translate(-50%, -50%) rotate(var(--unturn, 0deg)); }
 .card {
   position: absolute; border-radius: 16px;
   background: linear-gradient(160deg, #26262b 0%, #1b1b1f 60%, #18181b 100%);

@@ -252,6 +252,7 @@ impl State {
                 "kind": kind_name(f.model),
                 "name": f.model.name(),
                 "serial": f.serial,
+                "slot": misterhub_device::placement::slot(&f.path),
             }));
         }
         Json::Array(out)

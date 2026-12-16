@@ -133,7 +133,7 @@ fn main() -> anyhow::Result<()> {
             }
             for f in &found {
                 println!(
-                    "{:<16} {:04X}:{:04X}  serial={:<20} if={} usage={:04X}:{:04X}  {}",
+                    "{:<16} {:04X}:{:04X}  serial={:<20} if={} usage={:04X}:{:04X}  slot={:<4} {}",
                     f.model.name(),
                     f.vid,
                     f.pid,
@@ -141,6 +141,7 @@ fn main() -> anyhow::Result<()> {
                     f.interface,
                     f.usage_page,
                     f.usage,
+                    misterhub_device::placement::slot(&f.path).unwrap_or_else(|| "-".into()),
                     f.product.as_deref().unwrap_or(""),
                 );
             }

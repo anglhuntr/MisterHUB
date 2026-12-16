@@ -83,6 +83,12 @@ A picture of the hub: click a key, knob, wheel or the dial to choose what it doe
 base strip or a module's light button for the LEDs. Each profile has a tab; the ★ marks the one
 MisterHUB starts in. Modules that aren't plugged in are dimmed but can still be set up.
 
+The board is laid out the way your modules sit on the base, turned the way they are turned, and
+it follows along when you move one. Each connector on the base is a port of a USB hub inside it,
+so the chain of hub ports down to a module says which connector it is on (`misterhub list`
+shows it as `slot=`). A module that isn't plugged in takes its usual spot if that is free, or
+waits below the base.
+
 - Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
 - Lighting: for every profile or one, for all LED modules or one kind, with what each module

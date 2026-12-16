@@ -299,13 +299,120 @@ function present(kind) {
   return !S.devices || S.devices.some((d) => d.kind === kind);
 }
 
+/* Where modules sit. The base is a 6 x 4 grid of cells (seen with its cable at the back). Each
+ * connector on it is a hub port, and the daemon reports a module's port chain as its slot ("23").
+ * SLOTS gives each connector's spot on the base in cells, measured from the top-left corner; every
+ * connector sits a quarter-cell in from a cell's corner. A module's own connector is at `plug`
+ * (cells from its top-left corner when upright), so the one rotation that puts its corner on a
+ * whole cell is how it is turned. */
+const GRID = { w: 6, h: 4, pitch: 132, gap: 12, pad: 20 };
+const SLOTS = {
+  111: [3.75, 0.25], 112: [4.75, 2.25], 113: [5.75, 3.75], 114: [2.25, 3.25],
+  121: [0.75, 2.25], 122: [1.75, 3.75], 123: [1.75, 1.75], 124: [1.75, 0.25],
+  131: [4.25, 2.25], 132: [5.75, 1.25], 133: [4.25, 3.25], 134: [5.75, 2.25],
+  141: [4.25, 0.25], 142: [4.25, 1.25], 143: [5.75, 0.25],
+  21: [2.25, 2.25], 22: [3.75, 1.25], 23: [3.75, 2.25], 24: [4.75, 3.75],
+  31: [3.75, 1.75], 32: [2.25, 1.25], 33: [2.25, 0.25], 34: [5.75, 1.75],
+  41: [2.75, 3.75], 42: [3.75, 3.75], 43: [2.75, 2.25], 44: [1.75, 2.25],
+};
+const MODULES = {
+  keypad: { w: 4, h: 3, plug: [3.75, 1.25], home: [0, 1] },
+  dial: { w: 2, h: 2, plug: [1.75, 0.25], home: [4, 2] },
+  knobs: { w: 2, h: 2, plug: [1.75, 0.25], home: [4, 0] },
+  roller: { w: 4, h: 1, plug: [2.25, 0.25], home: [0, 0] },
+  sliders: { w: 4, h: 2, plug: [3.75, 0.25], home: null },
+};
+const FOOT = 38;
+
+/** A point in an upright w x h module after turning it clockwise by `rot` degrees. */
+function turnPoint([x, y], w, h, rot) {
+  return { 0: [x, y], 90: [h - y, x], 180: [w - x, h - y], 270: [y, w - x] }[rot];
+}
+
+/** {x, y, w, h, rot} in cells for a module of `kind` plugged into `slot`, or null. */
+function placeOnSlot(kind, slot) {
+  const m = MODULES[kind];
+  const at = SLOTS[slot];
+  if (!m || !at) return null;
+  for (const rot of [0, 90, 180, 270]) {
+    const [px, py] = turnPoint(m.plug, m.w, m.h, rot);
+    const x = at[0] - px;
+    const y = at[1] - py;
+    const [w, h] = rot % 180 ? [m.h, m.w] : [m.w, m.h];
+    const whole = Math.abs(x - Math.round(x)) < 1e-6 && Math.abs(y - Math.round(y)) < 1e-6;
+    if (whole && x >= 0 && y >= 0 && x + w <= GRID.w && y + h <= GRID.h) {
+      return { x: Math.round(x), y: Math.round(y), w, h, rot };
+    }
+  }
+  return null;
+}
+
+/** Where each module goes: its detected slot, else its usual spot if that is free, else the shelf
+ * under the base. Returns {kind: {x, y, w, h, rot, onBase}} with x/y in pixels on the board. */
+function layout(kinds) {
+  const taken = new Set();
+  const free = (b) => {
+    for (let i = b.x; i < b.x + b.w; i++) for (let j = b.y; j < b.y + b.h; j++) if (taken.has(`${i},${j}`)) return false;
+    return true;
+  };
+  const take = (b) => {
+    for (let i = b.x; i < b.x + b.w; i++) for (let j = b.y; j < b.y + b.h; j++) taken.add(`${i},${j}`);
+  };
+  const cells = {};
+  for (const kind of kinds) {
+    const slot = S.devices?.find((d) => d.kind === kind && d.slot)?.slot;
+    const b = slot && placeOnSlot(kind, slot);
+    if (b && free(b)) { take(b); cells[kind] = b; }
+  }
+  for (const kind of kinds) {
+    const m = MODULES[kind];
+    if (cells[kind] || !m.home) continue;
+    const b = { x: m.home[0], y: m.home[1], w: m.w, h: m.h, rot: 0 };
+    if (free(b)) { take(b); cells[kind] = b; }
+  }
+  const px = (n) => n * GRID.pitch - GRID.gap;
+  const out = {};
+  for (const [kind, b] of Object.entries(cells)) {
+    out[kind] = { ...b, left: GRID.pad + b.x * GRID.pitch, top: GRID.pad + b.y * GRID.pitch, width: px(b.w), height: px(b.h), onBase: true };
+  }
+  let x = 0;
+  const shelfTop = plateSize().h + 28;
+  for (const kind of kinds) {
+    if (out[kind]) continue;
+    const m = MODULES[kind];
+    out[kind] = { rot: 0, w: m.w, h: m.h, left: x, top: shelfTop, width: px(m.w), height: px(m.h), onBase: false };
+    x += px(m.w) + 20;
+  }
+  return out;
+}
+
+function plateSize() {
+  return { w: 2 * GRID.pad + GRID.w * GRID.pitch - GRID.gap, h: 2 * GRID.pad + GRID.h * GRID.pitch - GRID.gap + 14 + FOOT };
+}
+
+/** The size a module's drawing is made at: upright, below its name bar. */
+function uprightBody(kind) {
+  const m = MODULES[kind];
+  return [m.w * GRID.pitch - GRID.gap, m.h * GRID.pitch - GRID.gap - FOOT];
+}
+
 function card(kind, name, box, body, foot = []) {
   const here = present(kind);
+  let inner = body;
+  if (box.rot !== undefined) {
+    // Draw the module upright, then turn (and if need be shrink) it to fit how it sits.
+    const [uw, uh] = uprightBody(kind);
+    const s = box.rot % 180 ? Math.min(box.width / uh, (box.height - FOOT) / uw, 1) : 1;
+    inner = h('div', {
+      class: 'card-turn',
+      style: { width: `${uw}px`, height: `${uh}px`, transform: `translate(-50%, -50%) rotate(${box.rot}deg) scale(${s})`, '--unturn': `${-box.rot}deg` },
+    }, body);
+  }
   return h('div', {
-    class: `card${here ? '' : ' away'}`,
-    style: { left: `${box[0]}px`, top: `${box[1]}px`, width: `${box[2]}px`, height: `${box[3]}px` },
+    class: `card${here ? '' : ' away'}${box.onBase === false ? ' shelf' : ''}`,
+    style: { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` },
   },
-  h('div', { class: 'card-body' }, body),
+  h('div', { class: 'card-body' }, inner),
   h('div', { class: 'card-foot' },
     h('span', { class: `dot${S.devices && here ? ' on' : ''}`, title: here ? 'Connected' : 'Not connected' }),
     h('span', { class: 'name' }, name, here ? '' : h('span', { class: 'away-note' }, ' · not connected')),
@@ -337,7 +444,10 @@ function renderStage() {
       onclick: () => select({ t: 'key', i }),
     }, h('span', { class: 'num' }, i + 1), k?.label ? h('span', { class: 'label' }, k.label) : null));
   }
-  const keypad = card('keypad', '15-key LCD pad', [0, 0, 520, 380],
+  const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
+  const at = layout(['keypad', 'dial', 'knobs', 'roller', ...(sliders ? ['sliders'] : [])]);
+
+  const keypad = card('keypad', '15-key LCD pad', at.keypad,
     h('div', { class: 'keypad-screen', style: { backgroundImage: pad.screen ? cssUrl(pad.screen) : null } }, keys),
     footButton('gear', 'Keypad screen and colours', { t: 'keypad' }));
 
@@ -350,7 +460,7 @@ function renderStage() {
   } else {
     dialFace = h('span', null, 'Its own', h('br'), 'picture');
   }
-  const dialCard = card('dial', 'Dial', [540, 0, 260, 255],
+  const dialCard = card('dial', 'Dial', at.dial,
     h('div', {
       class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}`, title: 'Dial', onclick: () => select({ t: 'dial' }),
     }, h('div', {
@@ -360,7 +470,7 @@ function renderStage() {
     footButton('gear', 'Dial', { t: 'dial' }));
 
   const knobLight = lightFor(p, 'knobs');
-  const knobPos = { middle: [91, 12], left: [38, 110], right: [144, 110] };
+  const knobPos = { middle: [87, 12], left: [34, 110], right: [140, 110] };
   const knobs = Object.entries(knobPos).map(([pos, [x, y]]) => {
     const look = ledLook(knobLight, p.knobs?.[pos]?.color);
     return [
@@ -372,38 +482,54 @@ function renderStage() {
       h('div', { class: 'knob-name', style: { left: `${x - 6}px`, top: `${y + 80}px` } }, pos[0].toUpperCase() + pos.slice(1)),
     ];
   });
-  const knobsCard = card('knobs', 'Knobs', [540, 275, 260, 255], knobs,
+  const knobsCard = card('knobs', 'Knobs', at.knobs, knobs,
     footButton('light', 'Knob lighting', { t: 'lighting', m: 'knobs' }));
 
-  const wheels = [['left', 24, 248], ['right', 272, 496]].map(([side, a, b]) => h('div', {
+  const wheels = [['left', 22, 246], ['right', 270, 494]].map(([side, a, b]) => h('div', {
     class: `wheel${isSel('wheel', 'side', side) ? ' sel-ring' : ''}`,
     style: { left: `${a}px`, width: `${b - a}px` },
     title: WHEELS[side], onclick: () => select({ t: 'wheel', side }),
   }, h('span', null, side === 'left' ? 'Left' : 'Right')));
-  const rollerCard = card('roller', 'Scroll wheels', [0, 400, 520, 130], wheels);
+  const rollerCard = card('roller', 'Scroll wheels', at.roller, wheels);
 
-  const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
-  const baseW = sliders ? 390 : 800;
+  const plate = plateSize();
   const baseLook = ledLook(lightFor(p, 'base'), null);
-  const baseCard = card('base', 'Base', [0, 550, baseW, 90],
-    h('div', {
-      class: `strip hit ${baseLook.cls}${isSel('lighting', 'm', 'base') ? ' sel-ring' : ''}`,
+  const sockets = [];
+  for (let j = 0; j < GRID.h; j++) {
+    for (let i = 0; i < GRID.w; i++) {
+      sockets.push(h('div', {
+        class: 'socket',
+        style: { left: `${GRID.pad + i * GRID.pitch}px`, top: `${GRID.pad + j * GRID.pitch}px`, width: `${GRID.pitch - GRID.gap}px`, height: `${GRID.pitch - GRID.gap}px` },
+      }));
+    }
+  }
+  const baseCard = card('base', 'Base', { left: 0, top: 0, width: plate.w, height: plate.h },
+    [sockets, h('div', {
+      class: `strip base-strip hit ${baseLook.cls}${isSel('lighting', 'm', 'base') ? ' sel-ring' : ''}`,
       style: baseLook.style, title: 'Base lighting', onclick: () => select({ t: 'lighting', m: 'base' }),
-    }),
+    })],
     footButton('light', 'Base lighting', { t: 'lighting', m: 'base' }));
+  baseCard.classList.add('plate');
   let slidersCard = null;
   if (sliders) {
     const look = ledLook(lightFor(p, 'sliders'), null);
-    slidersCard = card('sliders', 'Sliders', [410, 550, 390, 90],
+    const [sw] = uprightBody('sliders');
+    slidersCard = card('sliders', 'Sliders', at.sliders,
       [0, 1, 2, 3, 4].map((i) => h('div', {
-        class: `track hit ${look.cls}`, style: { left: `${70 + i * 60}px`, top: '8px', bottom: '8px', '--pos': `${20 + i * 12}%`, ...look.style },
+        class: `track hit ${look.cls}`, style: { left: `${sw / 2 - 124 + i * 60}px`, '--pos': `${20 + i * 12}%`, ...look.style },
         onclick: () => select({ t: 'lighting', m: 'sliders' }),
       })),
       footButton('light', 'Slider lighting', { t: 'lighting', m: 'sliders' }));
   }
 
-  const board = h('div', { class: 'board' }, keypad, dialCard, knobsCard, rollerCard, baseCard, slidersCard);
-  stage.replaceChildren(board, h('div', { class: 'stage-hint' }, 'Click a key, knob, wheel or the dial to choose what it does.'));
+  const parts = [keypad, dialCard, knobsCard, rollerCard, slidersCard].filter(Boolean);
+  const width = Math.max(plate.w, ...parts.map((c) => parseFloat(c.style.left) + parseFloat(c.style.width)));
+  const height = Math.max(plate.h, ...parts.map((c) => parseFloat(c.style.top) + parseFloat(c.style.height)));
+  const board = h('div', { class: 'board', style: { width: `${width}px`, height: `${height}px` } }, baseCard, parts);
+  const off = Object.values(at).some((b) => !b.onBase);
+  stage.replaceChildren(board, h('div', { class: 'stage-hint' },
+    off ? 'Modules below the base aren’t plugged into it. Click a key, knob, wheel or the dial to choose what it does.'
+      : 'Click a key, knob, wheel or the dial to choose what it does.'));
   fitBoard();
 }
 
@@ -411,7 +537,9 @@ function fitBoard() {
   const stage = $('#stage');
   const board = stage.querySelector('.board');
   if (!board) return;
-  const s = Math.min((stage.clientWidth - 48) / 800, (stage.clientHeight - 70) / 640, 1.35);
+  const bw = parseFloat(board.style.width) || 820;
+  const bh = parseFloat(board.style.height) || 608;
+  const s = Math.min((stage.clientWidth - 48) / bw, (stage.clientHeight - 70) / bh, 1.35);
   board.style.transform = `translate(-50%, calc(-50% - 12px)) scale(${Math.max(s, 0.3)})`;
 }
 window.addEventListener('resize', fitBoard);
