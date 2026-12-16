@@ -299,7 +299,7 @@ impl Renderer {
     }
 
     /// Width and height of `text` (lines split on `\n`) at `px` pixels.
-    fn measure(&self, text: &str, px: f32) -> (f32, f32) {
+    pub(crate) fn measure(&self, text: &str, px: f32) -> (f32, f32) {
         let f = self.font.as_scaled(PxScale::from(px));
         let lines: Vec<&str> = text.lines().collect();
         let width = lines.iter().map(|l| line_width(&f, l)).fold(0.0, f32::max);
@@ -334,7 +334,7 @@ impl Renderer {
     /// One line of `text` centred on (`cx`, `cy`), as large as fits `max_w` up to `max_px`.
     /// Text too long even at the smallest size is cut short with an ellipsis.
     #[allow(clippy::too_many_arguments)]
-    fn draw_text_in(
+    pub(crate) fn draw_text_in(
         &self,
         img: &mut RgbImage,
         text: &str,
@@ -363,7 +363,15 @@ impl Renderer {
     }
 
     /// Draw `text` centred on (`cx`, `cy`), each line centred horizontally.
-    fn draw_text_at(&self, img: &mut RgbImage, text: &str, cx: f32, cy: f32, px: f32, fg: Color) {
+    pub(crate) fn draw_text_at(
+        &self,
+        img: &mut RgbImage,
+        text: &str,
+        cx: f32,
+        cy: f32,
+        px: f32,
+        fg: Color,
+    ) {
         let f = self.font.as_scaled(PxScale::from(px));
         let (_, total_h) = self.measure(text, px);
         let line_h = f.ascent() - f.descent() + f.line_gap();

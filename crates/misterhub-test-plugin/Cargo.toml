@@ -1,0 +1,11 @@
+[package]
+name = "misterhub-test-plugin"
+version = "1.0.0"
+edition = "2024"
+license.workspace = true
+description = "A small Stream Deck plugin for trying MisterHUB's plugin support"
+publish = false
+
+[dependencies]
+serde_json = "1.0.157"
+tungstenite = "0.30.0"

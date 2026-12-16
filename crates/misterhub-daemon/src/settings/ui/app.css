@@ -379,3 +379,18 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 ::-webkit-scrollbar-track { background: transparent; }
 
 .code { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font: 11px/1.45 Consolas, 'Cascadia Mono', monospace; color: var(--text); white-space: pre-wrap; word-break: break-all; user-select: text; }
+
+/* Stream Deck plugins */
+.plugin-face { position: absolute; inset: 0; border-radius: inherit; background-size: cover; background-position: center; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; }
+.key .label.missing { color: var(--text-3); font-weight: 500; font-size: 11px; }
+.dial-icon { width: 56px; height: 56px; object-fit: contain; display: block; margin: 0 auto 6px; }
+.pi-box { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #2d2d2d; }
+.pi-box > .hint { padding: 10px; margin: 0; background: var(--card); }
+.pi-frame { display: block; width: 100%; height: 420px; border: 0; background: #2d2d2d; }
+.plugin-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.plugin { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); }
+.plugin img, .plugin-noicon { width: 40px; height: 40px; border-radius: 8px; object-fit: contain; background: var(--bg); flex: none; }
+.plugin-name { font-weight: 600; }
+.plugin-ver { color: var(--text-3); font-weight: 500; }
+.plugin-state { font-size: 12px; color: var(--good); margin-top: 2px; }
+.plugin-state.bad { color: var(--bad); }

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
-use image::DynamicImage;
+use image::{DynamicImage, RgbImage};
 use misterhub_device::{Module, imaging};
 use misterhub_proto::input::{Dir, Event};
 use misterhub_proto::{Family, Model};
@@ -25,6 +25,7 @@ use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
 use crate::live::Sampler;
 use crate::log;
+use crate::plugins::deck::{Deck, Place};
 use crate::render::{Renderer, View};
 use misterhub_proto::packet::m0::ALL_LEDS;
 use serde_json::{Value as Json, json};
@@ -151,6 +152,8 @@ pub struct Service {
     /// config changes).
     api: Option<api::Server>,
     api_failed: Option<u16>,
+    /// Stream Deck plugins and their actions on the controls.
+    deck: Deck,
     mods: Vec<Attached>,
 }
 
@@ -162,7 +165,9 @@ impl Service {
     pub fn new(cfg: Config, config_path: PathBuf) -> anyhow::Result<Self> {
         let renderer = Renderer::new(cfg.font.as_deref())?;
         let active = cfg.start_profile();
+        let deck = Deck::new(&config_path);
         Ok(Self {
+            deck,
             runner: Runner::new()?,
             config_mtime: mtime(&config_path),
             config_path,
@@ -205,6 +210,7 @@ impl Service {
         let mut api = misterhub_device::api()?;
         log!("profile: {}", self.profile().name);
         self.want_live();
+        self.deck.show(&self.cfg.profiles[self.active]);
         let _ = ctl.status.send(self.status());
 
         let started = Instant::now();
@@ -225,6 +231,8 @@ impl Service {
             self.run_steps();
             self.expire_messages();
             self.sync_api(&ctl.api_commands);
+            let places = self.deck.tick();
+            self.redraw_places(&places);
             while let Ok(cmd) = ctl.commands.try_recv() {
                 match cmd {
                     Command::SwitchProfile(name) => self.switch_profile(&name),
@@ -342,6 +350,7 @@ impl Service {
 
     fn setup_all(&mut self) {
         self.want_live();
+        self.deck.show(&self.cfg.profiles[self.active]);
         let mut mods = std::mem::take(&mut self.mods);
         for a in &mut mods {
             if let Err(e) = self.setup(a) {
@@ -381,6 +390,9 @@ impl Service {
                 m.set_host_mode(true)?;
                 m.set_backlight(p.dial.backlight.unwrap_or(100))?;
                 a.shown_dial = None;
+                if p.dial.plugin.is_some() {
+                    return self.draw_plugin_dial(a);
+                }
                 match &p.dial.screen {
                     Some(Screen::Live(kind)) => self.draw_dial(a, &self.view(*kind, true))?,
                     Some(Screen::Image(path)) => {
@@ -469,10 +481,11 @@ impl Service {
         let keys = p
             .keys
             .iter()
+            .filter(|k| k.plugin.is_none())
             .filter_map(|k| Some((k.key, k.show?)))
             .collect();
         let dial = match p.dial.screen {
-            Some(Screen::Live(l)) => Some(l),
+            Some(Screen::Live(l)) if p.dial.plugin.is_none() => Some(l),
             _ => None,
         };
         (keys, dial)
@@ -569,6 +582,16 @@ impl Service {
             )?;
             return Ok(());
         }
+        if p.key(key).is_some_and(|k| k.plugin.is_some())
+            && let Some(face) = self.deck.key_face(&self.renderer, imaging::KEY, key)
+        {
+            a.shown[key as usize] = None;
+            a.module.show_key_jpeg(
+                key,
+                &imaging::to_jpeg(&DynamicImage::ImageRgb8(face), imaging::KEY, JPEG_QUALITY)?,
+            )?;
+            return Ok(());
+        }
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false)),
             None => {
@@ -576,6 +599,42 @@ impl Service {
                 a.module
                     .show_key_jpeg(key, &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?)?;
                 Ok(())
+            }
+        }
+    }
+
+    /// The dial's screen as the plugin action on it draws it.
+    fn draw_plugin_dial(&self, a: &mut Attached) -> anyhow::Result<()> {
+        let img = self
+            .deck
+            .dial_screen(&self.renderer, imaging::DIAL_SCREEN)
+            .unwrap_or_else(|| RgbImage::new(imaging::DIAL_SCREEN.0, imaging::DIAL_SCREEN.1));
+        a.module.show_screen_jpeg(&imaging::to_jpeg(
+            &DynamicImage::ImageRgb8(img),
+            imaging::DIAL_SCREEN,
+            JPEG_QUALITY,
+        )?)?;
+        Ok(())
+    }
+
+    /// Draw again what plugins changed.
+    fn redraw_places(&mut self, places: &[Place]) {
+        for place in places {
+            match place {
+                Place::Key(k) => self.redraw_key(*k),
+                Place::Dial if self.profile().dial.plugin.is_some() => {
+                    let mut mods = std::mem::take(&mut self.mods);
+                    for a in mods
+                        .iter_mut()
+                        .filter(|a| a.module.model == Model::DialEncoder)
+                    {
+                        if let Err(e) = self.draw_plugin_dial(a) {
+                            log!("drawing the dial on {}: {e:#}", a.label());
+                        }
+                    }
+                    self.mods = mods;
+                }
+                _ => {}
             }
         }
     }
@@ -635,6 +694,15 @@ impl Service {
         }
     }
 
+    fn has_plugin(&self, place: Place) -> bool {
+        let p = self.profile();
+        match place {
+            Place::Key(k) => p.key(k).is_some_and(|k| k.plugin.is_some()),
+            Place::Dial => p.dial.plugin.is_some(),
+            Place::Knob(pos) => p.knobs.get(&pos).is_some_and(|k| k.plugin.is_some()),
+        }
+    }
+
     fn status_json(&self) -> Json {
         let messages: Vec<Json> = self
             .messages
@@ -685,6 +753,17 @@ impl Service {
                     How::Double => b.double,
                 }
                 .cloned();
+                let place = match control {
+                    Pressable::Key(k) => Place::Key(k),
+                    Pressable::Dial => Place::Dial,
+                    Pressable::Knob(pos) => Place::Knob(pos),
+                };
+                if how == How::Press && self.has_plugin(place) {
+                    let mut redraw = self.deck.press(place, true);
+                    redraw.extend(self.deck.press(place, false));
+                    self.redraw_places(&redraw);
+                    return Ok(json!({ "ran": "the plugin action" }));
+                }
                 let Some(action) = action else {
                     let what = match how {
                         How::Press => "press",
@@ -812,6 +891,15 @@ impl Service {
         for input in todo {
             let action = match input {
                 Input::Act(a) => Some(a),
+                Input::Plugin(place, down) => {
+                    let redraw = self.deck.press(place, down);
+                    self.redraw_places(&redraw);
+                    None
+                }
+                Input::PluginTurn(place, ticks) => {
+                    self.deck.turn(place, ticks);
+                    None
+                }
                 Input::Press(c) => {
                     let b = Binding::of(&self.cfg.profiles[self.active], c);
                     self.gestures.press(c, now, b)
@@ -1004,6 +1092,15 @@ fn sample_view(kind: Live, dial: bool) -> View {
 pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<DynamicImage> {
     let b = p.key(key);
     let (bg, fg) = key_colors(p, key);
+    if b.is_some_and(|b| b.plugin.is_some()) {
+        return Ok(DynamicImage::ImageRgb8(renderer.key_face(
+            imaging::KEY,
+            bg,
+            None,
+            Some("Plugin"),
+            fg,
+        )));
+    }
     if let Some(kind) = b.and_then(|b| b.show) {
         return Ok(DynamicImage::ImageRgb8(renderer.live_key(
             imaging::KEY,
@@ -1034,6 +1131,10 @@ enum Input {
     Act(Action),
     Press(Pressable),
     Release(Pressable),
+    /// A control with a plugin action went down (true) or up.
+    Plugin(Place, bool),
+    /// A dial or knob with a plugin action turned this many notches (positive clockwise).
+    PluginTurn(Place, i32),
 }
 
 fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
@@ -1042,13 +1143,24 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
         Event::Keys(state) => {
             for (i, (&now, was)) in state.iter().zip(a.held.iter_mut()).enumerate() {
                 let c = Pressable::Key(i as u8);
+                let plugin = p.key(i as u8).is_some_and(|k| k.plugin.is_some());
                 match (now, *was) {
+                    (true, false) if plugin => out.push(Input::Plugin(Place::Key(i as u8), true)),
+                    (false, true) if plugin => out.push(Input::Plugin(Place::Key(i as u8), false)),
                     (true, false) => out.push(Input::Press(c)),
                     (false, true) => out.push(Input::Release(c)),
                     _ => {}
                 }
                 *was = now;
             }
+        }
+        Event::DialTurn(dir) if p.dial.plugin.is_some() => out.push(Input::PluginTurn(
+            Place::Dial,
+            if *dir == Dir::Right { 1 } else { -1 },
+        )),
+        Event::DialPress if p.dial.plugin.is_some() => out.push(Input::Plugin(Place::Dial, true)),
+        Event::DialRelease if p.dial.plugin.is_some() => {
+            out.push(Input::Plugin(Place::Dial, false))
         }
         Event::DialTurn(dir) => out.extend(
             p.dial
@@ -1058,6 +1170,17 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
         ),
         Event::DialPress => out.push(Input::Press(Pressable::Dial)),
         Event::DialRelease => out.push(Input::Release(Pressable::Dial)),
+        Event::KnobTurn { index, dir } if knob_plugin(p, *index).is_some() => {
+            out.extend(knob_plugin(p, *index).map(|pos| {
+                Input::PluginTurn(Place::Knob(pos), if *dir == Dir::Right { 1 } else { -1 })
+            }));
+        }
+        Event::KnobPress { index } if knob_plugin(p, *index).is_some() => {
+            out.extend(knob_plugin(p, *index).map(|pos| Input::Plugin(Place::Knob(pos), true)));
+        }
+        Event::KnobRelease { index } if knob_plugin(p, *index).is_some() => {
+            out.extend(knob_plugin(p, *index).map(|pos| Input::Plugin(Place::Knob(pos), false)));
+        }
         Event::KnobTurn { index, dir } => {
             let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
             out.extend(
@@ -1082,6 +1205,11 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
         _ => {}
     }
     out
+}
+
+/// The knob at `index`, when a plugin action is on it.
+fn knob_plugin(p: &Profile, index: u8) -> Option<KnobPos> {
+    KnobPos::from_index(index).filter(|pos| p.knobs.get(pos).is_some_and(|k| k.plugin.is_some()))
 }
 
 /// `--preview`: write every profile's faces and screens as PNGs.

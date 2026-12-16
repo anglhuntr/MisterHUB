@@ -17,6 +17,7 @@ mod gestures;
 mod live;
 mod logging;
 mod mcp;
+mod plugins;
 mod render;
 mod service;
 mod settings;

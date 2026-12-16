@@ -8,6 +8,7 @@
 //! `MH.reply(id, ok, value)`.
 
 pub(crate) mod doc;
+mod plugins;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use anyhow::Context;
 use serde_json::{Value as Json, json};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, Theme, Window, WindowBuilder};
 use windows::Win32::Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HWND};
@@ -48,6 +49,8 @@ pub struct Options {
 
 enum UserEvent {
     Ipc(String),
+    /// The answer to a slow request, finished on another thread.
+    Reply(u64, bool, Json),
 }
 
 /// Open the window, or bring the one already open to the front. Returns when it closes.
@@ -79,21 +82,34 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .unwrap_or_default();
     let proxy = event_loop.create_proxy();
     let [r, g, b] = BACKGROUND;
+    let plugin_config = opts.config.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color((r, g, b, 255))
         .with_custom_protocol("misterhub".into(), move |_, req| serve(&config_dir, &req))
+        .with_custom_protocol("mhplugin".into(), move |_, req| {
+            plugins::serve(&plugin_config, &req)
+        })
         .with_ipc_handler(move |req| {
-            let _ = proxy.send_event(UserEvent::Ipc(req.into_body()));
+            // Only the settings page itself; never a plugin's page inside it.
+            let host = req.uri().host().unwrap_or("").to_ascii_lowercase();
+            if host == "misterhub.localhost" || req.uri().scheme_str() == Some("misterhub") {
+                let _ = proxy.send_event(UserEvent::Ipc(req.into_body()));
+            } else {
+                log!("settings: ignored a message from {}", req.uri());
+            }
         })
         // Links never take the window away from the settings page.
-        .with_navigation_handler(|url| url.starts_with("http://misterhub.localhost/"))
+        .with_navigation_handler(|url| {
+            url.starts_with("http://misterhub.localhost/")
+                || url.starts_with("http://mhplugin.localhost/")
+        })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_devtools(cfg!(debug_assertions))
         .with_url("misterhub://localhost/index.html")
         .build(&window)
         .context("starting WebView2 (is the WebView2 Runtime installed?)")?;
 
-    let mut state = State::new(opts);
+    let mut state = State::new(opts, event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
@@ -105,6 +121,9 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
                 if webview.evaluate_script("MH.requestClose()").is_err() {
                     *flow = ControlFlow::Exit;
                 }
+            }
+            Event::UserEvent(UserEvent::Reply(id, ok, value)) => {
+                let _ = webview.evaluate_script(&format!("MH.reply({id},{ok},{value})"));
             }
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 let close = state.handle(&body, &window, &webview);
@@ -124,15 +143,17 @@ struct State {
     on_disk: Option<String>,
     backed_up: bool,
     hid: Option<misterhub_device::HidApi>,
+    proxy: EventLoopProxy<UserEvent>,
 }
 
 impl State {
-    fn new(opts: Options) -> Self {
+    fn new(opts: Options, proxy: EventLoopProxy<UserEvent>) -> Self {
         Self {
             opts,
             on_disk: None,
             backed_up: false,
             hid: None,
+            proxy,
         }
     }
 
@@ -151,6 +172,22 @@ impl State {
         if cmd == "close" {
             return true;
         }
+        if cmd == "getNode" {
+            // A download: answered from another thread when it's done.
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                let (ok, value) = match plugins::get_node() {
+                    Ok(v) => (true, v),
+                    Err(e) => (false, Json::String(format!("{e:#}"))),
+                };
+                log!(
+                    "settings: getting Node.js: {}",
+                    if ok { "done" } else { "failed" }
+                );
+                let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
+            });
+            return false;
+        }
         let result = match cmd {
             "load" => self.load(),
             "save" => self.save(args),
@@ -159,6 +196,24 @@ impl State {
             "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
+            "plugins" => Ok(plugins::list(&self.opts.config)),
+            "addPlugin" => match rfd::FileDialog::new()
+                .set_title("Add a Stream Deck plugin")
+                .add_filter("Stream Deck plugins", &["streamDeckPlugin"])
+                .set_parent(window)
+                .pick_file()
+            {
+                Some(f) => plugins::add(&self.opts.config, &f),
+                None => Ok(Json::Null),
+            },
+            "removePlugin" => {
+                plugins::remove(&self.opts.config, args["uuid"].as_str().unwrap_or(""))
+            }
+            "inspector" => plugins::inspector(
+                &self.opts.config,
+                args["action"].as_str().unwrap_or(""),
+                args["id"].as_str().unwrap_or(""),
+            ),
             "openConfig" => {
                 open_in_notepad(&self.opts.config);
                 Ok(Json::Null)
@@ -358,7 +413,8 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
         .header(header::CONTENT_TYPE, mime)
         .header(
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+            "default-src 'self'; img-src 'self' data: http://mhplugin.localhost; \
+             style-src 'self' 'unsafe-inline'; frame-src http://mhplugin.localhost",
         )
         .header(header::CACHE_CONTROL, "no-store")
         .body(body)

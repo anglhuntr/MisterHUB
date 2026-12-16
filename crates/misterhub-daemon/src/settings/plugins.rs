@@ -1,0 +1,334 @@
+//! The settings window's side of Stream Deck plugins: listing them, queueing installs and
+//! removals for the service, and serving their files and settings pages.
+//!
+//! Plugin files are served from an origin of their own (`http://mhplugin.localhost`), so a
+//! plugin's settings page can't reach into the settings window. Each HTML page gets a small
+//! script that connects it to the service once it has loaded, as Stream Deck does.
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use serde_json::{Value as Json, json};
+use wry::http::{Request, Response, header};
+
+use crate::plugins::install::{self, Package};
+use crate::plugins::manifest::{self, Launch, Plugin};
+use crate::plugins::{self as pl, host};
+
+/// Where plugin files are served from.
+pub const ORIGIN: &str = "http://mhplugin.localhost";
+
+/// What the service last wrote in `plugin-host.json`, if it is still running.
+fn host_status(config: &Path) -> Option<Json> {
+    let text = std::fs::read_to_string(pl::status_path(config)).ok()?;
+    let j: Json = serde_json::from_str(&text).ok()?;
+    let pid = j["pid"].as_u64()? as u32;
+    alive(pid).then_some(j)
+}
+
+fn alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+
+/// `C:\...\x.sdPlugin\imgs\a.png` → its address under [`ORIGIN`].
+fn url_of(plugin: &Plugin, file: &Path) -> Option<String> {
+    let folder = plugin.dir.file_name()?.to_str()?;
+    let rel = file.strip_prefix(&plugin.dir).ok()?;
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    Some(format!("{ORIGIN}/{}/{}", encode(folder), encode(&rel)))
+}
+
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Installed plugins with their actions, Node.js, and whether the service is running them.
+pub fn list(config: &Path) -> Json {
+    let dir = pl::dir(config);
+    let (plugins, broken) = manifest::installed(&dir);
+    let status = host_status(config);
+    let needs_node = plugins
+        .iter()
+        .any(|p| matches!(p.launch(), Launch::Node(_)));
+    let node = install::find_node();
+    let pending = [pl::incoming_dir(config), pl::removing_dir(config)]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .map(|rd| rd.flatten().count())
+        .sum::<usize>();
+    let list: Vec<Json> = plugins
+        .iter()
+        .map(|p| {
+            let m = &p.manifest;
+            let icon = m
+                .icon
+                .as_deref()
+                .and_then(|i| p.image_file(i))
+                .and_then(|f| url_of(p, &f));
+            let (run, problem) = match p.launch() {
+                Launch::Node(_) if node.is_none() => ("node", Some("needs Node.js".to_owned())),
+                Launch::Node(_) => ("node", None),
+                Launch::Exe(_) => ("program", None),
+                Launch::No(why) => ("no", Some(why)),
+            };
+            let state = status.as_ref().map(|s| &s["plugins"][&p.uuid]);
+            let problem = state
+                .and_then(|s| s["problem"].as_str().map(str::to_owned))
+                .or(problem);
+            let actions: Vec<Json> = m
+                .actions
+                .iter()
+                .filter(|a| a.visible_in_actions_list)
+                .map(|a| {
+                    let icon = a
+                        .icon
+                        .as_deref()
+                        .or(a.states.first().and_then(|s| s.image.as_deref()))
+                        .and_then(|i| p.image_file(i))
+                        .and_then(|f| url_of(p, &f));
+                    let key_image = a
+                        .states
+                        .first()
+                        .and_then(|s| s.image.as_deref())
+                        .and_then(|i| p.image_file(i))
+                        .and_then(|f| url_of(p, &f));
+                    json!({
+                        "uuid": a.uuid,
+                        "name": a.name,
+                        "icon": icon,
+                        "keyImage": key_image.or(icon.clone()),
+                        "title": a.states.first().and_then(|s| s.title.clone()),
+                        "keys": a.on_keys(),
+                        "dials": a.on_dials(),
+                        "inspector": p.inspector(a).is_some(),
+                        "tooltip": a.tooltip,
+                    })
+                })
+                .collect();
+            json!({
+                "uuid": p.uuid,
+                "folder": p.dir.file_name().map(|n| n.to_string_lossy().into_owned()),
+                "name": m.name,
+                "author": m.author,
+                "version": m.version,
+                "description": m.description,
+                "icon": icon,
+                "run": run,
+                "problem": problem,
+                "running": state.and_then(|s| s["running"].as_bool()).unwrap_or(false),
+                "actions": actions,
+            })
+        })
+        .collect();
+    json!({
+        "service": status.is_some(),
+        "folder": dir.display().to_string(),
+        "plugins": list,
+        "broken": broken.iter().map(|(d, why)| json!({
+            "folder": d.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "problem": why,
+        })).collect::<Vec<_>>(),
+        "pending": pending,
+        "needsNode": needs_node,
+        "node": node.map(|(p, v)| json!({ "path": p.display().to_string(), "version": v })),
+    })
+}
+
+/// Add the plugin in `file`: checked here, unpacked by the service (which stops an older
+/// copy first), or here when the service isn't running.
+pub fn add(config: &Path, file: &Path) -> anyhow::Result<Json> {
+    let pkg = Package::open(file)?;
+    let m = &pkg.manifest;
+    if let Launch::No(why) = (Plugin {
+        dir: pl::dir(config).join(&pkg.folder),
+        uuid: String::new(),
+        manifest: m.clone(),
+    })
+    .launch()
+    {
+        bail!("{} can't run on this PC: {why}", m.name);
+    }
+    let info = json!({ "name": m.name, "version": m.version, "author": m.author });
+    if host_status(config).is_some() {
+        let dir = pl::incoming_dir(config);
+        std::fs::create_dir_all(&dir)?;
+        let name = format!("{}.streamDeckPlugin", pkg.folder);
+        std::fs::copy(file, dir.join(name)).context("handing it to MisterHUB")?;
+        Ok(json!({ "queued": true, "plugin": info }))
+    } else {
+        pkg.install(&pl::dir(config))?;
+        Ok(json!({ "queued": false, "plugin": info }))
+    }
+}
+
+/// Remove the plugin `uuid`: by the service, which stops it first, or here.
+pub fn remove(config: &Path, uuid: &str) -> anyhow::Result<Json> {
+    let (plugins, _) = manifest::installed(&pl::dir(config));
+    let p = plugins
+        .iter()
+        .find(|p| p.uuid == uuid)
+        .context("no such plugin")?;
+    if host_status(config).is_some() {
+        let dir = pl::removing_dir(config);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(&p.uuid), b"")?;
+        Ok(json!({ "queued": true }))
+    } else {
+        std::fs::remove_dir_all(&p.dir)?;
+        Ok(json!({ "queued": false }))
+    }
+}
+
+/// What a settings page needs to connect: its address, and the arguments Stream Deck passes to
+/// `connectElgatoStreamDeckSocket`.
+pub fn inspector(config: &Path, action: &str, id: &str) -> anyhow::Result<Json> {
+    let status = host_status(config).context(
+        "MisterHUB isn't running, so this action's settings can't open. Start it from the Start menu or the tray.",
+    )?;
+    let (plugins, _) = manifest::installed(&pl::dir(config));
+    let (p, a) = plugins
+        .iter()
+        .find_map(|p| p.action(action).map(|a| (p, a)))
+        .context("the plugin for this action isn't installed")?;
+    let page = p.inspector(a).context("this action has no settings")?;
+    let file = manifest::inside(&p.dir, &page).context("bad settings page")?;
+    let src = url_of(p, &file).context("bad settings page")?;
+    let secret = status["secret"].as_str().unwrap_or("");
+    let uuid = format!("pi:{secret}:{id}:{action}");
+    let settings = std::fs::read_to_string(pl::settings_path(config))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Json>(&t).ok())
+        .map(|j| j["actions"][id].clone())
+        .filter(Json::is_object)
+        .unwrap_or_else(|| json!({}));
+    Ok(json!({
+        "src": src,
+        "port": status["port"],
+        "uuid": uuid,
+        "event": "registerPropertyInspector",
+        "info": host::info(p),
+        "actionInfo": {
+            "action": action,
+            "context": uuid,
+            "device": pl::DEVICE_ID,
+            "payload": {
+                "settings": settings,
+                "coordinates": { "column": 0, "row": 0 },
+                "controller": if a.on_keys() { "Keypad" } else { "Encoder" },
+            },
+        },
+    }))
+}
+
+/// Fetch Node.js (in the background; this blocks).
+pub fn get_node() -> anyhow::Result<Json> {
+    let (path, version) = install::fetch_node()?;
+    Ok(json!({ "path": path.display().to_string(), "version": version }))
+}
+
+/// Connects a settings page once it has loaded, from the arguments in its address's `#`.
+const BOOTSTRAP: &str = "<script>window.addEventListener('load',function(){var h=location.hash.slice(1);if(!h)return;try{var a=JSON.parse(decodeURIComponent(h));if(typeof window.connectElgatoStreamDeckSocket==='function'){window.connectElgatoStreamDeckSocket(a.port,a.uuid,a.event,JSON.stringify(a.info),JSON.stringify(a.actionInfo));}else{console.warn('MisterHUB: this page has no connectElgatoStreamDeckSocket');}}catch(e){console.error(e);}});</script>";
+
+/// A file of an installed plugin, for `http://mhplugin.localhost/<folder>/<path>`.
+pub fn serve(config: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let path = super::percent_decode(req.uri().path());
+    let path = path.trim_start_matches('/');
+    let Some((folder, rel)) = path.split_once('/') else {
+        return super::status(404);
+    };
+    let file = file_of(config, folder, rel);
+    let Some(file) = file else {
+        return super::status(404);
+    };
+    let Ok(mut bytes) = std::fs::read(&file) else {
+        return super::status(404);
+    };
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "html" | "htm" => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let text = match text.rfind("</body>") {
+                Some(i) => format!("{}{BOOTSTRAP}{}", &text[..i], &text[i..]),
+                None => format!("{text}{BOOTSTRAP}"),
+            };
+            bytes = text.into_bytes();
+            "text/html; charset=utf-8"
+        }
+        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Cow::Owned(bytes))
+        .unwrap_or_else(|_| super::status(500))
+}
+
+/// `rel` inside the installed plugin folder `folder`, and nothing outside it.
+fn file_of(config: &Path, folder: &str, rel: &str) -> Option<PathBuf> {
+    if folder.contains(['\\', ':']) || !folder.to_ascii_lowercase().ends_with(".sdplugin") {
+        return None;
+    }
+    let dir = pl::dir(config).join(folder);
+    let file = manifest::inside(&dir, rel)?;
+    file.is_file().then_some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_files_stay_inside() {
+        let cfg = std::env::temp_dir()
+            .join(format!("mh-plugfiles-{}", std::process::id()))
+            .join("config.toml");
+        let dir = pl::dir(&cfg).join("com.t.sdPlugin");
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::write(dir.join("ui").join("pi.html"), "<body>x</body>").unwrap();
+        assert!(file_of(&cfg, "com.t.sdPlugin", "ui/pi.html").is_some());
+        assert!(file_of(&cfg, "com.t.sdPlugin", "../../config.toml").is_none());
+        assert!(file_of(&cfg, "..", "config.toml").is_none());
+        assert!(file_of(&cfg, "com.t.sdPlugin", "ui/none.html").is_none());
+        assert_eq!(encode("a b/c%.png"), "a%20b/c%25.png");
+        let _ = std::fs::remove_dir_all(cfg.parent().unwrap());
+    }
+}

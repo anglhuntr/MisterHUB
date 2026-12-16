@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/misterhub-proto", "crates/misterhub-device", "crates/misterhub-cli", "crates/misterhub-daemon"]
+members = ["crates/misterhub-proto", "crates/misterhub-device", "crates/misterhub-cli", "crates/misterhub-daemon", "crates/misterhub-test-plugin"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"

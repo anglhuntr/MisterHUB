@@ -95,7 +95,12 @@ fn token_for(config: &Path) -> anyhow::Result<String> {
     if let Ok((_, t)) = read_info(config) {
         return Ok(t);
     }
-    let mut bytes = [0u8; 24];
+    random_hex(24)
+}
+
+/// `n` random bytes from the system's generator, as hex.
+pub fn random_hex(n: usize) -> anyhow::Result<String> {
+    let mut bytes = vec![0u8; n];
     unsafe {
         windows::Win32::Security::Cryptography::BCryptGenRandom(
             None,
@@ -104,7 +109,7 @@ fn token_for(config: &Path) -> anyhow::Result<String> {
         )
     }
     .ok()
-    .context("making a token")?;
+    .context("making a random token")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

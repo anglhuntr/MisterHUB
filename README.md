@@ -17,6 +17,7 @@ This is an independent interoperability implementation written from the protocol
 | Base / knob LEDs: effect, colour, brightness, per-knob colour, per profile | tested on hardware; sliders untested (no module) |
 | Tray icon, start with Windows, config reload | tested on hardware, including start at sign-in |
 | Settings window: keys, knobs, dial, wheels, lighting, profiles | tested on hardware |
+| Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin; real plugins being tried |
 | Installer | not started |
 | Firmware update | will not be implemented |
 
@@ -182,6 +183,34 @@ PC's paths filled in. An assistant connected this way can do anything the settin
 including binding keys to programs; the server asks it to check with you before changing the
 config or typing and starting things.
 
+## Stream Deck plugins
+
+MisterHUB runs plugins written for Elgato's Stream Deck: their actions can go on keys, the dial
+and the knobs. Add a `.streamDeckPlugin` file under Settings > ⋯ > Plugins, then pick
+"A plugin action" for a control. The plugin draws the key (pictures and titles) or the dial's
+screen (its touch-strip layouts, centred on the round screen; knobs have no screen), and gets
+presses and turns. An action's own settings page shows in the settings window.
+
+- Plugins live in `Plugins` beside the config, their settings in `plugin-settings.json`, and
+  what each one writes to its log in `%LOCALAPPDATA%\MisterHUB\plugins`.
+- Plugins written in JavaScript need Node.js 20 or newer. MisterHUB uses the one on `PATH`, or
+  fetches the official Node.js for Windows from nodejs.org when you ask (Plugins > Get Node.js),
+  checks it against the published checksums, and keeps only `node.exe` in
+  `%LOCALAPPDATA%\MisterHUB\node`.
+- Plugins are programs and run as you: add only ones you trust. Each one is stopped with
+  MisterHUB, and restarted (up to three times a minute) if it stops by itself.
+- Not supported: protected plugins from Elgato's Marketplace (encrypted for Elgato's app),
+  old plugins that run as a web page (`CodePath` of an `.html` file), profiles that come with
+  plugins, multi-actions, and the touch strip's taps and swipes. MisterHUB shows itself to
+  plugins as a Stream Deck +, so plugins that check for one work.
+
+In a config, a plugin action is `plugin = { action = "<action UUID>", id = "<any id>" }` on a
+key, the dial or a knob, in place of what it would otherwise do; the id ties the control to
+its saved settings and must not repeat within a profile.
+
+`examples/plugins` has a small test plugin (a counter and a toggle for keys, and a level for
+the dial and knobs) written in Rust. `examples\plugins\pack.ps1` builds it and packs
+`io.misterhub.test.streamDeckPlugin` to add.
 ## Command-line tool
 
 For poking at the hardware directly (close `misterhubd` and the vendor app first):

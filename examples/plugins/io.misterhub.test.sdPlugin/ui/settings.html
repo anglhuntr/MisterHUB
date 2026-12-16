@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MisterHUB Test settings</title>
+<style>
+  body { margin: 0; padding: 14px; background: #2d2d2d; color: #d8d8d8; font: 13px "Segoe UI", sans-serif; }
+  .row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  label { width: 70px; color: #a8a8a8; }
+  input[type=number] { width: 70px; background: #3d3d3d; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 4px 6px; }
+  input[type=color] { width: 44px; height: 26px; padding: 0; border: 1px solid #555; background: none; }
+  button { background: #3d3d3d; color: #fff; border: 1px solid #555; border-radius: 4px; padding: 5px 12px; cursor: pointer; }
+  .note { color: #8a8a8a; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="row"><label for="step">Step</label><input id="step" type="number" min="1" max="10" value="1"></div>
+<div class="row"><label for="color">Colour</label><input id="color" type="color" value="#5E5CE6"></div>
+<div class="row"><label></label><button id="reset">Reset</button></div>
+<div class="note" id="where">Not connected.</div>
+<div class="note" id="total"></div>
+<script>
+// Written from Elgato's public description of property inspectors: the host calls
+// connectElgatoStreamDeckSocket with a port, this page's id, the event to register with,
+// and JSON for the app and the action.
+let ws = null;
+let me = '';
+let action = '';
+let settings = {};
+
+function send(event, payload) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ event, context: me, action, payload }));
+}
+
+function show() {
+  document.getElementById('step').value = settings.step || 1;
+  document.getElementById('color').value = settings.color || (action.endsWith('.level') ? '#00C7BE' : '#5E5CE6');
+}
+
+function save() {
+  settings.step = Math.min(10, Math.max(1, parseInt(document.getElementById('step').value, 10) || 1));
+  settings.color = document.getElementById('color').value;
+  send('setSettings', settings);
+}
+
+window.connectElgatoStreamDeckSocket = function (port, uuid, registerEvent, info, actionInfo) {
+  me = uuid;
+  const a = JSON.parse(actionInfo);
+  action = a.action;
+  settings = (a.payload && a.payload.settings) || {};
+  show();
+  const app = JSON.parse(info).application || {};
+  ws = new WebSocket('ws://127.0.0.1:' + port);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ event: registerEvent, uuid }));
+    document.getElementById('where').textContent = 'Connected to ' + (app.platform || 'the app') + ' ' + (app.version || '') + '.';
+  };
+  ws.onclose = () => { document.getElementById('where').textContent = 'Disconnected.'; };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.event === 'didReceiveSettings') { settings = m.payload.settings || {}; show(); }
+    if (m.event === 'sendToPropertyInspector') {
+      if (m.payload.settings) { settings = m.payload.settings; show(); }
+      if (m.payload.total !== undefined) document.getElementById('total').textContent = 'Counter presses so far, all keys: ' + m.payload.total;
+    }
+  };
+};
+
+document.getElementById('step').addEventListener('change', save);
+document.getElementById('color').addEventListener('input', save);
+document.getElementById('reset').addEventListener('click', () => send('sendToPlugin', { reset: true }));
+</script>
+</body>
+</html>

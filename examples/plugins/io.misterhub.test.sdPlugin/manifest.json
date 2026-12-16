@@ -1,0 +1,46 @@
+{
+  "UUID": "io.misterhub.test",
+  "Name": "MisterHUB Test",
+  "Author": "MisterHUB",
+  "Version": "1.0.0.0",
+  "Description": "A small plugin for trying plugins in MisterHUB: a counter and a toggle for keys, and a level for the dial and knobs.",
+  "Icon": "imgs/plugin",
+  "Category": "MisterHUB Test",
+  "CategoryIcon": "imgs/plugin",
+  "CodePathWin": "bin/misterhub-test-plugin.exe",
+  "SDKVersion": 2,
+  "Software": { "MinimumVersion": "6.5" },
+  "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
+  "PropertyInspectorPath": "ui/settings.html",
+  "Actions": [
+    {
+      "UUID": "io.misterhub.test.counter",
+      "Name": "Counter",
+      "Tooltip": "Counts presses. A tick shows every tenth.",
+      "Icon": "imgs/counter",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/counter", "Title": "0", "TitleAlignment": "bottom" }]
+    },
+    {
+      "UUID": "io.misterhub.test.toggle",
+      "Name": "Toggle",
+      "Tooltip": "Two states that swap on each press.",
+      "Icon": "imgs/off",
+      "Controllers": ["Keypad"],
+      "PropertyInspectorPath": "ui/none.html",
+      "States": [
+        { "Image": "imgs/off", "Title": "Off", "TitleAlignment": "bottom" },
+        { "Image": "imgs/on", "Title": "On", "TitleAlignment": "bottom", "TitleColor": "#000000" }
+      ]
+    },
+    {
+      "UUID": "io.misterhub.test.level",
+      "Name": "Level",
+      "Tooltip": "Turn to move a level from 0 to 100; press to put it back to 50.",
+      "Icon": "imgs/level",
+      "Controllers": ["Encoder"],
+      "Encoder": { "layout": "$B1", "Icon": "imgs/level" },
+      "States": [{ "Image": "imgs/level" }]
+    }
+  ]
+}

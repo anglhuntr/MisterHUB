@@ -7,3 +7,5 @@
 # USB captures and logs from hardware testing
 *.pcapng
 *.log
+# Packed plugins (examples/plugins/pack.ps1 makes them)
+*.streamDeckPlugin

@@ -185,6 +185,73 @@ const LIVE = [
   ['cpu', 'CPU', '23%', 'CPU'], ['ram', 'Memory', '61%', 'RAM'], ['gpu', 'GPU', '8%', 'GPU'], ['now_playing', 'Now playing', '♫', 'Playing'],
 ];
 const liveOf = (name) => LIVE.find(([n]) => typeof name === 'string' && n === name.trim().toLowerCase());
+
+/* ------------------------------------------------------------------ Stream Deck plugins */
+
+/** The plugin and action definition for an action UUID, from the installed plugins. */
+function pluginAction(uuid) {
+  for (const p of S.plugins?.plugins || []) {
+    const a = p.actions.find((x) => x.uuid === uuid);
+    if (a) return { plugin: p, action: a };
+  }
+  return null;
+}
+const newId = () => [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const plainUrl = (u) => `url("${u}")`;
+
+async function loadPlugins() {
+  try {
+    const list = await MH.call('plugins');
+    const changed = JSON.stringify(list) !== JSON.stringify(S.plugins);
+    S.plugins = list;
+    if (changed) { renderStage(); if (['plugins', 'key', 'dial', 'knob'].includes(S.sel.t)) renderPanel(); }
+  } catch { /* keep the last list */ }
+}
+
+/** Choosing between MisterHUB's own actions and a plugin's, for a key (`keys`) or a dial or knob. */
+function pluginChooser({ obj, ensure, forKeys, clear }) {
+  const o = obj() || {};
+  const mode = o.plugin ? 'plugin' : 'own';
+  const pick = (m) => commit(() => {
+    const x = ensure();
+    if (m === 'own') { delete x.plugin; return; }
+    const first = (S.plugins?.plugins || []).flatMap((p) => p.actions).find((a) => (forKeys ? a.keys : a.dials));
+    x.plugin = { action: first?.uuid || '', id: newId() };
+    clear(x);
+  }, { panel: true });
+  const kids = [field('Uses', seg([['own', 'MisterHUB actions'], ['plugin', 'A plugin action']], mode, pick))];
+  if (mode === 'own') return kids;
+  const groups = (S.plugins?.plugins || []).map((p) => [p, p.actions.filter((a) => (forKeys ? a.keys : a.dials))]).filter(([, as]) => as.length);
+  if (!groups.length) {
+    kids.push(hint(forKeys ? 'No installed plugin has actions for keys. Add plugins under ⋯ › Plugins.' : 'No installed plugin has dial actions. Add plugins under ⋯ › Plugins.', true));
+    return kids;
+  }
+  const known = pluginAction(o.plugin.action);
+  kids.push(field('Action', h('select', {
+    'aria-label': 'Plugin action',
+    onchange: (e) => commit(() => { const x = ensure(); x.plugin = { action: e.target.value, id: newId() }; }, { panel: true }),
+  }, known ? null : h('option', { value: o.plugin.action, selected: true }, `${o.plugin.action || 'Choose…'} (not installed)`),
+  groups.map(([p, as]) => h('optgroup', { label: p.name }, as.map((a) => h('option', { value: a.uuid, selected: a.uuid === o.plugin.action }, a.name)))))));
+  if (known) {
+    const { plugin, action } = known;
+    if (action.tooltip) kids.push(hint(action.tooltip));
+    if (!plugin.running) kids.push(hint(plugin.problem ? `${plugin.name} isn’t running: ${plugin.problem}.` : `${plugin.name} isn’t running yet.`, true));
+    if (action.inspector) kids.push(inspectorFrame(o.plugin));
+    else kids.push(hint('This action has no settings of its own.'));
+  } else kids.push(hint('This action’s plugin isn’t installed, so the control does nothing.', true));
+  return kids;
+}
+
+/** The action's own settings page, from its plugin, connected to MisterHUB. */
+function inspectorFrame(pa) {
+  const box = h('div', { class: 'pi-box' }, h('div', { class: 'hint' }, 'Opening its settings…'));
+  MH.call('inspector', { action: pa.action, id: pa.id }).then((r) => {
+    const args = { port: r.port, uuid: r.uuid, event: r.event, info: r.info, actionInfo: r.actionInfo };
+    const frame = h('iframe', { class: 'pi-frame', title: 'Action settings', src: `${r.src}#${encodeURIComponent(JSON.stringify(args))}` });
+    box.replaceChildren(frame, hint('These settings are kept by the plugin as you change them.'));
+  }, (e) => box.replaceChildren(hint(e.message, true)));
+  return field('Settings', box);
+}
 /** Inside a macro: no nested macros, and a pause. */
 const STEP_ACTIONS = [...ACTIONS.filter(([t]) => t !== 'macro'), ['wait', 'Wait']];
 const MACRO_STEPS = 100;
@@ -284,6 +351,7 @@ function describeAction(a) {
   if (a.run !== undefined) return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
   if (a.profile) return `Go to ${a.profile}`;
   if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
+  if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
   if (a.app_volume !== undefined) {
     const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
     return `${v.app || 'App in front'} ${v.step > 0 ? '+' : ''}${v.step} %`;
@@ -507,9 +575,9 @@ function renderStage() {
     keys.push(h('button', {
       class: `key${isSel('key', 'i', i) ? ' sel-ring' : ''}`,
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null },
-      title: `Key ${i + 1}: ${describeAction(k?.action)}`,
+      title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}`,
       onclick: () => select({ t: 'key', i }),
-    }, h('span', { class: 'num' }, i + 1), liveOf(k?.show)
+    }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
       ? h('span', { class: 'label live' }, h('b', null, liveOf(k.show)[2]), h('small', null, liveOf(k.show)[3]))
       : (k?.label ? h('span', { class: 'label' }, k.label) : null)));
   }
@@ -523,8 +591,12 @@ function renderStage() {
 
   const dial = p.dial || {};
   let dialFace;
-  const dialLive = liveOf(dial.screen);
-  if (dialLive) {
+  const dialLive = dial.plugin ? null : liveOf(dial.screen);
+  const dialPlugin = dial.plugin ? pluginAction(dial.plugin.action) : null;
+  if (dial.plugin) {
+    dialFace = [dialPlugin?.action.icon ? h('img', { class: 'dial-icon', src: dialPlugin.action.icon, alt: '' }) : null,
+      h('div', { class: 'vol' }, h('small', null, dialPlugin?.action.name || 'Plugin missing'))];
+  } else if (dialLive) {
     const [name, , value, caption] = dialLive;
     const ring = value.endsWith('%');
     dialFace = [ring ? h('div', { class: 'vol-arc' }) : null,
@@ -539,7 +611,7 @@ function renderStage() {
       class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}`, title: 'Dial', onclick: () => select({ t: 'dial' }),
     }, h('div', {
       class: 'dial-screen',
-      style: { backgroundImage: dial.screen && !dialLive ? cssUrl(dial.screen) : null },
+      style: { backgroundImage: dial.screen && !dialLive && !dial.plugin ? cssUrl(dial.screen) : null },
     }, dialFace)),
     footButton('gear', 'Dial', { t: 'dial' }));
 
@@ -996,10 +1068,20 @@ function renderPanel(reset = false) {
     case 'wheel': kids = wheelPanel(sel.side); break;
     case 'lighting': kids = lightingPanel(); break;
     case 'general': kids = generalPanel(); break;
+    case 'plugins': kids = pluginsPanel(); break;
     default: kids = profilePanel();
   }
   panel.replaceChildren(...[kids].flat(Infinity).filter(Boolean));
   panel.scrollTop = reset ? 0 : top;
+}
+
+/** A key with a plugin action on the picture of the hub: the action's picture and title. */
+function pluginKeyFace(pa) {
+  const found = pluginAction(pa.action);
+  if (!found) return h('span', { class: 'label missing' }, 'Plugin missing');
+  const { action } = found;
+  return h('span', { class: 'plugin-face', style: { backgroundImage: action.keyImage ? plainUrl(action.keyImage) : null } },
+    action.title ? h('span', { class: 'label' }, action.title) : (action.keyImage ? null : h('span', { class: 'label' }, action.name)));
 }
 
 function keyPanel(i) {
@@ -1015,12 +1097,17 @@ function keyPanel(i) {
   const row = Math.floor(i / 5) + 1;
   const col = (i % 5) + 1;
   return [
-    panelHead(`Key ${i + 1}`, `Row ${row}, column ${col}`, preview),
-    section('What it does', pressEditors({
-      id: `key${i}`, get: () => keyOf(P(), i),
-      set: (field, a, structural, tag) => edit((kk) => setOrDel(kk, field, a), structural, tag),
-    })),
-    section('Face',
+    panelHead(`Key ${i + 1}`, `Row ${row}, column ${col}`, k.plugin ? h('div', { class: 'key key-preview' }, pluginKeyFace(k.plugin)) : preview),
+    section('What it does',
+      pluginChooser({
+        obj: () => keyOf(P(), i), ensure: () => keyEnsure(P(), i), forKeys: true,
+        clear: (x) => { delete x.action; delete x.hold; delete x.double; delete x.show; },
+      }),
+      k.plugin ? null : pressEditors({
+        id: `key${i}`, get: () => keyOf(P(), i),
+        set: (field, a, structural, tag) => edit((kk) => setOrDel(kk, field, a), structural, tag),
+      })),
+    k.plugin ? null : section('Face',
       field('Shows', seg([['label', 'Label and picture'], ['live', 'Live reading']], k.show ? 'live' : 'label',
         (m) => edit((kk) => setOrDel(kk, 'show', m === 'live' ? (kk.show || 'clock') : undefined)))),
       k.show ? liveField(liveOf(k.show)?.[0] ?? 'clock', (v) => edit((kk) => { kk.show = v; })) : null,
@@ -1084,23 +1171,27 @@ function dialPanel() {
   const screenKind = !dial.screen ? 'own' : (liveOf(dial.screen) ? 'live' : 'image');
   return [
     panelHead('Dial', `Round screen, turn and press · profile ${P().name}`),
-    section('Turn', turnEditor({
+    section('What it does', pluginChooser({
+      obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; }, forKeys: false,
+      clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; },
+    }), dial.plugin ? hint('The plugin gets the turns and presses, and draws the screen.') : null),
+    dial.plugin ? null : section('Turn', turnEditor({
       id: 'dial', obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
       labels: ['Clockwise', 'Anticlockwise'],
     })),
-    section('Press', pressEditors({
+    dial.plugin ? null : section('Press', pressEditors({
       id: 'dial', press: 'press', get: () => P().dial,
       set: (field, a, s, t) => edit((o) => setOrDel(o, field, a), s, t),
     })),
     section('Screen',
-      field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
+      dial.plugin ? null : field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
         if (k === 'image') {
           const picked = await MH.call('pickImage');
           if (picked) edit((o) => { o.screen = picked; });
         } else edit((o) => setOrDel(o, 'screen', k === 'live' ? 'volume' : undefined));
       })),
-      screenKind === 'live' ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; })) : null,
-      screenKind === 'image' ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
+      screenKind === 'live' && !dial.plugin ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; })) : null,
+      screenKind === 'image' && !dial.plugin ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
       levelField({ label: 'Brightness', value: dial.backlight, def: 'unchanged', tag: 'dial:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) })),
   ];
 }
@@ -1112,8 +1203,12 @@ function knobPanel(pos) {
   const l = lightFor(P(), 'knobs');
   return [
     panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
-    section('Turn', turnEditor({ id: `knob:${pos}`, obj: () => P().knobs?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
-    section('Press', pressEditors({
+    section('What it does', pluginChooser({
+      obj: () => P().knobs?.[pos], ensure, forKeys: false,
+      clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; },
+    }), knob.plugin ? hint('The plugin gets the turns and presses. Knobs have no screen, so it can’t show anything here.') : null),
+    knob.plugin ? null : section('Turn', turnEditor({ id: `knob:${pos}`, obj: () => P().knobs?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
+    knob.plugin ? null : section('Press', pressEditors({
       id: `knob:${pos}`, press: 'press', get: () => P().knobs?.[pos],
       set: (field, a, s, t) => edit((o) => setOrDel(o, field, a), s, t),
     })),
@@ -1391,6 +1486,72 @@ function apiSection() {
     hint('Only programs on this PC can connect, and only with the token in api.json beside the config file. An assistant can switch profiles, press keys, run any action, show messages on keys and change these settings. MisterHUB must be running for it to work.'),
   );
   return section('Scripts and AI assistants', ...kids);
+}
+
+function pluginsPanel() {
+  const L = S.plugins;
+  if (!L) { loadPlugins(); return [panelHead('Plugins', 'Stream Deck plugins'), hint('Looking for plugins…')]; }
+  const used = (uuid) => {
+    const names = new Set(L.plugins.find((p) => p.uuid === uuid)?.actions.map((a) => a.uuid));
+    let n = 0;
+    walk(S.doc.profiles, (o) => { if (o.plugin && names.has(o.plugin.action)) n++; });
+    return n;
+  };
+  const add = async () => {
+    try {
+      const r = await MH.call('addPlugin');
+      if (!r) return;
+      toast(r.queued ? `Adding ${r.plugin.name} ${r.plugin.version}…` : `Added ${r.plugin.name} ${r.plugin.version}.`);
+      loadPlugins();
+    } catch (e) { toast(e.message); }
+  };
+  const remove = async (p) => {
+    const n = used(p.uuid);
+    const ok = await modal({
+      title: `Remove ${p.name}?`,
+      text: `${n ? `${n} control${n > 1 ? 's use' : ' uses'} its actions and will do nothing until it’s added again. ` : ''}Its settings stay, in case you add it back.`,
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Remove', value: true, kind: 'primary' }],
+    });
+    if (!ok) return;
+    try { await MH.call('removePlugin', { uuid: p.uuid }); toast(`Removing ${p.name}…`); loadPlugins(); } catch (e) { toast(e.message); }
+  };
+  const getNode = async (btn) => {
+    const ok = await modal({
+      title: 'Get Node.js?',
+      text: 'Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums published there, and keeps just node.exe in its own folder. Nothing is installed in Windows.',
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Download', value: true, kind: 'primary' }],
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    btn.textContent = 'Downloading…';
+    try {
+      const r = await MH.call('getNode');
+      toast(`Node.js ${r.version} is ready.`);
+    } catch (e) { toast(e.message); }
+    loadPlugins();
+  };
+  const kids = [panelHead('Plugins', 'Stream Deck plugins for keys, the dial and the knobs')];
+  if (!L.service) kids.push(hint('MisterHUB isn’t running, so plugins don’t run either. They start with it.', true));
+  const nodeBtn = h('button', { class: 'btn small' }, 'Get Node.js');
+  nodeBtn.onclick = () => getNode(nodeBtn);
+  kids.push(section('Installed',
+    h('div', { class: 'row' }, h('button', { class: 'btn small primary', onclick: add }, 'Add a plugin…')),
+    L.pending ? hint('Adding or removing… MisterHUB does it within a second or two.') : null,
+    L.plugins.length ? h('div', { class: 'plugin-list' }, L.plugins.map((p) => h('div', { class: 'plugin' },
+      p.icon ? h('img', { src: p.icon, alt: '' }) : h('div', { class: 'plugin-noicon' }),
+      h('div', { class: 'grow' },
+        h('div', { class: 'plugin-name' }, p.name, h('span', { class: 'plugin-ver' }, ` ${p.version}`)),
+        h('div', { class: 'hint', style: { marginTop: 0 } }, [p.author, `${p.actions.length} action${p.actions.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ')),
+        h('div', { class: `plugin-state${p.problem ? ' bad' : ''}` }, p.problem ? p.problem : (p.running ? 'Running' : (L.service ? 'Starting…' : 'Not running')))),
+      h('button', { class: 'btn small', onclick: () => remove(p) }, 'Remove')))) : hint('None yet.'),
+    L.broken.map((b) => hint(`${b.folder}: ${b.problem}`, true))));
+  if (L.needsNode || L.node) {
+    kids.push(section('Node.js',
+      L.node ? hint(`Node.js ${L.node.version} runs the plugins written in JavaScript (${L.node.path}).`)
+        : [hint('Some of these plugins are written in JavaScript and need Node.js 20 or newer, which this PC doesn’t have.'), nodeBtn]));
+  }
+  kids.push(hint('Plugins come as .streamDeckPlugin files from their makers’ sites or GitHub. They are programs: add only ones you trust. Protected plugins from Elgato’s Marketplace only run in Elgato’s own app.'));
+  return kids;
 }
 
 /* ------------------------------------------------------------------ profiles */
@@ -1732,6 +1893,7 @@ $('#save').addEventListener('click', () => save());
 $('#more').addEventListener('click', (e) => showMenu(e.currentTarget, [
   ['General settings', () => select({ t: 'general' })],
   ['Lighting', () => select({ t: 'lighting' })],
+  ['Plugins', () => { select({ t: 'plugins' }); loadPlugins(); }],
   '-',
   ['Open config.toml in Notepad', () => MH.call('openConfig')],
   ['Reload from file', () => reloadFromFile()],
@@ -1740,5 +1902,8 @@ window.addEventListener('contextmenu', (e) => { if (!e.target.matches('input, te
 
 load().then(() => {
   pollDevices();
+  loadPlugins();
   setInterval(pollDevices, 2500);
+  // Plugins change only through this window (or the service, just after); look more often then.
+  setInterval(() => { if (S.sel.t === 'plugins' || S.plugins?.pending) loadPlugins(); }, 1500);
 });

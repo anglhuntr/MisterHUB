@@ -273,6 +273,17 @@ pub struct KeyBinding {
     pub double: Option<Action>,
     /// Something live on the key instead of its label and picture.
     pub show: Option<Live>,
+    /// A Stream Deck plugin's action, which then gets the presses and draws the key.
+    pub plugin: Option<PluginAction>,
+}
+
+/// One use of a plugin's action: which action (its UUID in the plugin's manifest) and an id of
+/// its own, under which the plugin keeps its settings for it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginAction {
+    pub action: String,
+    pub id: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -284,6 +295,8 @@ pub struct Dial {
     pub press: Option<Action>,
     pub hold: Option<Action>,
     pub double: Option<Action>,
+    /// A Stream Deck plugin's dial action: gets turns and presses, and draws the screen.
+    pub plugin: Option<PluginAction>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -293,6 +306,8 @@ pub struct Knob {
     pub press: Option<Action>,
     pub hold: Option<Action>,
     pub double: Option<Action>,
+    /// A Stream Deck plugin's dial action: gets turns and presses.
+    pub plugin: Option<PluginAction>,
     /// This knob's LED colour, over the lighting colour.
     pub color: Option<Color>,
 }
@@ -642,6 +657,18 @@ impl Config {
             for a in p.all_actions() {
                 check_action(a, &names, false).map_err(|e| anyhow::anyhow!(ctx(e)))?;
             }
+            let mut ids: Vec<&str> = Vec::new();
+            for (what, pa) in p.plugin_actions() {
+                if pa.action.trim().is_empty() || pa.id.trim().is_empty() {
+                    bail!(ctx(format!(
+                        "{what}: a plugin action needs an action and an id"
+                    )));
+                }
+                if ids.contains(&pa.id.as_str()) {
+                    bail!(ctx(format!("plugin action id {:?} is used twice", pa.id)));
+                }
+                ids.push(&pa.id);
+            }
         }
         if let Some(ms) = self.timing.hold_ms
             && !Timing::HOLD_RANGE.contains(&ms)
@@ -771,6 +798,25 @@ impl Profile {
         }
         for w in self.wheels.values() {
             turn_actions(&w.turn, &mut v);
+        }
+        v
+    }
+
+    /// Plugin actions in this profile, with where each is ("key 3", "dial", "knob left").
+    pub fn plugin_actions(&self) -> Vec<(String, &PluginAction)> {
+        let mut v: Vec<(String, &PluginAction)> = Vec::new();
+        for k in &self.keys {
+            if let Some(pa) = &k.plugin {
+                v.push((format!("key {}", k.key), pa));
+            }
+        }
+        if let Some(pa) = &self.dial.plugin {
+            v.push(("dial".into(), pa));
+        }
+        for (pos, k) in &self.knobs {
+            if let Some(pa) = &k.plugin {
+                v.push((format!("knob {pos:?}").to_lowercase(), pa));
+            }
         }
         v
     }
