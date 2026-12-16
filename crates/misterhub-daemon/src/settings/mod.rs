@@ -9,6 +9,7 @@
 
 pub(crate) mod doc;
 pub(crate) mod live;
+pub(crate) mod page;
 mod plugins;
 
 use std::borrow::Cow;

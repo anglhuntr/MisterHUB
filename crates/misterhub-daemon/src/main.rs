@@ -86,6 +86,18 @@ fn main() {
     } else if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
         HAS_CONSOLE.store(true, Ordering::SeqCst);
     }
+    // A plugin that runs as a web page: its arguments are Stream Deck's, not ours.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if raw.get(1).is_some_and(|a| a == settings::page::FLAG) {
+        if let Some(p) = logging::default_path() {
+            let _ = logging::init(&p);
+        }
+        if let Err(e) = settings::page::run(&raw[2..]) {
+            log!("plugin page: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args = Args::parse();
     if let Err(e) = run(args) {
         let msg = format!("{e:#}");

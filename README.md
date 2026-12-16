@@ -203,9 +203,10 @@ presses and turns. An action's own settings page shows in the settings window.
   `%LOCALAPPDATA%\MisterHUB\node`.
 - Plugins are programs and run as you: add only ones you trust. Each one is stopped with
   MisterHUB, and restarted (up to three times a minute) if it stops by itself.
+- Older plugins that run as a web page (`CodePath` of an `.html` file) run in a hidden
+  WebView2 window, which sees only that plugin's own files.
 - Not supported: protected plugins from Elgato's Marketplace (encrypted for Elgato's app),
-  old plugins that run as a web page (`CodePath` of an `.html` file), profiles that come with
-  plugins, multi-actions, and the touch strip's taps and swipes. MisterHUB shows itself to
+  profiles that come with plugins, multi-actions, and the touch strip's taps and swipes. MisterHUB shows itself to
   plugins as a Stream Deck + in Stream Deck 7.1, so plugins that check for those work.
 
 In a config, a plugin action is `plugin = { action = "<action UUID>", id = "<any id>" }` on a

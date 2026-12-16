@@ -51,7 +51,7 @@ fn url_of(plugin: &Plugin, file: &Path) -> Option<String> {
     Some(format!("{ORIGIN}/{}/{}", encode(folder), encode(&rel)))
 }
 
-fn encode(s: &str) -> String {
+pub(super) fn encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
@@ -89,6 +89,7 @@ pub fn list(config: &Path) -> Json {
                 Launch::Node(_) if node.is_none() => ("node", Some("needs Node.js".to_owned())),
                 Launch::Node(_) => ("node", None),
                 Launch::Exe(_) => ("program", None),
+                Launch::Page(_) => ("page", None),
                 Launch::No(why) => ("no", Some(why)),
             };
             let state = status.as_ref().map(|s| &s["plugins"][&p.uuid]);
@@ -256,11 +257,15 @@ pub fn serve(config: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
     let Some((folder, rel)) = path.split_once('/') else {
         return super::status(404);
     };
-    let file = file_of(config, folder, rel);
-    let Some(file) = file else {
-        return super::status(404);
-    };
-    let Ok(mut bytes) = std::fs::read(&file) else {
+    match file_of(config, folder, rel) {
+        Some(file) => file_response(&file),
+        None => super::status(404),
+    }
+}
+
+/// A plugin's file, with web pages set to connect once loaded (see [`BOOTSTRAP`]).
+pub(super) fn file_response(file: &Path) -> Response<Cow<'static, [u8]>> {
+    let Ok(mut bytes) = std::fs::read(file) else {
         return super::status(404);
     };
     let ext = file

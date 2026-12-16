@@ -215,6 +215,16 @@ impl Host {
                 c.arg(script);
                 c
             }
+            Launch::Page(page) => {
+                // A copy of MisterHUB shows the page in a hidden browser window; the arguments
+                // after the page are the ones Stream Deck passes, as for any plugin.
+                let exe = std::env::current_exe().context("finding MisterHUB's own program")?;
+                let mut c = Command::new(exe);
+                c.arg(crate::settings::page::FLAG)
+                    .arg(&plugin.dir)
+                    .arg(page);
+                c
+            }
             Launch::No(why) => anyhow::bail!("can't run here: {why}"),
         };
         let token = crate::api::random_hex(16)?;

@@ -110,6 +110,8 @@ pub enum Launch {
     Node(PathBuf),
     /// A program of its own.
     Exe(PathBuf),
+    /// A web page, run in a hidden browser window (`misterhubd --plugin-page`).
+    Page(PathBuf),
     /// Can't run here, and why.
     No(String),
 }
@@ -172,10 +174,7 @@ impl Plugin {
         match ext.as_str() {
             "js" | "mjs" | "cjs" => Launch::Node(path),
             _ if m.nodejs.is_some() => Launch::Node(path),
-            "html" | "htm" => Launch::No(
-                "an older kind of plugin that runs as a web page, which MisterHUB can't run yet"
-                    .into(),
-            ),
+            "html" | "htm" => Launch::Page(path),
             "exe" => Launch::Exe(path),
             "" if path.with_extension("exe").is_file() => Launch::Exe(path.with_extension("exe")),
             _ => Launch::No(format!("its program {code:?} isn't one Windows can run")),
@@ -301,6 +300,13 @@ mod tests {
             Launch::Node(PathBuf::from(
                 r"C:\p\com.example.counter.sdPlugin\bin\plugin.js"
             ))
+        );
+        let mut page = p.clone();
+        page.manifest.code_path = Some("app.html".into());
+        page.manifest.nodejs = None;
+        assert_eq!(
+            page.launch(),
+            Launch::Page(PathBuf::from(r"C:\p\com.example.counter.sdPlugin\app.html"))
         );
         assert!(parse(b"ELGATO\x01....").is_err());
     }
