@@ -11,7 +11,7 @@ This is an independent interoperability implementation written from the protocol
 | Area | State |
 |---|---|
 | Module detection, hot-plug | done, tested on hardware |
-| Input events | keys, dial, knobs, wheels, orientation tested on hardware; sliders untested (no module) |
+| Input events | keys, dial, knobs, wheels tested on hardware; sliders untested (no module); the base's tilt sensor reports "flat" in every position |
 | Host mode, key / screen images, key colour, backlight | tested on hardware, including from a fresh plug-in |
 | Background service `misterhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
 | Base / knob LEDs: effect, colour, brightness, per-knob colour, per profile | tested on hardware; sliders untested (no module) |
@@ -110,9 +110,11 @@ so the chain of hub ports down to a module says which connector it is on (`miste
 shows it as `slot=`). A module may hang over the base's edge, and is drawn that way. A module
 that isn't plugged in takes its usual spot if that is free, or waits below the base.
 
-The button at the top left turns the board. On **Auto** it follows the base's tilt switch
-(lying flat or standing up); the switch only tells those two apart, and on some bases it sticks,
-so the board can also be turned by hand in quarter turns. The window remembers the choice.
+The **Horizontal / Vertical** switch at the top left says how the hub sits (lying flat or standing
+up). The board turns to match, and once saved (`orientation` in the config) MisterHUB turns the
+pictures on the keys and the dial so they read upright on a standing hub. It's a choice rather
+than read from the hub, as in the vendor app: the base has a tilt sensor, but on the base tested
+it reported "flat" in every position.
 
 The slot table agrees with [HubDeck](https://github.com/Przemotar/hubdeck)'s, which was checked
 on hardware, wherever the vendor app's own layout agrees with itself; HubDeck's notes on the

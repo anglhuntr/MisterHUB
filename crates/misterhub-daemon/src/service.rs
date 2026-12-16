@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
+use image::imageops::FilterType;
 use image::{DynamicImage, RgbImage};
 use misterhub_device::{Module, imaging};
 use misterhub_proto::input::{Dir, Event};
@@ -21,7 +22,8 @@ use misterhub_proto::{Family, Model};
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
-    Action, Color, Config, KnobPos, LedEffect, LedModule, Live, Profile, Screen, WheelSide,
+    Action, Color, Config, KnobPos, LedEffect, LedModule, Live, Orientation, Profile, Screen,
+    WheelSide,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -407,11 +409,7 @@ impl Service {
                     Some(Screen::Image(path)) => {
                         let img = imaging::load(path)
                             .with_context(|| format!("loading {}", path.display()))?;
-                        a.module.show_screen_jpeg(&imaging::to_jpeg(
-                            &img,
-                            imaging::DIAL_SCREEN,
-                            JPEG_QUALITY,
-                        )?)?;
+                        self.send_dial(a, &img)?;
                     }
                     None => {
                         let black = DynamicImage::ImageRgb8(image::RgbImage::new(240, 240));
@@ -585,29 +583,21 @@ impl Service {
                 self.renderer
                     .key_face(imaging::KEY, m.color, None, Some(&m.text), DEFAULT_FG);
             a.shown[key as usize] = None;
-            a.module.show_key_jpeg(
-                key,
-                &imaging::to_jpeg(&DynamicImage::ImageRgb8(face), imaging::KEY, JPEG_QUALITY)?,
-            )?;
+            self.send_key(a, key, &DynamicImage::ImageRgb8(face))?;
             return Ok(());
         }
         if p.key(key).is_some_and(|k| k.plugin.is_some())
             && let Some(face) = self.deck.key_face(&self.renderer, imaging::KEY, key)
         {
             a.shown[key as usize] = None;
-            a.module.show_key_jpeg(
-                key,
-                &imaging::to_jpeg(&DynamicImage::ImageRgb8(face), imaging::KEY, JPEG_QUALITY)?,
-            )?;
+            self.send_key(a, key, &DynamicImage::ImageRgb8(face))?;
             return Ok(());
         }
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false)),
             None => {
                 let face = key_face(&self.renderer, p, key)?;
-                a.module
-                    .show_key_jpeg(key, &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?)?;
-                Ok(())
+                self.send_key(a, key, &face)
             }
         }
     }
@@ -618,12 +608,7 @@ impl Service {
             .deck
             .dial_screen(&self.renderer, imaging::DIAL_SCREEN)
             .unwrap_or_else(|| RgbImage::new(imaging::DIAL_SCREEN.0, imaging::DIAL_SCREEN.1));
-        a.module.show_screen_jpeg(&imaging::to_jpeg(
-            &DynamicImage::ImageRgb8(img),
-            imaging::DIAL_SCREEN,
-            JPEG_QUALITY,
-        )?)?;
-        Ok(())
+        self.send_dial(a, &DynamicImage::ImageRgb8(img))
     }
 
     /// Draw again what plugins changed.
@@ -816,17 +801,40 @@ impl Service {
     fn draw_live_key(&self, a: &mut Attached, key: u8, view: &View) -> anyhow::Result<()> {
         let (bg, fg) = key_colors(self.profile(), key);
         let img = DynamicImage::ImageRgb8(self.renderer.live_key(imaging::KEY, bg, fg, view));
-        a.module
-            .show_key_jpeg(key, &imaging::to_jpeg(&img, imaging::KEY, JPEG_QUALITY)?)?;
+        self.send_key(a, key, &img)?;
         a.shown[key as usize] = Some(view.signature());
         Ok(())
     }
 
     fn draw_dial(&self, a: &mut Attached, view: &View) -> anyhow::Result<()> {
         let img = DynamicImage::ImageRgb8(self.renderer.live_screen(imaging::DIAL_SCREEN, view));
-        a.module
-            .show_screen_jpeg(&imaging::to_jpeg(&img, imaging::DIAL_SCREEN, JPEG_QUALITY)?)?;
+        self.send_dial(a, &img)?;
         a.shown_dial = Some(view.signature());
+        Ok(())
+    }
+
+    /// A key or dial picture turned to read upright the way the hub sits. Standing up, the hub
+    /// is a quarter turn anticlockwise from lying flat, so its pictures turn clockwise.
+    fn upright(&self, img: &DynamicImage) -> DynamicImage {
+        match self.cfg.orientation {
+            Orientation::Horizontal => img.clone(),
+            Orientation::Vertical => img.rotate90(),
+        }
+    }
+
+    fn send_key(&self, a: &Attached, key: u8, img: &DynamicImage) -> anyhow::Result<()> {
+        // Fill the square first, so a picture that isn't square turns as it will be shown.
+        let square = img.resize_to_fill(imaging::KEY.0, imaging::KEY.1, FilterType::Lanczos3);
+        let jpeg = imaging::to_jpeg(&self.upright(&square), imaging::KEY, JPEG_QUALITY)?;
+        a.module.show_key_jpeg(key, &jpeg)?;
+        Ok(())
+    }
+
+    fn send_dial(&self, a: &Attached, img: &DynamicImage) -> anyhow::Result<()> {
+        let (w, h) = imaging::DIAL_SCREEN;
+        let square = img.resize_to_fill(w, h, FilterType::Lanczos3);
+        let jpeg = imaging::to_jpeg(&self.upright(&square), imaging::DIAL_SCREEN, JPEG_QUALITY)?;
+        a.module.show_screen_jpeg(&jpeg)?;
         Ok(())
     }
 

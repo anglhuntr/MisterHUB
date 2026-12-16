@@ -65,7 +65,6 @@ const ICONS = {
   light: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
-  turn: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
   press: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
   key: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
 };
@@ -77,12 +76,10 @@ function icon(name) {
 
 /* ------------------------------------------------------------------ state */
 
-function savedTurn() {
-  try {
-    const v = localStorage.getItem('boardTurn');
-    return v === null || v === 'auto' ? 'auto' : [0, 90, 180, 270].includes(Number(v)) ? Number(v) : 'auto';
-  } catch { return 'auto'; }
-}
+/** How the hub sits, from the config: 'horizontal' (lying flat) or 'vertical' (standing up).
+ * The base's tilt sensor can't be trusted to tell, so it's the user's choice; MisterHUB turns
+ * the key and dial pictures to read upright to match. */
+const orientation = () => (S.doc?.orientation === 'vertical' ? 'vertical' : 'horizontal');
 
 const S = {
   doc: null,
@@ -92,8 +89,7 @@ const S = {
   sel: { t: 'profile' },   // what the panel shows
   saved: '',               // finalDoc() as last saved or loaded
   undo: [], redo: [], lastTag: null, lastTime: 0,
-  devices: null,           // [{kind, name, serial, slot, flat}], null until known
-  turn: savedTurn(),       // how the board is turned: 'auto' or 0/90/180/270 (kept by the window)
+  devices: null,           // [{kind, name, serial, slot}], null until known
   turnMode: {},            // panel choice "same"/"split" per control, before it has actions
   lightScope: 'all', lightModule: 'all',
   recording: null,
@@ -507,7 +503,6 @@ const MODULES = {
   sliders: { w: 4, h: 2, plug: [3.75, 0.25], home: null },
 };
 const FOOT = 38;
-const TURNS = ['auto', 0, 90, 180, 270];
 
 /** A point in an upright w x h module after turning it clockwise by `rot` degrees. */
 function turnPoint([x, y], w, h, rot) {
@@ -545,13 +540,10 @@ function turnRect(b, t) {
   return { ...b, rot };
 }
 
-/** How the board is turned: the user's choice, or from the base's tilt switch. Standing up, the
- * base is drawn a quarter turn anticlockwise from lying flat (as HubDeck found on a real deck). */
+/** How the board is turned, in degrees. Standing up, the base is drawn a quarter turn
+ * anticlockwise from lying flat (as HubDeck found on a real deck). */
 function boardTurn() {
-  const pick = S.turn ?? 'auto';
-  if (pick !== 'auto') return pick;
-  const flat = S.devices?.find((d) => d.kind === 'base')?.flat;
-  return flat === false ? 270 : 0;
+  return orientation() === 'vertical' ? 270 : 0;
 }
 
 /** Where everything goes on the board, in pixels. Modules take their detected slot, else their
@@ -754,20 +746,21 @@ function renderStage() {
   }
 
   const parts = [keypad, dialCard, knobsCard, rollerCard, slidersCard].filter(Boolean);
-  const board = h('div', { class: 'board', style: { width: `${L.width}px`, height: `${L.height}px` } }, baseCard, parts);
+  // Standing up, MisterHUB turns key and dial pictures to read upright: so does the board.
+  const board = h('div', {
+    class: 'board',
+    style: { width: `${L.width}px`, height: `${L.height}px`, '--upright': `${(360 - L.turn) % 360}deg` },
+  }, baseCard, parts);
   const off = Object.values(at).some((b) => !b.onBase);
-  const flat = S.devices?.find((d) => d.kind === 'base')?.flat;
-  const turnLabel = S.turn === 'auto'
-    ? `Auto${flat === true ? ' · lying flat' : flat === false ? ' · standing up' : ''}`
-    : `Turned ${S.turn}°`;
-  const turnButton = h('button', {
-    class: 'board-turn', title: 'How the board is drawn: Auto follows the base’s tilt switch; click to turn it yourself',
-    onclick: () => {
-      S.turn = TURNS[(TURNS.indexOf(S.turn) + 1) % TURNS.length];
-      try { localStorage.setItem('boardTurn', String(S.turn)); } catch { /* not kept */ }
-      renderStage();
-    },
-  }, icon('turn'), h('span', null, turnLabel));
+  const pickTurn = (turn) => {
+    if (orientation() === turn) return;
+    commit((d) => { if (turn === 'vertical') d.orientation = 'vertical'; else delete d.orientation; });
+  };
+  const turnButton = h('div', { class: 'board-turn', role: 'group', title: 'How your hub sits. Saving turns the pictures on its keys and dial to match.' },
+    [['horizontal', 'Horizontal', 'Lying flat'], ['vertical', 'Vertical', 'Standing up']].map(([turn, label, tip]) => h('button', {
+      class: orientation() === turn ? 'on' : null, title: tip, 'aria-pressed': String(orientation() === turn),
+      onclick: () => pickTurn(turn),
+    }, label)));
   stage.replaceChildren(board, turnButton, h('div', { class: 'stage-hint' },
     off ? 'Modules below the base aren’t plugged into it. Click a key, knob, wheel or the dial to choose what it does.'
       : 'Click a key, knob, wheel or the dial to choose what it does.'));

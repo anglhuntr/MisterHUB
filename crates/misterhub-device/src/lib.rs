@@ -280,7 +280,8 @@ impl Module {
 
     /// Whether the base is lying flat (`true`) or standing up (`false`), from its tilt switch.
     /// The reply is `35 00 vv` with `vv` 1 for flat; the base sends the same as an input event
-    /// when it moves.
+    /// when it moves. On the base tested it was 1 in every position, flat or standing on any
+    /// edge, so don't rely on it.
     pub fn base_is_flat(&self) -> Result<bool, Error> {
         if self.model != Model::Base {
             return Err(Error::Unsupported(self.model.name()));

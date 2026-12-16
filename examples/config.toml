@@ -60,6 +60,9 @@
 
 profile = "media"
 # font = "C:/Windows/Fonts/segoeuib.ttf"
+# How the hub sits: "horizontal" (lying flat, the default) or "vertical" (standing up, a quarter
+# turn anticlockwise). Standing up, key and dial pictures are turned to read upright.
+# orientation = "vertical"
 
 [lighting]
 effect = "static"

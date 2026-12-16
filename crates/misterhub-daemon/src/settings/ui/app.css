@@ -128,16 +128,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .socket { position: absolute; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); }
 .strip.base-strip { top: auto; bottom: 6px; margin-top: 0; height: 6px; border-radius: 3px; }
 .board-turn {
-  position: absolute; left: 14px; top: 12px; display: flex; align-items: center; gap: 6px;
-  padding: 5px 10px 5px 8px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px;
-  background: rgba(20, 20, 24, 0.7); color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer;
+  position: absolute; left: 14px; top: 12px; display: flex; padding: 2px; gap: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; background: rgba(20, 20, 24, 0.7);
 }
-.board-turn:hover { color: var(--text-1, #fff); border-color: rgba(255, 255, 255, 0.18); }
-.board-turn svg { width: 15px; height: 15px; }
+.board-turn button {
+  padding: 4px 10px; border: 0; border-radius: 6px; background: none;
+  color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer;
+}
+.board-turn button:hover { color: var(--text-1, #fff); }
+.board-turn button.on { background: var(--accent); color: #fff; }
 .card.shelf { outline: 1px dashed rgba(255, 255, 255, 0.12); outline-offset: 6px; }
 /* A module drawn upright and turned the way it sits on the base; its text is turned back. */
 .card-turn { position: absolute; left: 50%; top: 50%; transform-origin: center; }
-.card-turn .key .num, .card-turn .knob-name, .card-turn .dial-screen > * { transform: rotate(var(--unturn, 0deg)); }
+/* Keys and the dial screen turn back as MisterHUB turns their pictures for how the hub sits
+   (--upright); what's on them that is always upright here turns back the rest of the way. */
+.card-turn .key, .card-turn .dial-screen { rotate: var(--upright, 0deg); }
+.card-turn .key .num, .card-turn .dial-screen > :not(.dial-live), .card-turn .dial-live > * {
+  transform: rotate(calc(var(--unturn, 0deg) - var(--upright, 0deg)));
+}
+.card-turn .knob-name { transform: rotate(var(--unturn, 0deg)); }
 .card-turn .wheel span { transform: translate(-50%, -50%) rotate(var(--unturn, 0deg)); }
 .card {
   position: absolute; border-radius: 16px;

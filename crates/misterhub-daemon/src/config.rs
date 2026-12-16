@@ -26,7 +26,20 @@ pub struct Config {
     /// The local API for scripts and AI assistants; off unless turned on.
     #[serde(default)]
     pub api: Api,
+    /// How the hub sits. Standing up, key and dial pictures are turned to read upright.
+    #[serde(default)]
+    pub orientation: Orientation,
     pub profiles: Vec<Profile>,
+}
+
+/// `orientation = "horizontal"` (lying flat, the default) or `"vertical"` (standing up, turned a
+/// quarter turn anticlockwise from lying flat). The base's tilt sensor can't be trusted to tell.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    #[default]
+    Horizontal,
+    Vertical,
 }
 
 /// `[api]`: HTTP on 127.0.0.1 only, with a token, for scripts and `misterhubd --mcp`.
@@ -835,6 +848,15 @@ mod tests {
         let cfg = Config::parse(include_str!("../../../examples/config.toml")).unwrap();
         assert!(cfg.profiles.len() >= 2);
         assert_eq!(cfg.start_profile(), 0);
+        assert_eq!(cfg.orientation, Orientation::Horizontal);
+    }
+
+    #[test]
+    fn orientation() {
+        let one = "[[profiles]]\nname = \"a\"\n";
+        let cfg = Config::parse(&format!("orientation = \"vertical\"\n{one}")).unwrap();
+        assert_eq!(cfg.orientation, Orientation::Vertical);
+        assert!(Config::parse(&format!("orientation = \"sideways\"\n{one}")).is_err());
     }
 
     #[test]
