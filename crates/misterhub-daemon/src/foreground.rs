@@ -15,8 +15,7 @@ use windows::core::{BOOL, PWSTR};
 /// A top-level window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
-    /// File name of the program, e.g. `chrome.exe`; empty if Windows won't tell (an app running
-    /// as administrator, seen from one that isn't).
+    /// File name of the program, e.g. `chrome.exe`; empty if Windows won't tell.
     pub exe: String,
     pub title: String,
     pub class: String,
@@ -161,6 +160,12 @@ fn inner_app(frame: HWND, frame_pid: u32) -> Option<u32> {
 
 /// File name of process pid's program, e.g. chrome.exe.
 pub fn exe_name(pid: u32) -> Option<String> {
+    // An app running as administrator may not let one that isn't open it; Windows' list of
+    // processes still has its name.
+    exe_by_opening(pid).or_else(|| exe_from_list(pid))
+}
+
+fn exe_by_opening(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
@@ -174,6 +179,39 @@ pub fn exe_name(pid: u32) -> Option<String> {
     }
 }
 
+fn exe_from_list(pid: u32) -> Option<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = None;
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            if e.th32ProcessID == pid {
+                let n = e
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(e.szExeFile.len());
+                found = Some(String::from_utf16_lossy(&e.szExeFile[..n]));
+                break;
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found.filter(|n| !n.is_empty())
+    }
+}
+
 fn text(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
@@ -184,4 +222,17 @@ fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 256];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_process_list_names_programs_too() {
+        let me = std::process::id();
+        let opened = exe_by_opening(me).unwrap();
+        assert_eq!(exe_from_list(me).unwrap(), opened);
+        assert!(exe_from_list(0).is_none());
+    }
 }

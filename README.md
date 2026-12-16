@@ -94,7 +94,7 @@ from a terminal, it prints its log there too.
   Program names are the exe's, with or without `.exe`; case doesn't matter, and a title rule
   beats a plain one. Picking a profile by hand (tray, a key, settings) makes it the one to go
   back to, and it stays put until you change to another program. Each app belongs to one
-  profile. Apps running as administrator can't be seen unless MisterHUB runs that way too.
+  profile.
 - `misterhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 
