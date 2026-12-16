@@ -46,6 +46,16 @@ pub struct Found {
     pub path: std::ffi::CString,
 }
 
+impl Found {
+    /// Whether its serial number reads as one. Windows reports none while a module is still
+    /// being set up, and now and then a module answers with its product name instead.
+    pub fn has_serial(&self) -> bool {
+        self.serial
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty() && Some(s) != self.product.as_deref())
+    }
+}
+
 /// List every HID interface of every recognised module currently attached.
 pub fn enumerate(api: &HidApi) -> Vec<Found> {
     let mut out: Vec<Found> = api
@@ -89,6 +99,8 @@ pub type Report = (Vec<u8>, Vec<Event>);
 pub struct Module {
     pub model: Model,
     pub serial: Option<String>,
+    /// The HID interface it was opened through.
+    pub path: std::ffi::CString,
     dev: HidDevice,
     /// Report ID -> sizes, from the device's report descriptor (empty if unreadable).
     pub reports: BTreeMap<u8, ReportSizes>,
@@ -105,6 +117,7 @@ impl Module {
         Ok(Self {
             model: found.model,
             serial: found.serial.clone(),
+            path: found.path.clone(),
             dev,
             reports,
         })
@@ -309,5 +322,32 @@ impl Module {
             Family::M0 => tag == packet::m0::TAG_MODULE || tag == packet::m0::TAG_BASE,
             f => packet::lcd_ops(f).is_some_and(|o| o.tag_input == tag),
         }
+    }
+}
+
+#[cfg(test)]
+mod serial_tests {
+    use super::*;
+
+    fn found(serial: Option<&str>) -> Found {
+        Found {
+            model: Model::Keypad15,
+            vid: 0x2516,
+            pid: 0x01FE,
+            serial: serial.map(str::to_owned),
+            product: Some("15xKey w/ IPS, 4x3".into()),
+            interface: 0,
+            usage_page: 0x0C,
+            usage: 1,
+            path: std::ffi::CString::new("p").unwrap(),
+        }
+    }
+
+    #[test]
+    fn misread_serials_are_not_serials() {
+        assert!(found(Some("MHKD15AA000000000123")).has_serial());
+        assert!(!found(None).has_serial());
+        assert!(!found(Some("")).has_serial());
+        assert!(!found(Some("15xKey w/ IPS, 4x3")).has_serial());
     }
 }

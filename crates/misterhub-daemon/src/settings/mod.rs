@@ -302,7 +302,8 @@ impl State {
         let mut out = Vec::new();
         for f in found.unwrap_or_default() {
             let id = (f.model, f.serial.clone());
-            if seen.contains(&id) {
+            // A misread serial would show the same module twice on the board.
+            if !f.has_serial() || seen.contains(&id) {
                 continue;
             }
             seen.push(id);

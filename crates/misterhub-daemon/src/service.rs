@@ -319,15 +319,16 @@ impl Service {
             }
         };
         for f in found {
-            // A module still being enumerated reports an empty serial; wait for the next scan.
-            if f.serial.as_deref().is_none_or(str::is_empty) {
+            // A module still being set up has no serial yet, and one busy drawing sometimes
+            // answers with its product name: wait for the next scan.
+            if !f.has_serial() {
                 continue;
             }
-            if self
-                .mods
-                .iter()
-                .any(|a| a.module.model == f.model && a.module.serial == f.serial)
-            {
+            // Never open one twice, even if its serial reads differently this time.
+            if self.mods.iter().any(|a| {
+                a.module.path == f.path
+                    || (a.module.model == f.model && a.module.serial == f.serial)
+            }) {
                 continue;
             }
             let Ok(module) = Module::open(api, &f) else {

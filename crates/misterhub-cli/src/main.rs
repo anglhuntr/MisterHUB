@@ -214,13 +214,14 @@ fn main() -> anyhow::Result<()> {
                     last_scan = Instant::now();
                     for f in misterhub_device::rescan(&mut api)? {
                         // While Windows is still enumerating a module its serial reads as
-                        // empty; opening it then would duplicate the module. Wait a scan.
-                        if f.serial.as_deref().is_none_or(str::is_empty) {
+                        // empty (or now and then as its product name); opening it then would
+                        // duplicate the module. Wait a scan.
+                        if !f.has_serial() {
                             continue;
                         }
-                        let open_already = mods
-                            .iter()
-                            .any(|m| m.model == f.model && m.serial == f.serial);
+                        let open_already = mods.iter().any(|m| {
+                            m.path == f.path || (m.model == f.model && m.serial == f.serial)
+                        });
                         if open_already {
                             continue;
                         }
