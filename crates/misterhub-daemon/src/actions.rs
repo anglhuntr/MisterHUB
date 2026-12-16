@@ -4,7 +4,9 @@
 use anyhow::{Context, anyhow};
 use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 
-use crate::config::{Action, Media, RunSpec};
+use crate::config::{Action, AppVolume, Media, RunSpec};
+use crate::foreground;
+use crate::log;
 use crate::volume::Volume;
 
 /// What an action did that the service loop has to react to.
@@ -101,6 +103,22 @@ impl Runner {
             Action::Profile(name) => return Ok(Effect::SwitchProfile(name.clone())),
             Action::Macro(steps) => return Ok(Effect::Steps(steps.clone())),
             Action::Wait(ms) => return Ok(Effect::Wait(*ms)),
+            Action::AppVolume(spec) => {
+                let (exe, step) = match spec {
+                    AppVolume::Front(step) => {
+                        let front = foreground::current()
+                            .filter(|w| !w.exe.is_empty())
+                            .context("can't tell which app is in front")?;
+                        (front.exe, *step)
+                    }
+                    AppVolume::App { app, step } => (app.clone(), *step),
+                };
+                let volume = self.volume.as_ref().context("app volume is unavailable")?;
+                if volume.app_change(&exe, step)?.is_none() {
+                    log!("app volume: {exe} isn't playing any sound");
+                }
+                return Ok(Effect::VolumeChanged);
+            }
         }
         Ok(Effect::None)
     }

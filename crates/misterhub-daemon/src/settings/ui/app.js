@@ -177,8 +177,14 @@ const MEDIA = [
 const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
-  ['macro', 'Several steps'],
+  ['app_volume', 'App volume'], ['macro', 'Several steps'],
 ];
+/** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
+const LIVE = [
+  ['clock', 'Clock', '12:34', 'Tue 16'], ['volume', 'Volume', '42%', 'VOL'], ['app_volume', 'Volume of the app in front', '65%', 'App'],
+  ['cpu', 'CPU', '23%', 'CPU'], ['ram', 'Memory', '61%', 'RAM'], ['gpu', 'GPU', '8%', 'GPU'], ['now_playing', 'Now playing', '♫', 'Playing'],
+];
+const liveOf = (name) => LIVE.find(([n]) => typeof name === 'string' && n === name.trim().toLowerCase());
 /** Inside a macro: no nested macros, and a pause. */
 const STEP_ACTIONS = [...ACTIONS.filter(([t]) => t !== 'macro'), ['wait', 'Wait']];
 const MACRO_STEPS = 100;
@@ -278,6 +284,10 @@ function describeAction(a) {
   if (a.run !== undefined) return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
   if (a.profile) return `Go to ${a.profile}`;
   if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
+  if (a.app_volume !== undefined) {
+    const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
+    return `${v.app || 'App in front'} ${v.step > 0 ? '+' : ''}${v.step} %`;
+  }
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   return '…';
 }
@@ -499,7 +509,9 @@ function renderStage() {
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null },
       title: `Key ${i + 1}: ${describeAction(k?.action)}`,
       onclick: () => select({ t: 'key', i }),
-    }, h('span', { class: 'num' }, i + 1), k?.label ? h('span', { class: 'label' }, k.label) : null));
+    }, h('span', { class: 'num' }, i + 1), liveOf(k?.show)
+      ? h('span', { class: 'label live' }, h('b', null, liveOf(k.show)[2]), h('small', null, liveOf(k.show)[3]))
+      : (k?.label ? h('span', { class: 'label' }, k.label) : null)));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
   const L = layout(['keypad', 'dial', 'knobs', 'roller', ...(sliders ? ['sliders'] : [])]);
@@ -511,8 +523,12 @@ function renderStage() {
 
   const dial = p.dial || {};
   let dialFace;
-  if (dial.screen === 'volume' || dial.screen === 'Volume') {
-    dialFace = [h('div', { class: 'vol-arc' }), h('div', { class: 'vol' }, '64', h('small', null, 'volume'))];
+  const dialLive = liveOf(dial.screen);
+  if (dialLive) {
+    const [name, , value, caption] = dialLive;
+    const ring = value.endsWith('%');
+    dialFace = [ring ? h('div', { class: 'vol-arc' }) : null,
+      h('div', { class: 'vol' }, ring ? value.slice(0, -1) : value, h('small', null, name === 'volume' ? 'volume' : caption))];
   } else if (dial.screen) {
     dialFace = null;
   } else {
@@ -523,7 +539,7 @@ function renderStage() {
       class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}`, title: 'Dial', onclick: () => select({ t: 'dial' }),
     }, h('div', {
       class: 'dial-screen',
-      style: { backgroundImage: dial.screen && !/^volume$/i.test(dial.screen) ? cssUrl(dial.screen) : null },
+      style: { backgroundImage: dial.screen && !dialLive ? cssUrl(dial.screen) : null },
     }, dialFace)),
     footButton('gear', 'Dial', { t: 'dial' }));
 
@@ -722,6 +738,7 @@ function defaultAction(t) {
     case 'run': return { run: '' };
     case 'profile': return { profile: S.doc.profiles.find((_, i) => i !== S.p)?.name ?? P().name };
     case 'macro': return { macro: [{ keys: '' }] };
+    case 'app_volume': return { app_volume: 2 };
     case 'wait': return { wait: 200 };
     default: return undefined;
   }
@@ -817,6 +834,21 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       'aria-label': 'Profile', onchange: (e) => set({ profile: e.target.value }, true),
     }, others.map((n) => h('option', { value: n, selected: n === a.profile }, n)))),
     others.length < 2 ? hint('Add another profile to switch to.') : null);
+  } else if (t === 'app_volume') {
+    const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
+    const store = (step, app) => set({ app_volume: app ? { app, step } : step }, false, tag);
+    const appInput = h('input', {
+      type: 'text', value: v.app || '', placeholder: 'The app in front', spellcheck: 'false', 'aria-label': 'App',
+      oninput: (e) => store(Number(stepInput.value) || 0, e.target.value.trim()),
+    });
+    const stepInput = h('input', {
+      type: 'number', step: 1, value: v.step, 'aria-label': 'Volume change',
+      oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) store(n, appInput.value.trim()); },
+    });
+    kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, stepInput),
+      h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
+    h('div', { class: 'field' }, appInput),
+    hint(`${turning ? 'Each notch changes' : 'Changes'} one app's volume, as in Windows' volume mixer. Name a program (spotify) or leave it empty for the app in front.`));
   } else if (t === 'wait') {
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('input', {
@@ -889,6 +921,9 @@ function flip(a) {
   if (!a) return a;
   if (a.volume !== undefined) return { volume: -a.volume };
   if (a.scroll !== undefined) return { scroll: -a.scroll };
+  if (a.app_volume !== undefined) {
+    return typeof a.app_volume === 'object' ? { app_volume: { ...a.app_volume, step: -a.app_volume.step } } : { app_volume: -a.app_volume };
+  }
   return clone(a);
 }
 
@@ -921,7 +956,7 @@ function turnEditor({ id, obj, ensure, labels }) {
       get: () => obj()?.turn,
       set: (a, structural, tag) => store((o) => setOrDel(o, 'turn', a), structural, tag),
     }));
-    out.push(hint('Volume and scroll follow the direction you turn. Anything else happens on every notch.'));
+    out.push(hint('Volume, app volume and scroll follow the direction you turn. Anything else happens on every notch.'));
   } else {
     out.push(h('div', { style: { height: '10px' } }));
     for (const [dir, label] of [['clockwise', labels[0]], ['anticlockwise', labels[1]]]) {
@@ -986,7 +1021,10 @@ function keyPanel(i) {
       set: (field, a, structural, tag) => edit((kk) => setOrDel(kk, field, a), structural, tag),
     })),
     section('Face',
-      field('Label', h('textarea', {
+      field('Shows', seg([['label', 'Label and picture'], ['live', 'Live reading']], k.show ? 'live' : 'label',
+        (m) => edit((kk) => setOrDel(kk, 'show', m === 'live' ? (kk.show || 'clock') : undefined)))),
+      k.show ? liveField(liveOf(k.show)?.[0] ?? 'clock', (v) => edit((kk) => { kk.show = v; })) : null,
+      k.show ? null : field('Label', h('textarea', {
         rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Label',
         oninput: (e) => {
           edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`);
@@ -1001,12 +1039,27 @@ function keyPanel(i) {
         label: 'Text colour', value: k.text_color, inherit: pad.text_color || '#FFFFFF', tag: `key${i}:text`,
         set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'text_color', v), structural, tag),
       }),
-      imageField({ label: 'Picture', value: k.image, set: (v) => edit((kk) => setOrDel(kk, 'image', v)) }),
+      k.show ? null : imageField({ label: 'Picture', value: k.image, set: (v) => edit((kk) => setOrDel(kk, 'image', v)) }),
     ),
     keyOf(p, i) ? h('button', {
       class: 'btn danger', onclick: () => commit(() => { const pp = P(); pp.keys = (pp.keys || []).filter((x) => x.key !== i); }, { panel: true }),
     }, 'Clear this key') : null,
   ];
+}
+
+/** Picks a live reading. */
+function liveField(value, set) {
+  return [field('Reading', h('select', { 'aria-label': 'Live reading', onchange: (e) => set(e.target.value) },
+    LIVE.map(([v, label]) => h('option', { value: v, selected: v === value }, label)))),
+  hint({
+    clock: 'The time and date, the way Windows shows them.',
+    volume: 'The master volume, with a bar for the level.',
+    app_volume: 'The volume of whichever app is in front, by name.',
+    cpu: 'How busy the processor is, every second.',
+    ram: 'How much memory is in use.',
+    gpu: 'How busy the graphics card is.',
+    now_playing: 'The cover of what is playing in any app that shows in Windows’ media controls, or its title.',
+  }[value] || '')];
 }
 
 function keypadPanel() {
@@ -1028,7 +1081,7 @@ function keypadPanel() {
 function dialPanel() {
   const dial = P().dial || {};
   const edit = (fn, structural = true, tag = null) => commit(() => { const p = P(); p.dial ||= {}; fn(p.dial); }, { panel: structural, tag });
-  const screenKind = !dial.screen ? 'own' : (/^volume$/i.test(dial.screen) ? 'volume' : 'image');
+  const screenKind = !dial.screen ? 'own' : (liveOf(dial.screen) ? 'live' : 'image');
   return [
     panelHead('Dial', `Round screen, turn and press · profile ${P().name}`),
     section('Turn', turnEditor({
@@ -1040,12 +1093,13 @@ function dialPanel() {
       set: (field, a, s, t) => edit((o) => setOrDel(o, field, a), s, t),
     })),
     section('Screen',
-      field('Shows', seg([['own', 'Its own picture'], ['volume', 'Volume'], ['image', 'A picture']], screenKind, async (k) => {
+      field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
         if (k === 'image') {
           const picked = await MH.call('pickImage');
           if (picked) edit((o) => { o.screen = picked; });
-        } else edit((o) => setOrDel(o, 'screen', k === 'volume' ? 'volume' : undefined));
+        } else edit((o) => setOrDel(o, 'screen', k === 'live' ? 'volume' : undefined));
       })),
+      screenKind === 'live' ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; })) : null,
       screenKind === 'image' ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
       levelField({ label: 'Brightness', value: dial.backlight, def: 'unchanged', tag: 'dial:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) })),
   ];
@@ -1501,6 +1555,9 @@ function problems() {
     for (const [k, v] of Object.entries(p.wheels || {})) checkTurn(v.turn, WHEELS[k] || k);
     walk(p, (o) => {
       if (typeof o.keys === 'string' && o.keys && comboProblem(o.keys)) out.push(`${p.name}: ${comboProblem(o.keys)}`);
+      if (o.app_volume && typeof o.app_volume === 'object' && o.app_volume.app && !normalApp(o.app_volume.app)) {
+        out.push(`${p.name}: “${o.app_volume.app}” is not a program name; use one like spotify.`);
+      }
     });
   });
   return out;

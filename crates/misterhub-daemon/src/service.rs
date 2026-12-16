@@ -18,12 +18,13 @@ use misterhub_proto::{Family, Model};
 
 use crate::actions::{Effect, Runner};
 use crate::config::{
-    Action, Color, Config, KnobPos, LedEffect, LedModule, Profile, Screen, WheelSide,
+    Action, Color, Config, KnobPos, LedEffect, LedModule, Live, Profile, Screen, WheelSide,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
+use crate::live::Sampler;
 use crate::log;
-use crate::render::Renderer;
+use crate::render::{Renderer, View};
 use misterhub_proto::packet::m0::ALL_LEDS;
 
 pub const DEFAULT_KEY_BG: Color = Color([0, 0, 0]);
@@ -64,8 +65,10 @@ struct Attached {
     module: Module,
     /// Keypad: key state from the previous report, to fire on press only.
     held: [bool; 15],
-    /// Dial: the volume state currently drawn, if the screen shows volume.
-    shown_volume: Option<(u8, bool)>,
+    /// Keypad: what each live key shows now ([`View::signature`]), to redraw only on change.
+    shown: [Option<String>; 15],
+    /// Dial: the same for a live screen.
+    shown_dial: Option<String>,
     /// LED module: how its LEDs were before the service first changed them.
     leds_before: Option<LedState>,
 }
@@ -123,6 +126,9 @@ pub struct Service {
     /// Macro steps still to run, and when the current wait ends.
     steps: VecDeque<Action>,
     steps_wait: Option<Instant>,
+    live: Sampler,
+    /// The program last seen in front, for live app volume.
+    front: Option<String>,
     mods: Vec<Attached>,
 }
 
@@ -150,6 +156,8 @@ impl Service {
             gestures: Gestures::default(),
             steps: VecDeque::new(),
             steps_wait: None,
+            live: Sampler::start(),
+            front: None,
             mods: Vec::new(),
         })
     }
@@ -171,6 +179,7 @@ impl Service {
     pub fn run(mut self, ctl: Control) -> anyhow::Result<()> {
         let mut api = misterhub_device::api()?;
         log!("profile: {}", self.profile().name);
+        self.want_live();
         let _ = ctl.status.send(self.status());
 
         let started = Instant::now();
@@ -209,7 +218,7 @@ impl Service {
             }
             if last_volume_poll.elapsed() >= Duration::from_millis(400) {
                 last_volume_poll = Instant::now();
-                self.refresh_volume_screens(false);
+                self.refresh_live(false);
             }
             if (self.mods.len(), self.active, self.app.clone()) != before {
                 let _ = ctl.status.send(self.status());
@@ -286,7 +295,8 @@ impl Service {
             let mut a = Attached {
                 module,
                 held: [false; 15],
-                shown_volume: None,
+                shown: Default::default(),
+                shown_dial: None,
                 leds_before: None,
             };
             log!("connected: {}", a.label());
@@ -298,6 +308,7 @@ impl Service {
     }
 
     fn setup_all(&mut self) {
+        self.want_live();
         let mut mods = std::mem::take(&mut self.mods);
         for a in &mut mods {
             if let Err(e) = self.setup(a) {
@@ -328,20 +339,26 @@ impl Service {
                     imaging::KEYPAD_SCREEN,
                     JPEG_QUALITY,
                 )?)?;
+                a.shown = Default::default();
                 for key in 0..15u8 {
-                    let face = key_face(&self.renderer, p, key)?;
-                    m.show_key_jpeg(key, &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?)?;
+                    match p.key(key).and_then(|k| k.show) {
+                        Some(kind) => self.draw_live_key(a, key, &self.view(kind, false))?,
+                        None => {
+                            let face = key_face(&self.renderer, p, key)?;
+                            a.module.show_key_jpeg(
+                                key,
+                                &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?,
+                            )?;
+                        }
+                    }
                 }
             }
             Model::DialEncoder => {
                 m.set_host_mode(true)?;
                 m.set_backlight(p.dial.backlight.unwrap_or(100))?;
-                a.shown_volume = None;
+                a.shown_dial = None;
                 match &p.dial.screen {
-                    Some(Screen::Volume) => {
-                        let state = self.current_volume();
-                        self.draw_volume(a, state)?;
-                    }
+                    Some(Screen::Live(kind)) => self.draw_dial(a, &self.view(*kind, true))?,
                     Some(Screen::Image(path)) => {
                         let img = imaging::load(path)
                             .with_context(|| format!("loading {}", path.display()))?;
@@ -422,36 +439,151 @@ impl Service {
         self.runner.volume().and_then(|v| v.get().ok())
     }
 
-    fn draw_volume(&self, a: &mut Attached, state: Option<(u8, bool)>) -> anyhow::Result<()> {
-        let (level, muted) = state.unwrap_or((0, true));
-        let img = DynamicImage::ImageRgb8(self.renderer.volume_screen(
-            imaging::DIAL_SCREEN,
-            level,
-            muted,
-        ));
+    /// The live things the active profile shows.
+    fn live_shown(&self) -> (Vec<(u8, Live)>, Option<Live>) {
+        let p = self.profile();
+        let keys = p
+            .keys
+            .iter()
+            .filter_map(|k| Some((k.key, k.show?)))
+            .collect();
+        let dial = match p.dial.screen {
+            Some(Screen::Live(l)) => Some(l),
+            _ => None,
+        };
+        (keys, dial)
+    }
+
+    /// Tell the sampler what's on show, so it reads only that.
+    fn want_live(&self) {
+        let (keys, dial) = self.live_shown();
+        self.live.want(keys.into_iter().map(|(_, l)| l).chain(dial));
+    }
+
+    /// What `kind` looks like now, on a key or (`dial`) the round screen.
+    fn view(&self, kind: Live, dial: bool) -> View {
+        let snap = self.live.get();
+        let reading = |level: Option<u8>, caption: &str, dim: bool| match level {
+            Some(v) => View::Reading {
+                value: if dial { v.to_string() } else { format!("{v}%") },
+                caption: caption.into(),
+                level: Some(v),
+                dim,
+            },
+            None => View::Reading {
+                value: "–".into(),
+                caption: caption.into(),
+                level: None,
+                dim: true,
+            },
+        };
+        match kind {
+            Live::Clock => View::Reading {
+                value: snap.time.clone(),
+                caption: if dial {
+                    format!("{}, {}", snap.weekday, snap.month_day)
+                } else {
+                    format!("{} {}", snap.weekday, snap.day)
+                },
+                level: None,
+                dim: false,
+            },
+            Live::Cpu => reading(snap.cpu, "CPU", false),
+            Live::Ram => reading(snap.ram, "RAM", false),
+            Live::Gpu => reading(snap.gpu, "GPU", false),
+            Live::Volume => {
+                let state = self.current_volume();
+                let muted = state.is_some_and(|(_, m)| m);
+                let caption = match (muted, dial) {
+                    (true, _) => "MUTED",
+                    (false, true) => "VOLUME",
+                    (false, false) => "VOL",
+                };
+                reading(state.map(|(l, _)| l), caption, muted)
+            }
+            Live::AppVolume => {
+                let exe = self.front.as_deref().unwrap_or("");
+                let name = app_name(exe);
+                let state = self
+                    .runner
+                    .volume()
+                    .filter(|_| !exe.is_empty())
+                    .and_then(|v| v.app_get(exe).ok().flatten());
+                let muted = state.is_some_and(|(_, m)| m);
+                let caption = if muted { "MUTED".to_owned() } else { name };
+                reading(state.map(|(l, _)| l), &caption, muted)
+            }
+            Live::NowPlaying => match &snap.media {
+                Some(m) => View::Playing {
+                    title: m.title.clone(),
+                    artist: m.artist.clone(),
+                    cover: m.cover.clone(),
+                    playing: m.playing,
+                    track: m.track,
+                },
+                None => View::Reading {
+                    value: "–".into(),
+                    caption: "Nothing playing".into(),
+                    level: None,
+                    dim: true,
+                },
+            },
+        }
+    }
+
+    fn draw_live_key(&self, a: &mut Attached, key: u8, view: &View) -> anyhow::Result<()> {
+        let (bg, fg) = key_colors(self.profile(), key);
+        let img = DynamicImage::ImageRgb8(self.renderer.live_key(imaging::KEY, bg, fg, view));
         a.module
-            .show_screen_jpeg(&imaging::to_jpeg(&img, imaging::DIAL_SCREEN, JPEG_QUALITY)?)?;
-        a.shown_volume = Some((level, muted));
+            .show_key_jpeg(key, &imaging::to_jpeg(&img, imaging::KEY, JPEG_QUALITY)?)?;
+        a.shown[key as usize] = Some(view.signature());
         Ok(())
     }
 
-    /// Redraw dial screens that show the volume, if it changed (or always, with `force`).
-    fn refresh_volume_screens(&mut self, force: bool) {
-        if self.profile().dial.screen != Some(Screen::Volume) {
+    fn draw_dial(&self, a: &mut Attached, view: &View) -> anyhow::Result<()> {
+        let img = DynamicImage::ImageRgb8(self.renderer.live_screen(imaging::DIAL_SCREEN, view));
+        a.module
+            .show_screen_jpeg(&imaging::to_jpeg(&img, imaging::DIAL_SCREEN, JPEG_QUALITY)?)?;
+        a.shown_dial = Some(view.signature());
+        Ok(())
+    }
+
+    /// Redraw live keys and screens whose reading changed (or all of them, with `force`).
+    fn refresh_live(&mut self, force: bool) {
+        let (keys, dial) = self.live_shown();
+        if keys.is_empty() && dial.is_none() {
             return;
         }
-        let Some(state) = self.current_volume() else {
-            return;
-        };
-        let mut mods = std::mem::take(&mut self.mods);
-        for a in mods
-            .iter_mut()
-            .filter(|a| a.module.model == Model::DialEncoder)
+        if (keys.iter().any(|(_, l)| *l == Live::AppVolume) || dial == Some(Live::AppVolume))
+            && let Some(w) = foreground::current().filter(|w| !w.is_passing() && !w.exe.is_empty())
         {
-            if (force || a.shown_volume != Some(state))
-                && let Err(e) = self.draw_volume(a, Some(state))
-            {
-                log!("drawing volume on {}: {e:#}", a.label());
+            self.front = Some(w.exe);
+        }
+        let key_views: Vec<(u8, View)> = keys
+            .iter()
+            .map(|&(k, l)| (k, self.view(l, false)))
+            .collect();
+        let dial_view = dial.map(|l| self.view(l, true));
+        let mut mods = std::mem::take(&mut self.mods);
+        for a in &mut mods {
+            let result = match a.module.model {
+                Model::Keypad15 => key_views.iter().try_for_each(|(k, v)| {
+                    if force || a.shown[*k as usize].as_deref() != Some(&v.signature()) {
+                        self.draw_live_key(a, *k, v)
+                    } else {
+                        Ok(())
+                    }
+                }),
+                Model::DialEncoder => match &dial_view {
+                    Some(v) if force || a.shown_dial.as_deref() != Some(&v.signature()) => {
+                        self.draw_dial(a, v)
+                    }
+                    _ => Ok(()),
+                },
+                _ => Ok(()),
+            };
+            if let Err(e) = result {
+                log!("drawing live readings on {}: {e:#}", a.label());
             }
         }
         self.mods = mods;
@@ -531,7 +663,7 @@ impl Service {
     fn act(&mut self, action: &Action) {
         match self.runner.run(action) {
             Ok(Effect::None) => {}
-            Ok(Effect::VolumeChanged) => self.refresh_volume_screens(false),
+            Ok(Effect::VolumeChanged) => self.refresh_live(false),
             Ok(Effect::SwitchProfile(name)) => self.switch_profile(&name),
             Ok(Effect::Steps(steps)) => {
                 self.steps.extend(steps);
@@ -612,8 +744,8 @@ impl Service {
     }
 }
 
-/// The face of `key` under profile `p`.
-pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<DynamicImage> {
+/// Background and text colour of `key` under profile `p`.
+fn key_colors(p: &Profile, key: u8) -> (Color, Color) {
     let b = p.key(key);
     let bg = b
         .and_then(|b| b.color)
@@ -623,6 +755,62 @@ pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<Dyn
         .and_then(|b| b.text_color)
         .or(p.keypad.text_color)
         .unwrap_or(DEFAULT_FG);
+    (bg, fg)
+}
+
+/// `chrome.exe` → `Chrome`.
+fn app_name(exe: &str) -> String {
+    let p = foreground::program(exe);
+    let mut c = p.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => "App".into(),
+    }
+}
+
+/// Made-up readings, for `--preview`.
+fn sample_view(kind: Live, dial: bool) -> View {
+    let reading = |value: &str, caption: &str, level: Option<u8>| View::Reading {
+        value: value.into(),
+        caption: caption.into(),
+        level,
+        dim: false,
+    };
+    let pct = |v: u8| if dial { v.to_string() } else { format!("{v}%") };
+    match kind {
+        Live::Clock => reading(
+            "12:34",
+            if dial { "Tue, December 16" } else { "Tue 16" },
+            None,
+        ),
+        Live::Volume => reading(&pct(42), if dial { "VOLUME" } else { "VOL" }, Some(42)),
+        Live::AppVolume => reading(&pct(65), "Spotify", Some(65)),
+        Live::Cpu => reading(&pct(23), "CPU", Some(23)),
+        Live::Ram => reading(&pct(61), "RAM", Some(61)),
+        Live::Gpu => reading(&pct(8), "GPU", Some(8)),
+        Live::NowPlaying => View::Playing {
+            title: "Song title".into(),
+            artist: "Artist".into(),
+            cover: None,
+            playing: true,
+            track: 1,
+        },
+    }
+}
+
+/// The face of `key` under profile `p`. Live keys get made-up readings (for `--preview`; the
+/// service draws the real ones).
+pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<DynamicImage> {
+    let b = p.key(key);
+    let (bg, fg) = key_colors(p, key);
+    if let Some(kind) = b.and_then(|b| b.show) {
+        return Ok(DynamicImage::ImageRgb8(renderer.live_key(
+            imaging::KEY,
+            bg,
+            fg,
+            &sample_view(kind, false),
+        )));
+    }
     let image = match b.and_then(|b| b.image.as_ref()) {
         Some(path) => {
             Some(imaging::load(path).with_context(|| format!("loading {}", path.display()))?)
@@ -721,7 +909,16 @@ pub fn preview(cfg: &Config, dir: &Path) -> anyhow::Result<()> {
         let out = dir.join(format!("{}-keys.png", p.name));
         sheet.save(&out)?;
         log!("wrote {}", out.display());
-        if p.dial.screen == Some(Screen::Volume) {
+        if let Some(Screen::Live(kind)) = p.dial.screen
+            && kind != Live::Volume
+        {
+            let out = dir.join(format!("{}-dial-{}.png", p.name, kind.name()));
+            renderer
+                .live_screen(imaging::DIAL_SCREEN, &sample_view(kind, true))
+                .save(&out)?;
+            log!("wrote {}", out.display());
+        }
+        if p.dial.screen == Some(Screen::Live(Live::Volume)) {
             for (level, muted) in [(42, false), (42, true)] {
                 let out = dir.join(format!(
                     "{}-dial-{level}{}.png",

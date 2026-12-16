@@ -248,6 +248,8 @@ pub struct KeyBinding {
     pub hold: Option<Action>,
     /// When pressed twice in quick succession.
     pub double: Option<Action>,
+    /// Something live on the key instead of its label and picture.
+    pub show: Option<Live>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -330,18 +332,73 @@ impl WheelSide {
 /// What a screen shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
-    /// Live master volume.
-    Volume,
+    Live(Live),
     Image(PathBuf),
 }
 
 impl<'de> Deserialize<'de> for Screen {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        Ok(if s.eq_ignore_ascii_case("volume") {
-            Screen::Volume
-        } else {
-            Screen::Image(s.into())
+        Ok(match Live::from_name(&s) {
+            Some(l) => Screen::Live(l),
+            None => Screen::Image(s.into()),
+        })
+    }
+}
+
+/// Something a key or the dial can show live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Live {
+    /// Time, and the date under it.
+    Clock,
+    /// Master volume.
+    Volume,
+    /// Volume of the app in front.
+    AppVolume,
+    Cpu,
+    Ram,
+    /// The busiest 3D engine of the graphics card.
+    Gpu,
+    /// What's playing (any app that shows in Windows' media controls), with its cover.
+    NowPlaying,
+}
+
+impl Live {
+    pub const ALL: [Live; 7] = [
+        Live::Clock,
+        Live::Volume,
+        Live::AppVolume,
+        Live::Cpu,
+        Live::Ram,
+        Live::Gpu,
+        Live::NowPlaying,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Live::Clock => "clock",
+            Live::Volume => "volume",
+            Live::AppVolume => "app_volume",
+            Live::Cpu => "cpu",
+            Live::Ram => "ram",
+            Live::Gpu => "gpu",
+            Live::NowPlaying => "now_playing",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|l| l.name().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+impl<'de> Deserialize<'de> for Live {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Live::from_name(&s).ok_or_else(|| {
+            let names: Vec<&str> = Live::ALL.iter().map(|l| l.name()).collect();
+            serde::de::Error::custom(format!("show {s:?}: use one of {}", names.join(", ")))
         })
     }
 }
@@ -387,6 +444,28 @@ pub enum Action {
     Macro(Vec<Action>),
     /// Inside a macro: pause this many milliseconds.
     Wait(u32),
+    /// Change one app's volume by this many percent: the app in front (`app_volume = 2`) or a
+    /// named one (`app_volume = { app = "spotify", step = 2 }`). Negated anticlockwise.
+    AppVolume(AppVolume),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum AppVolume {
+    Front(i32),
+    App { app: String, step: i32 },
+}
+
+impl AppVolume {
+    fn reversed(&self) -> Self {
+        match self {
+            AppVolume::Front(n) => AppVolume::Front(-n),
+            AppVolume::App { app, step } => AppVolume::App {
+                app: app.clone(),
+                step: -step,
+            },
+        }
+    }
 }
 
 /// Limits on macros, so a slip in the config can't keep the deck busy for long.
@@ -435,6 +514,7 @@ impl Turn {
             Turn::Same(a) => match (a, clockwise) {
                 (Action::Volume(n), false) => Action::Volume(-n),
                 (Action::Scroll(n), false) => Action::Scroll(-n),
+                (Action::AppVolume(v), false) => Action::AppVolume(v.reversed()),
                 _ => a.clone(),
             },
         }
@@ -618,6 +698,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
                 check_action(s, profiles, true)?;
             }
         }
+        Action::AppVolume(AppVolume::App { app, .. }) => {
+            AppRule::parse(app)?;
+        }
         _ => {}
     }
     Ok(())
@@ -672,6 +755,51 @@ mod tests {
         let cfg = Config::parse(include_str!("../../../examples/config.toml")).unwrap();
         assert!(cfg.profiles.len() >= 2);
         assert_eq!(cfg.start_profile(), 0);
+    }
+
+    #[test]
+    fn live_views_and_app_volume() {
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "a"
+            [[profiles.keys]]
+            key = 0
+            show = "CPU"
+            [[profiles.keys]]
+            key = 1
+            show = "now_playing"
+            action = { app_volume = 5 }
+            [profiles.dial]
+            screen = "clock"
+            turn = { app_volume = { app = "Spotify.exe", step = 2 } }
+            "#,
+        )
+        .unwrap();
+        let p = &cfg.profiles[0];
+        assert_eq!(p.key(0).unwrap().show, Some(Live::Cpu));
+        assert_eq!(p.key(1).unwrap().show, Some(Live::NowPlaying));
+        assert_eq!(p.dial.screen, Some(Screen::Live(Live::Clock)));
+        assert_eq!(
+            p.dial.turn.as_ref().unwrap().action(false),
+            Action::AppVolume(AppVolume::App {
+                app: "Spotify.exe".into(),
+                step: -2
+            })
+        );
+        assert_eq!(
+            Turn::Same(Action::AppVolume(AppVolume::Front(3))).action(false),
+            Action::AppVolume(AppVolume::Front(-3))
+        );
+        let bad = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\nshow='weather'";
+        let e = format!("{:#}", Config::parse(bad).unwrap_err());
+        assert!(e.contains("now_playing"), "{e}");
+        let path = "[[profiles]]\nname='a'\n[profiles.dial]\nscreen='pics/dial.png'";
+        let cfg = Config::parse(path).unwrap();
+        assert_eq!(
+            cfg.profiles[0].dial.screen,
+            Some(Screen::Image("pics/dial.png".into()))
+        );
     }
 
     #[test]

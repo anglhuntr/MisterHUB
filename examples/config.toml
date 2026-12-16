@@ -19,6 +19,13 @@
 #   { profile = "edit" }           switch profile
 #   { macro = [ { keys = "ctrl+a" }, { wait = 100 }, { keys = "ctrl+c" } ] }
 #                                  several actions in a row; { wait = ms } pauses (up to 10000)
+#   { app_volume = 2 }             the volume of the app in front +2 % (Windows' volume mixer);
+#                                  { app_volume = { app = "spotify", step = 2 } } for a named one
+#
+# Live readings: a key with `show = "..."` draws a reading instead of its label and picture,
+# and the dial can show one as its `screen`. They are: clock, volume, app_volume (the app in
+# front), cpu, ram, gpu, now_playing (the cover, or title, of what plays in any app that shows
+# in Windows' media controls).
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
@@ -91,6 +98,29 @@ key = 4
 label = "Note\npad"
 color = "#2E7D32"
 action = { run = "notepad.exe" }
+
+[[profiles.keys]]
+key = 5
+show = "now_playing"
+action = { media = "play_pause" }
+
+[[profiles.keys]]
+key = 9
+show = "clock"
+
+[[profiles.keys]]
+key = 10
+show = "cpu"
+
+[[profiles.keys]]
+key = 11
+show = "ram"
+
+[[profiles.keys]]
+key = 13
+show = "app_volume"
+action = { app_volume = -5 }
+hold = { app_volume = 5 }
 
 [[profiles.keys]]
 key = 14

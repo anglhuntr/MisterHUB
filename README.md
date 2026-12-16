@@ -75,8 +75,15 @@ from a terminal, it prints its log there too.
   (`double`). A control with only a press action still fires the moment it goes down; with a
   hold, a short press fires on release; with a double press, a short press waits a moment
   (300 ms) for a second one. `[timing]` sets `hold_ms` and `double_ms`.
-- The dial can show a live master-volume ring (`screen = "volume"`), kept in step with changes
-  made anywhere in Windows.
+- Live keys and dial: a key with `show = "..."`, or the dial's `screen`, shows a reading that
+  keeps itself up to date: `clock` (in Windows' own time and date format), `volume`,
+  `app_volume` (the app in front), `cpu`, `ram`, `gpu`, or `now_playing` (the cover, or title,
+  of whatever plays in an app that shows in Windows' media controls). Percentages get a level
+  bar on keys and a ring on the dial. A key or screen is only sent again when what it shows
+  changes, and the GPU counters and media session are only read while something shows them.
+- Per-app volume: `{ app_volume = 2 }` changes the volume of the app in front, and
+  `{ app_volume = { app = "spotify", step = 2 } }` a named one, as Windows' volume mixer does.
+  On a turn it follows the direction.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active. On Quit the LEDs go back to their own effect, as the screens go back to
@@ -109,12 +116,13 @@ so the board can also be turned by hand in quarter turns. The window remembers t
 The slot table agrees with [HubDeck](https://github.com/Przemotar/hubdeck)'s, which was checked
 on hardware, wherever the vendor app's own layout agrees with itself; HubDeck's notes on the
 tilt switch and over-the-edge modules are where those two came from, and its per-app profiles,
-hold and double-press actions and macros are where ours came from.
+hold and double-press actions, macros, live keys and per-app volume are where ours came from.
 
 - Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
 - Press, hold and press-twice actions for keys, knobs and the dial; **Several steps** builds a
   macro. The hold and double-press times are under General.
+- A key's face, or the dial's screen, can be a **Live reading** instead of a label or picture.
 - Lighting: for every profile or one, for all LED modules or one kind, with what each module
   ends up showing.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.

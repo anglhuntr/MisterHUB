@@ -13,6 +13,7 @@ mod autostart;
 mod config;
 mod foreground;
 mod gestures;
+mod live;
 mod logging;
 mod render;
 mod service;

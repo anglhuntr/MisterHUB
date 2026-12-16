@@ -51,6 +51,12 @@ impl Window {
     }
 }
 
+/// A program name as rules compare it: lower case, without .exe.
+pub fn program(name: &str) -> String {
+    let n = name.trim().to_lowercase();
+    n.strip_suffix(".exe").unwrap_or(&n).to_owned()
+}
+
 /// The window in front, if any.
 pub fn current() -> Option<Window> {
     let hwnd = unsafe { GetForegroundWindow() };
@@ -153,7 +159,8 @@ fn inner_app(frame: HWND, frame_pid: u32) -> Option<u32> {
     s.found
 }
 
-fn exe_name(pid: u32) -> Option<String> {
+/// File name of process pid's program, e.g. chrome.exe.
+pub fn exe_name(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];

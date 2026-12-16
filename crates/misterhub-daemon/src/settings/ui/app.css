@@ -183,6 +183,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .key:hover { transform: translateY(-1px); box-shadow: 0 6px 14px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
 .key .num { position: absolute; left: 6px; top: 4px; font-size: 10px; font-weight: 500; color: rgba(255, 255, 255, 0.28); }
 .key .label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.key .label.live { display: flex; flex-direction: column; align-items: center; gap: 2px; line-height: 1.05; }
+.key .label.live b { font-size: 16px; }
+.key .label.live small { font-size: 9px; font-weight: 600; opacity: 0.6; letter-spacing: 0.03em; }
 .key.empty { background: #18181c; }
 .key.empty .label { color: var(--text-3); font-weight: 500; }
 
