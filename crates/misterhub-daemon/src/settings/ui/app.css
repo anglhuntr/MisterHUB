@@ -204,7 +204,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .vol { font-size: 26px; font-weight: 700; color: #fff; line-height: 1; }
 .vol small { display: block; font-size: 11px; color: var(--text-2); font-weight: 500; margin-top: 4px; }
 .vol-arc { position: absolute; inset: 22px; border-radius: 50%;
-  background: conic-gradient(from 225deg, var(--accent) 0 170deg, #2a2a30 170deg 270deg, transparent 270deg);
+  --fill: calc(var(--lvl, 63) * 2.7deg);
+  background: conic-gradient(from 225deg, var(--accent) 0 var(--fill), #2a2a30 var(--fill) 270deg, transparent 270deg);
   -webkit-mask: radial-gradient(circle, transparent 60%, #000 61%); mask: radial-gradient(circle, transparent 60%, #000 61%); }
 
 /* knobs */
@@ -394,3 +395,14 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .plugin-ver { color: var(--text-3); font-weight: 500; }
 .plugin-state { font-size: 12px; color: var(--good); margin-top: 2px; }
 .plugin-state.bad { color: var(--bad); }
+
+/* What happens on the hub, as it happens */
+.dial-live { display: contents; }
+.vol.dim, .label.live.dim { opacity: 0.55; }
+.key.pressed, .dial-ring.pressed, .knob.pressed { box-shadow: 0 0 0 3px var(--accent), 0 0 18px var(--accent); filter: brightness(1.3); }
+.key.pressed { transform: scale(0.95); }
+.turned { animation: turned 0.35s ease-out; }
+@keyframes turned {
+  0% { box-shadow: 0 0 0 3px var(--accent), 0 0 18px var(--accent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}

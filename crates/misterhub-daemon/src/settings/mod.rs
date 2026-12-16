@@ -8,6 +8,7 @@
 //! `MH.reply(id, ok, value)`.
 
 pub(crate) mod doc;
+pub(crate) mod live;
 mod plugins;
 
 use std::borrow::Cow;
@@ -51,6 +52,10 @@ enum UserEvent {
     Ipc(String),
     /// The answer to a slow request, finished on another thread.
     Reply(u64, bool, Json),
+    /// Readings for the picture of the hub.
+    Live(Json),
+    /// A control pressed, released or turned on the hub.
+    Input(Json),
 }
 
 /// Open the window, or bring the one already open to the front. Returns when it closes.
@@ -109,6 +114,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .build(&window)
         .context("starting WebView2 (is the WebView2 Runtime installed?)")?;
 
+    live::start(&event_loop.create_proxy());
     let mut state = State::new(opts, event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
@@ -121,6 +127,12 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
                 if webview.evaluate_script("MH.requestClose()").is_err() {
                     *flow = ControlFlow::Exit;
                 }
+            }
+            Event::UserEvent(UserEvent::Live(j)) => {
+                let _ = webview.evaluate_script(&format!("MH.live&&MH.live({j})"));
+            }
+            Event::UserEvent(UserEvent::Input(j)) => {
+                let _ = webview.evaluate_script(&format!("MH.input&&MH.input({j})"));
             }
             Event::UserEvent(UserEvent::Reply(id, ok, value)) => {
                 let _ = webview.evaluate_script(&format!("MH.reply({id},{ok},{value})"));

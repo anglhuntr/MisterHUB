@@ -14,6 +14,8 @@ use anyhow::Context;
 use image::{DynamicImage, RgbImage};
 use misterhub_device::{Module, imaging};
 use misterhub_proto::input::{Dir, Event};
+
+use crate::settings::live::Watchers;
 use misterhub_proto::{Family, Model};
 
 use crate::actions::{Effect, Runner};
@@ -65,6 +67,8 @@ pub struct Control {
     pub exit_after: Option<Duration>,
     /// Handed to the local API, which talks to the service the way the tray does.
     pub api_commands: Sender<Command>,
+    /// Settings windows to pass presses on to.
+    pub watchers: Watchers,
 }
 
 /// Text the API put on a key.
@@ -154,6 +158,8 @@ pub struct Service {
     api_failed: Option<u16>,
     /// Stream Deck plugins and their actions on the controls.
     deck: Deck,
+    /// Settings windows that show presses as they happen.
+    watchers: Option<Watchers>,
     mods: Vec<Attached>,
 }
 
@@ -188,6 +194,7 @@ impl Service {
             messages: Default::default(),
             api: None,
             api_failed: None,
+            watchers: None,
             mods: Vec::new(),
         })
     }
@@ -209,6 +216,7 @@ impl Service {
     pub fn run(mut self, ctl: Control) -> anyhow::Result<()> {
         let mut api = misterhub_device::api()?;
         log!("profile: {}", self.profile().name);
+        self.watchers = Some(ctl.watchers.clone());
         self.want_live();
         self.deck.show(&self.cfg.profiles[self.active]);
         let _ = ctl.status.send(self.status());
@@ -872,6 +880,9 @@ impl Service {
             match a.module.read_events(5) {
                 Ok(Some((_, events))) => {
                     for e in events {
+                        if let Some(w) = &self.watchers {
+                            w.tell(&e);
+                        }
                         todo.extend(bindings(&self.cfg.profiles[self.active], a, &e));
                     }
                 }
@@ -988,6 +999,9 @@ impl Service {
             Some(exe) => log!("profile: {} (for {exe})", self.profile().name),
             None => log!("profile: {}", self.profile().name),
         }
+        if let Some(w) = &self.watchers {
+            w.profile(&self.cfg.profiles[i].name);
+        }
         self.setup_all();
     }
 
@@ -1049,7 +1063,7 @@ fn key_colors(p: &Profile, key: u8) -> (Color, Color) {
 }
 
 /// `chrome.exe` → `Chrome`.
-fn app_name(exe: &str) -> String {
+pub(crate) fn app_name(exe: &str) -> String {
     let p = foreground::program(exe);
     let mut c = p.chars();
     match c.next() {

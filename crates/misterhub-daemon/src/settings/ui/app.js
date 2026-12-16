@@ -24,6 +24,8 @@ const MH = (() => {
       ok ? w.resolve(value) : w.reject(new Error(value));
     },
     requestClose() { requestClose(); },
+    live(readings) { S.live = readings; refreshLive(); },
+    input(e) { showInput(e); },
   };
 })();
 window.MH = MH;
@@ -95,6 +97,9 @@ const S = {
   turnMode: {},            // panel choice "same"/"split" per control, before it has actions
   lightScope: 'all', lightModule: 'all',
   recording: null,
+  live: null,              // the latest readings, from the settings window (null until read)
+  held: new Set(),         // keys held down on the hub now
+  down: new Set(),         // 'dial', 'knob:left'… pushed down on the hub now
 };
 
 const P = () => S.doc.profiles[S.p];
@@ -185,6 +190,86 @@ const LIVE = [
   ['cpu', 'CPU', '23%', 'CPU'], ['ram', 'Memory', '61%', 'RAM'], ['gpu', 'GPU', '8%', 'GPU'], ['now_playing', 'Now playing', '♫', 'Playing'],
 ];
 const liveOf = (name) => LIVE.find(([n]) => typeof name === 'string' && n === name.trim().toLowerCase());
+/** Readings that fill a ring on the dial. */
+const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu']);
+
+/**
+ * What a live reading shows now, on a key or (`dial`) the round screen: { value, caption,
+ * level, dim }. Real once the settings window has read it, made up until then.
+ */
+function liveNow(name, dial) {
+  const L = S.live;
+  if (!L) {
+    const [, , value, caption] = liveOf(name);
+    const level = value.endsWith('%') ? parseInt(value, 10) : null;
+    return { value: dial && level !== null ? String(level) : value, caption: dial && name === 'volume' ? 'volume' : caption, level, dim: false };
+  }
+  const none = (caption) => ({ value: '–', caption, level: null, dim: true });
+  const pct = (v, caption) => (v == null ? none(caption) : { value: dial ? String(v) : `${v}%`, caption, level: v, dim: false });
+  const vol = (r, caption) => (r ? { ...pct(r.level, r.muted ? 'MUTED' : caption), dim: r.muted } : none(caption));
+  switch (name) {
+    case 'clock': return { value: L.clock.time, caption: dial ? L.clock.dial : L.clock.key, level: null, dim: false };
+    case 'volume': return vol(L.volume, dial ? 'volume' : 'VOL');
+    case 'app_volume': return vol(L.app_volume.reading, L.app_volume.app || 'App');
+    case 'now_playing': {
+      const m = L.now_playing;
+      if (!m) return none('Nothing playing');
+      return { value: m.playing ? '▶' : '❚❚', caption: m.title || m.artist || 'Playing', level: null, dim: !m.playing };
+    }
+    default: return pct(L[name], name.toUpperCase());
+  }
+}
+
+/** A key's face for a live reading. */
+function liveKeyKids(name) {
+  const v = liveNow(name, false);
+  return [h('b', null, v.value), h('small', null, v.caption)];
+}
+
+/** The round screen for a live reading. */
+function liveDialKids(name) {
+  const v = liveNow(name, true);
+  return [LEVELS.has(name) ? h('div', { class: 'vol-arc', style: { '--lvl': v.level ?? 0 } }) : null,
+    h('div', { class: `vol${v.dim ? ' dim' : ''}` }, v.value, h('small', null, v.caption))];
+}
+
+/** Put the latest readings on the picture of the hub, without drawing it all again. */
+function refreshLive() {
+  document.querySelectorAll('[data-live]').forEach((el) => {
+    el.classList.toggle('dim', liveNow(el.dataset.live, false).dim);
+    el.replaceChildren(...liveKeyKids(el.dataset.live));
+  });
+  document.querySelectorAll('[data-live-dial]').forEach((el) => el.replaceChildren(...liveDialKids(el.dataset.liveDial).filter(Boolean)));
+}
+
+
+/** Light up what was pressed or turned on the hub. */
+function showInput(e) {
+  const flash = (el) => {
+    if (!el) return;
+    el.classList.remove('turned');
+    void el.offsetWidth; // start the animation again
+    el.classList.add('turned');
+  };
+  if (e.t === 'profile') {
+    // The hub went over to another profile: show that one, as its tab would.
+    const i = S.doc?.profiles.findIndex((p) => p.name === e.name) ?? -1;
+    if (i >= 0 && i !== S.p) { S.p = i; renderAll(); }
+    return;
+  }
+  if (e.t === 'keys') {
+    S.held = new Set(e.held);
+    document.querySelectorAll('[data-key]').forEach((el) => el.classList.toggle('pressed', S.held.has(Number(el.dataset.key))));
+    return;
+  }
+  const id = e.t === 'dial' ? 'dial' : `${e.t}:${e.pos || e.side}`;
+  const el = document.querySelector(`[data-ctl="${id}"]`);
+  if ('down' in e) {
+    if (e.down) S.down.add(id); else S.down.delete(id);
+    el?.classList.toggle('pressed', e.down);
+  }
+  if (e.turn) flash(el);
+}
 
 /* ------------------------------------------------------------------ Stream Deck plugins */
 
@@ -573,12 +658,13 @@ function renderStage() {
     const bg = k?.color || pad.key_color || '#000000';
     const fg = k?.text_color || pad.text_color || '#FFFFFF';
     keys.push(h('button', {
-      class: `key${isSel('key', 'i', i) ? ' sel-ring' : ''}`,
+      class: `key${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}`,
+      'data-key': i,
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null },
       title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}`,
       onclick: () => select({ t: 'key', i }),
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
-      ? h('span', { class: 'label live' }, h('b', null, liveOf(k.show)[2]), h('small', null, liveOf(k.show)[3]))
+      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0] }, liveKeyKids(liveOf(k.show)[0]))
       : (k?.label ? h('span', { class: 'label' }, k.label) : null)));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
@@ -597,10 +683,7 @@ function renderStage() {
     dialFace = [dialPlugin?.action.icon ? h('img', { class: 'dial-icon', src: dialPlugin.action.icon, alt: '' }) : null,
       h('div', { class: 'vol' }, h('small', null, dialPlugin?.action.name || 'Plugin missing'))];
   } else if (dialLive) {
-    const [name, , value, caption] = dialLive;
-    const ring = value.endsWith('%');
-    dialFace = [ring ? h('div', { class: 'vol-arc' }) : null,
-      h('div', { class: 'vol' }, ring ? value.slice(0, -1) : value, h('small', null, name === 'volume' ? 'volume' : caption))];
+    dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0] }, liveDialKids(dialLive[0]));
   } else if (dial.screen) {
     dialFace = null;
   } else {
@@ -608,7 +691,8 @@ function renderStage() {
   }
   const dialCard = card('dial', 'Dial', at.dial,
     h('div', {
-      class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}`, title: 'Dial', onclick: () => select({ t: 'dial' }),
+      class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}${S.down.has('dial') ? ' pressed' : ''}`, 'data-ctl': 'dial',
+      title: 'Dial', onclick: () => select({ t: 'dial' }),
     }, h('div', {
       class: 'dial-screen',
       style: { backgroundImage: dial.screen && !dialLive && !dial.plugin ? cssUrl(dial.screen) : null },
@@ -621,7 +705,8 @@ function renderStage() {
     const look = ledLook(knobLight, p.knobs?.[pos]?.color);
     return [
       h('div', {
-        class: `knob ${look.cls}${isSel('knob', 'pos', pos) ? ' sel-ring' : ''}`,
+        class: `knob ${look.cls}${isSel('knob', 'pos', pos) ? ' sel-ring' : ''}${S.down.has(`knob:${pos}`) ? ' pressed' : ''}`,
+        'data-ctl': `knob:${pos}`,
         style: { left: `${x}px`, top: `${y}px`, background: 'var(--led)', ...look.style },
         title: KNOBS[pos], onclick: () => select({ t: 'knob', pos }),
       }),
@@ -632,7 +717,7 @@ function renderStage() {
     footButton('light', 'Knob lighting', { t: 'lighting', m: 'knobs' }));
 
   const wheels = [['left', 22, 246], ['right', 270, 494]].map(([side, a, b]) => h('div', {
-    class: `wheel${isSel('wheel', 'side', side) ? ' sel-ring' : ''}`,
+    class: `wheel${isSel('wheel', 'side', side) ? ' sel-ring' : ''}`, 'data-ctl': `wheel:${side}`,
     style: { left: `${a}px`, width: `${b - a}px` },
     title: WHEELS[side], onclick: () => select({ t: 'wheel', side }),
   }, h('span', null, side === 'left' ? 'Left' : 'Right')));

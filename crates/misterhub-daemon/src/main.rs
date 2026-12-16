@@ -183,10 +183,12 @@ fn run(args: Args) -> anyhow::Result<()> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<service::Command>();
     let api_commands = cmd_tx.clone();
     let (status_tx, status_rx) = mpsc::channel();
+    let watchers = settings::live::Watchers::new();
     let worker = {
         let stop = stop.clone();
         let path = path.clone();
         let exit_after = args.exit_after.map(Duration::from_secs);
+        let watchers = watchers.clone();
         std::thread::Builder::new()
             .name("service".into())
             .spawn(move || {
@@ -197,6 +199,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                         status: status_tx,
                         exit_after,
                         api_commands,
+                        watchers,
                     })
                 });
                 // Whatever ended the service ends the tray too.
@@ -215,6 +218,7 @@ fn run(args: Args) -> anyhow::Result<()> {
             config_path: path.clone(),
             log_path,
             autostart_command,
+            watchers,
         });
         // Leaving the tray (Quit, or an error) stops the service, which hands the screens back.
         stop.store(true, Ordering::SeqCst);

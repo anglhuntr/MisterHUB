@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::autostart;
 use crate::log;
 use crate::service::{Command, Status};
+use crate::settings::live::Watchers;
 
 pub struct TrayCtl {
     pub stop: Arc<AtomicBool>,
@@ -26,6 +27,8 @@ pub struct TrayCtl {
     pub log_path: Option<PathBuf>,
     /// Command line to register for "Start with Windows".
     pub autostart_command: String,
+    /// Settings windows opened from here, to pass presses on to.
+    pub watchers: Watchers,
 }
 
 const PROFILE_ID_PREFIX: &str = "profile:";
@@ -188,8 +191,16 @@ fn open_settings(ctl: &TrayCtl, active: &str) {
     if !active.is_empty() {
         cmd.arg("--profile").arg(active);
     }
-    if let Err(e) = cmd.spawn() {
-        log!("opening settings: {e}");
+    // The window shows presses on the hub as they happen: the service passes them on through
+    // its standard input.
+    cmd.stdin(std::process::Stdio::piped());
+    match cmd.spawn() {
+        Ok(mut child) => {
+            if let Some(pipe) = child.stdin.take() {
+                ctl.watchers.add(pipe);
+            }
+        }
+        Err(e) => log!("opening settings: {e}"),
     }
 }
 
