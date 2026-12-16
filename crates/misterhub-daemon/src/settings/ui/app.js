@@ -24,7 +24,7 @@ const MH = (() => {
       ok ? w.resolve(value) : w.reject(new Error(value));
     },
     requestClose() { requestClose(); },
-    live(readings) { S.live = readings; refreshLive(); },
+    live(readings) { S.live = readings; refreshLive(); followHub(); },
     input(e) { showInput(e); },
   };
 })();
@@ -255,6 +255,21 @@ function liveDialKids(name) {
     h('div', { class: `vol${v.dim ? ' dim' : ''}` }, v.value, h('small', null, v.caption))];
 }
 
+/** Something is half-done here (typing, a question, a shortcut being recorded): don't redraw. */
+function busy() {
+  const f = document.activeElement;
+  return !$('#modal').hidden || S.recording
+    || (f && f !== document.body && f.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]'));
+}
+
+/** Show the profile the hub went over to, when the person isn't in the middle of something. */
+function followHub() {
+  if (!S.hubProfile || !S.doc || busy()) return;
+  const i = S.doc.profiles.findIndex((p) => p.name === S.hubProfile);
+  S.hubProfile = null;
+  if (i >= 0 && i !== S.p) { S.p = i; renderAll(); }
+}
+
 /** Put the latest readings on the picture of the hub, without drawing it all again. */
 function refreshLive() {
   document.querySelectorAll('[data-live]').forEach((el) => {
@@ -274,9 +289,9 @@ function showInput(e) {
     el.classList.add('turned');
   };
   if (e.t === 'profile') {
-    // The hub went over to another profile: show that one, as its tab would.
-    const i = S.doc?.profiles.findIndex((p) => p.name === e.name) ?? -1;
-    if (i >= 0 && i !== S.p) { S.p = i; renderAll(); }
+    // The hub went over to another profile: show that one, once nothing is being typed here.
+    S.hubProfile = e.name;
+    followHub();
     return;
   }
   if (e.t === 'keys') {
@@ -476,6 +491,7 @@ function renderTop() {
       class: `tab${i === S.p ? ' on' : ''}`,
       title: i === S.p ? 'Profile settings' : `Edit ${p.name}`,
       onclick: () => {
+        S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
         if (i === S.p) select({ t: 'profile' });
         else { S.p = i; renderAll(); }
       },
@@ -783,7 +799,7 @@ function renderStage() {
     if (orientation() === turn) return;
     commit((d) => { if (turn === 'vertical') d.orientation = 'vertical'; else delete d.orientation; });
   };
-  const turnButton = h('div', { class: 'board-turn', role: 'group', title: 'How your hub sits. Saving turns the pictures on its keys and dial to match.' },
+  const turnButton = h('div', { class: 'board-turn', role: 'group', title: 'How your hub sits. The pictures on its keys and dial turn to match.' },
     [['horizontal', 'Horizontal', 'Lying flat'], ['vertical', 'Vertical', 'Standing up']].map(([turn, label, tip]) => h('button', {
       class: orientation() === turn ? 'on' : null, title: tip, 'aria-pressed': String(orientation() === turn),
       onclick: () => pickTurn(turn),
