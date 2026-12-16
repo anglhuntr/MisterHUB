@@ -3,10 +3,10 @@
 //! turned on the hub.
 //!
 //! Readings are taken here, in the settings window's own process. Presses come from the
-//! service, which owns the modules, so only one process ever talks to them.
+//! service, which owns the modules, so only one process ever talks to them: it passes them on
+//! through a named pipe that only this Windows user, in this session, can open.
 
 use std::io::Write;
-use std::process::ChildStdin;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use super::UserEvent;
 use crate::config::Live;
 use crate::foreground;
 use crate::live::Sampler;
+use crate::log;
 use crate::volume::Volume;
 
 /// Start sending readings and presses to the page.
@@ -84,32 +85,51 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
 }
 
 /// Each press, release and turn on the hub, as MisterHUB passes them on: one JSON line each
-/// on standard input (see [`Watchers`]). The window never reads the modules itself.
+/// through its pipe (see [`Watchers`]). The window never reads the modules itself. When
+/// MisterHUB isn't running, or stops, the window tries again every couple of seconds.
 fn presses(proxy: EventLoopProxy<UserEvent>) {
-    use std::io::BufRead;
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { return };
-        let Ok(msg) = serde_json::from_str::<Json>(&line) else {
-            continue;
-        };
-        if proxy.send_event(UserEvent::Input(msg)).is_err() {
-            return;
+    use std::io::{BufRead, BufReader};
+    let Some(name) = pipe::name() else {
+        return log!("settings: no pipe for presses");
+    };
+    loop {
+        if let Some(from) = pipe::open(&name) {
+            for line in BufReader::new(from).lines() {
+                let Ok(line) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Json>(&line) else {
+                    continue;
+                };
+                if proxy.send_event(UserEvent::Input(msg)).is_err() {
+                    return;
+                }
+            }
         }
+        std::thread::sleep(Duration::from_secs(2));
     }
 }
 
-/// Settings windows the tray opened, and the pipes to them that the service passes presses on
+type Pipes = Arc<Mutex<Vec<std::fs::File>>>;
+
+/// The settings windows listening, and the pipes the service passes presses on to them
 /// through. Writing happens on a thread of its own, so a window that stops listening never holds
 /// up the hub.
 #[derive(Clone)]
 pub struct Watchers {
-    pipes: Arc<Mutex<Vec<ChildStdin>>>,
+    pipes: Pipes,
     lines: Sender<String>,
+    /// The profile the hub is on, for windows that open later.
+    profile: Arc<Mutex<Option<String>>>,
 }
 
 impl Watchers {
+    /// Start listening for settings windows.
     pub fn new() -> Self {
-        let pipes: Arc<Mutex<Vec<ChildStdin>>> = Arc::default();
+        let pipes: Pipes = Arc::default();
+        let profile: Arc<Mutex<Option<String>>> = Arc::default();
+        let (to, now) = (pipes.clone(), profile.clone());
+        let _ = std::thread::Builder::new()
+            .name("settings-pipe".into())
+            .spawn(move || pipe::serve(&to, &now));
         let (lines, rx) = mpsc::channel::<String>();
         let to = pipes.clone();
         let _ = std::thread::Builder::new()
@@ -121,15 +141,11 @@ impl Watchers {
                     pipes.retain_mut(|p| writeln!(p, "{line}").and_then(|()| p.flush()).is_ok());
                 }
             });
-        Self { pipes, lines }
-    }
-
-    /// A settings window to tell.
-    pub fn add(&self, pipe: ChildStdin) {
-        self.pipes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(pipe);
+        Self {
+            pipes,
+            lines,
+            profile,
+        }
     }
 
     /// Pass an event from the hub on to every settings window.
@@ -141,6 +157,7 @@ impl Watchers {
 
     /// The hub went over to another profile: the windows show that one.
     pub fn profile(&self, name: &str) {
+        *self.profile.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_owned());
         self.send(json!({ "t": "profile", "name": name }));
     }
 
@@ -149,6 +166,168 @@ impl Watchers {
             return;
         }
         let _ = self.lines.send(msg.to_string());
+    }
+}
+
+/// The pipe from the service to settings windows: one per Windows user and session, which only
+/// that user can open, and only from this computer.
+mod pipe {
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, LocalFree,
+    };
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_OUTBOUND,
+    };
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerSessionId,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::{HSTRING, PWSTR};
+
+    use crate::log;
+
+    pub fn name() -> Option<String> {
+        // Tests get their own, so they run beside a MisterHUB that's running.
+        let test = if cfg!(test) {
+            format!("-test{}", std::process::id())
+        } else {
+            String::new()
+        };
+        Some(format!(
+            r"\\.\pipe\misterhub-presses-{}-{}{test}",
+            user_sid()?,
+            session()?
+        ))
+    }
+
+    /// Hand each settings window that connects to `pipes`, after telling it the profile the hub
+    /// is on.
+    pub fn serve(pipes: &Arc<Mutex<Vec<File>>>, profile: &Arc<Mutex<Option<String>>>) {
+        let (Some(name), Some(sid)) = (name(), user_sid()) else {
+            return log!("settings pipe: can't tell who this user is");
+        };
+        let name = HSTRING::from(name);
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // Only this user, and nobody else (not even administrators), may open it.
+        let sddl = HSTRING::from(format!("D:P(A;;GA;;;{sid})"));
+        if let Err(e) = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &sddl,
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+        } {
+            return log!("settings pipe: {e}");
+        }
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        let mut first = true;
+        loop {
+            // The first copy must be ours: if something else made a pipe of this name, give up.
+            let flags = if first {
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE
+            } else {
+                PIPE_ACCESS_OUTBOUND
+            };
+            let h = unsafe {
+                CreateNamedPipeW(
+                    &name,
+                    flags,
+                    PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_UNLIMITED_INSTANCES,
+                    1 << 16,
+                    0,
+                    0,
+                    Some(&sa),
+                )
+            };
+            if h.is_invalid() {
+                let e = windows::core::Error::from_thread();
+                if first {
+                    return log!("settings pipe: {e}");
+                }
+                log!("settings pipe: {e}");
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+            first = false;
+            let joined = unsafe { ConnectNamedPipe(h, None) }.is_ok()
+                || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+            if !joined {
+                let _ = unsafe { CloseHandle(h) };
+                continue;
+            }
+            let mut window = unsafe { File::from_raw_handle(h.0) };
+            let now = profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(name) = now {
+                let line = serde_json::json!({ "t": "profile", "name": name });
+                if writeln!(window, "{line}").is_err() {
+                    continue;
+                }
+            }
+            pipes.lock().unwrap_or_else(|e| e.into_inner()).push(window);
+        }
+    }
+
+    /// Connect to MisterHUB's pipe, if it's running in this session.
+    pub fn open(name: &str) -> Option<File> {
+        let f = File::open(name).ok()?;
+        let mut theirs = 0u32;
+        unsafe { GetNamedPipeServerSessionId(HANDLE(f.as_raw_handle()), &mut theirs) }.ok()?;
+        (Some(theirs) == session()).then_some(f)
+    }
+
+    fn session() -> Option<u32> {
+        let mut s = 0u32;
+        unsafe { ProcessIdToSessionId(std::process::id(), &mut s) }.ok()?;
+        Some(s)
+    }
+
+    /// This user's security ID, such as `S-1-5-21-…-1001`.
+    fn user_sid() -> Option<String> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+            let mut len = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+            // u64s, so the TOKEN_USER at the front is aligned.
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            let got = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr().cast()),
+                len,
+                &mut len,
+            );
+            let _ = CloseHandle(token);
+            got.ok()?;
+            let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+            let mut s = PWSTR::null();
+            ConvertSidToStringSidW(user.User.Sid, &mut s).ok()?;
+            let out = s.to_string().ok();
+            let _ = LocalFree(Some(HLOCAL(s.0.cast())));
+            out
+        }
     }
 }
 
@@ -216,5 +395,33 @@ mod tests {
             json!({ "t": "wheel", "side": "left", "turn": "down" })
         );
         assert!(event_json(&Event::Orientation { horizontal: true }).is_none());
+    }
+
+    #[test]
+    fn the_pipe_carries_presses_to_a_window() {
+        use std::io::{BufRead, BufReader};
+        let w = Watchers::new();
+        w.profile("media");
+        let name = pipe::name().unwrap();
+        let mut from = None;
+        for _ in 0..50 {
+            from = pipe::open(&name);
+            if from.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut lines = BufReader::new(from.expect("the pipe opens")).lines();
+        let mut next = || serde_json::from_str::<Json>(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(next(), json!({ "t": "profile", "name": "media" }));
+        // The window is listed once the service has told it the profile.
+        for _ in 0..50 {
+            if !w.pipes.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        w.tell(&Event::DialPress);
+        assert_eq!(next(), json!({ "t": "dial", "down": true }));
     }
 }

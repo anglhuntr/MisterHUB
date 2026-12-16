@@ -188,7 +188,6 @@ fn run(args: Args) -> anyhow::Result<()> {
         let stop = stop.clone();
         let path = path.clone();
         let exit_after = args.exit_after.map(Duration::from_secs);
-        let watchers = watchers.clone();
         std::thread::Builder::new()
             .name("service".into())
             .spawn(move || {
@@ -218,7 +217,6 @@ fn run(args: Args) -> anyhow::Result<()> {
             config_path: path.clone(),
             log_path,
             autostart_command,
-            watchers,
         });
         // Leaving the tray (Quit, or an error) stops the service, which hands the screens back.
         stop.store(true, Ordering::SeqCst);
