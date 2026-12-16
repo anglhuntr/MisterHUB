@@ -15,7 +15,7 @@ This is an independent interoperability implementation written from the protocol
 | Host mode, key / screen images, key colour, backlight | tested on hardware, including from a fresh plug-in |
 | Background service `modhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
 | Base / knob / slider LEDs | knob brightness tested by read-back; colour and mode untested |
-| Tray icon, start with Windows, config reload | tray tested on hardware; start with Windows untested |
+| Tray icon, start with Windows, config reload | tested on hardware, including start at sign-in |
 | Settings window, installer | not started |
 | Firmware update | will not be implemented |
 
