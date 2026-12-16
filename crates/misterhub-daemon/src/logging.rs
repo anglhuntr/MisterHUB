@@ -6,8 +6,16 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 static FILE: Mutex<Option<File>> = Mutex::new(None);
+/// Whether lines also go to stdout.
+static STDOUT: AtomicBool = AtomicBool::new(true);
+
+/// Keep lines off stdout (when it carries something else, as under `--mcp`).
+pub fn quiet() {
+    STDOUT.store(false, Ordering::SeqCst);
+}
 
 /// Log file used when `--log` is not given: `%LOCALAPPDATA%\MisterHUB\misterhubd.log`.
 pub fn default_path() -> Option<PathBuf> {
@@ -31,7 +39,9 @@ pub fn init(path: &Path) -> std::io::Result<()> {
 pub fn write(line: &str) {
     let t = timestamp();
     // Writing to a missing stdout is not an error worth stopping for.
-    let _ = writeln!(std::io::stdout(), "{t} {line}");
+    if STDOUT.load(Ordering::SeqCst) {
+        let _ = writeln!(std::io::stdout(), "{t} {line}");
+    }
     if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         let _ = writeln!(f, "{t} {line}");
     }

@@ -7,7 +7,7 @@
 //! The page talks to this side with small JSON messages (`{id, cmd, args}`), answered through
 //! `MH.reply(id, ok, value)`.
 
-mod doc;
+pub(crate) mod doc;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -194,6 +194,8 @@ impl State {
             "problem": problem,
             "startProfile": self.opts.profile.take(),
             "version": env!("CARGO_PKG_VERSION"),
+            "exe": std::env::current_exe().ok().map(|p| p.display().to_string()),
+            "defaultConfig": Config::default_path().is_some_and(|d| d == *path),
         }))
     }
 
@@ -325,7 +327,7 @@ fn kind_name(m: misterhub_proto::Model) -> &'static str {
 }
 
 /// Write beside the file, then swap it in, so the service never reads half a config.
-fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
+pub(crate) fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
     let tmp = path.with_extension("toml.saving");
     std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;

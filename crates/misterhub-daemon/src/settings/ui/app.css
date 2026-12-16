@@ -377,3 +377,5 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #34343b; border-radius: 5px; border: 2px solid var(--bg-2); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+.code { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font: 11px/1.45 Consolas, 'Cascadia Mono', monospace; color: var(--text); white-space: pre-wrap; word-break: break-all; user-select: text; }

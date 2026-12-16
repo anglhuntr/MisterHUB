@@ -9,12 +9,14 @@
 #![windows_subsystem = "windows"]
 
 mod actions;
+mod api;
 mod autostart;
 mod config;
 mod foreground;
 mod gestures;
 mod live;
 mod logging;
+mod mcp;
 mod render;
 mod service;
 mod settings;
@@ -65,6 +67,9 @@ struct Args {
     /// With --settings: the profile to show first.
     #[arg(long, requires = "settings")]
     profile: Option<String>,
+    /// Serve MCP on stdin/stdout for AI assistants, passing calls to the running MisterHUB.
+    #[arg(long, conflicts_with_all = ["settings", "preview"])]
+    mcp: bool,
 }
 
 /// Whether a console is attached, i.e. whether errors can be printed instead of shown in a box.
@@ -73,7 +78,11 @@ static HAS_CONSOLE: AtomicBool = AtomicBool::new(false);
 const STARTER_CONFIG: &str = include_str!("../../../examples/config.toml");
 
 fn main() {
-    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
+    // Under --mcp, stdin and stdout are the assistant's pipes and carry only the protocol.
+    let mcp = std::env::args_os().any(|a| a == "--mcp");
+    if mcp {
+        logging::quiet();
+    } else if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
         HAS_CONSOLE.store(true, Ordering::SeqCst);
     }
     let args = Args::parse();
@@ -95,6 +104,16 @@ fn main() {
 }
 
 fn run(args: Args) -> anyhow::Result<()> {
+    if args.mcp {
+        let path = match &args.config {
+            Some(p) => std::path::absolute(p)?,
+            None => Config::default_path().context("no --config given and %APPDATA% is not set")?,
+        };
+        if let Some(p) = &args.log {
+            logging::init(p)?;
+        }
+        return mcp::run(&path);
+    }
     let log_path = args.log.clone().or_else(logging::default_path);
     if let Some(p) = &log_path
         && let Err(e) = logging::init(p)
@@ -160,7 +179,8 @@ fn run(args: Args) -> anyhow::Result<()> {
         // Only reachable with a console attached; harmless otherwise.
         let _ = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst));
     }
-    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (cmd_tx, cmd_rx) = mpsc::channel::<service::Command>();
+    let api_commands = cmd_tx.clone();
     let (status_tx, status_rx) = mpsc::channel();
     let worker = {
         let stop = stop.clone();
@@ -175,6 +195,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                         commands: cmd_rx,
                         status: status_tx,
                         exit_after,
+                        api_commands,
                     })
                 });
                 // Whatever ended the service ends the tray too.

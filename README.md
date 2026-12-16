@@ -116,7 +116,8 @@ so the board can also be turned by hand in quarter turns. The window remembers t
 The slot table agrees with [HubDeck](https://github.com/Przemotar/hubdeck)'s, which was checked
 on hardware, wherever the vendor app's own layout agrees with itself; HubDeck's notes on the
 tilt switch and over-the-edge modules are where those two came from, and its per-app profiles,
-hold and double-press actions, macros, live keys and per-app volume are where ours came from.
+hold and double-press actions, macros, live keys, per-app volume, local API and MCP server are
+where ours came from.
 
 - Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
@@ -126,12 +127,60 @@ hold and double-press actions, macros, live keys and per-app volume are where ou
 - Lighting: for every profile or one, for all LED modules or one kind, with what each module
   ends up showing.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
+- General: start-up profile, press timing, font, and the switch for scripts and AI assistants,
+  with the line to paste for Claude Code or Claude Desktop.
 - **Save** (Ctrl+S) writes `config.toml` and the service applies it within a second. Comments
   and layout in the file are kept, and the version before the first save is kept as
   `config.toml.bak`. Undo and redo with Ctrl+Z / Ctrl+Y.
 
 It is the same exe (`misterhubd --settings`) in a window of its own, so the hub keeps working
 while it is open. It uses the WebView2 runtime that comes with Windows 10 and 11.
+
+## Scripts and AI assistants
+
+With `[api] enabled = true` (Settings > General), MisterHUB answers HTTP on `127.0.0.1` only,
+port 4746 unless `port` says otherwise. Every request needs `Authorization: Bearer <token>`;
+the token and port are in `api.json` beside the config, and the token stays the same across
+restarts. Requests addressed to any other host name are refused, so web pages can't reach it.
+
+| Request                | Body                                                         |
+|------------------------|--------------------------------------------------------------|
+| `GET /api/status`      | (active profile, profiles, app in front, modules, messages)  |
+| `POST /api/profile`    | `{"name": "media"}`                                          |
+| `POST /api/follow`     | `{"on": false}` (profiles that follow the app in front)      |
+| `POST /api/press`      | `{"control": "key:3", "how": "hold"}`: what that control does |
+| `POST /api/action`     | `{"action": {"media": "play_pause"}}`: any config action     |
+| `POST /api/message`    | `{"key": 3, "text": "Build done", "seconds": 10, "color": "#2E7D32"}`; `"text": ""` clears it |
+| `GET /api/config`      | (the whole config as JSON)                                   |
+| `PUT /api/config`      | `{"config": {...}}`: the whole config, changed; refused if invalid |
+
+Controls are `key:0` to `key:14` (row by row from the top left), `dial`, and `knob:left`,
+`knob:middle`, `knob:right`. Actions are written as in the config. A message covers a key for
+that many seconds (0: until cleared), whatever profile is showing. A config sent with `PUT` is
+saved the way the settings window saves, comments kept, and the hub follows at once.
+
+```powershell
+$api = Get-Content "$env:APPDATA\MisterHUB\api.json" | ConvertFrom-Json
+Invoke-RestMethod -Method Post "http://127.0.0.1:$($api.port)/api/message" `
+  -Headers @{ Authorization = "Bearer $($api.token)" } -ContentType application/json `
+  -Body '{"key": 0, "text": "Hello", "seconds": 5}'
+```
+
+`misterhubd --mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout that
+passes its tools (`get_status`, `switch_profile`, `follow_apps`, `press`, `run_action`,
+`show_message`, `get_config`, `set_config`) to the running MisterHUB through this API. To
+connect Claude Code:
+
+```powershell
+claude mcp add --scope user misterhub -- "C:\path\to\misterhubd.exe" --mcp
+```
+
+For Claude Desktop and other apps, add to `mcpServers` in their config:
+`"misterhub": { "command": "C:\\path\\to\\misterhubd.exe", "args": ["--mcp"] }`. Add
+`"--config", "<file>"` when MisterHUB runs with one. Settings > General shows both with this
+PC's paths filled in. An assistant connected this way can do anything the settings window can,
+including binding keys to programs; the server asks it to check with you before changing the
+config or typing and starting things.
 
 ## Command-line tool
 

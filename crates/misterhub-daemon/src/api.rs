@@ -1,0 +1,438 @@
+//! The local API: HTTP on 127.0.0.1, for scripts and for the MCP server (`misterhubd --mcp`).
+//!
+//! Off unless `[api] enabled = true`. Every request needs `Authorization: Bearer <token>`; the
+//! token and port are in `api.json` beside the config, which only the user can read. Requests
+//! whose `Host` isn't this machine are refused, so a web page can't reach the API through a
+//! name that points here.
+//!
+//! | Method | Path           | Body                                          |
+//! |--------|----------------|-----------------------------------------------|
+//! | GET    | /api/status    |                                               |
+//! | POST   | /api/profile   | `{"name": "media"}`                           |
+//! | POST   | /api/follow    | `{"on": true}`                                |
+//! | POST   | /api/press     | `{"control": "key:3", "how": "hold"}`         |
+//! | POST   | /api/action    | `{"action": {"media": "play_pause"}}`         |
+//! | POST   | /api/message   | `{"key": 3, "text": "Done", "seconds": 10}`   |
+//! | GET    | /api/config    |                                               |
+//! | PUT    | /api/config    | `{"config": {...}}`, the whole config         |
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use anyhow::Context;
+use serde_json::{Value as Json, json};
+
+use crate::config::{Action, Color, Config, KnobPos};
+use crate::gestures::Control;
+use crate::log;
+use crate::service::Command;
+use crate::settings;
+
+/// Biggest request body accepted.
+const BODY_MAX: u64 = 1 << 20;
+/// How long a request waits for the service to answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest a key message can last.
+pub const MESSAGE_MAX_SECS: u32 = 3600;
+
+/// What the API asks the service to do; the service answers through the channel.
+#[derive(Debug)]
+pub enum Call {
+    Status,
+    Profile(String),
+    Follow(bool),
+    Press { control: Control, how: How },
+    Run(Action),
+    Message(Message),
+}
+
+pub type Answer = Result<Json, String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Press,
+    Hold,
+    Double,
+}
+
+/// Text shown on a key for a while, over whatever it shows.
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub key: u8,
+    /// None clears the key's message.
+    pub text: Option<String>,
+    /// 0: until cleared.
+    pub seconds: u32,
+    pub color: Option<Color>,
+}
+
+/// `api.json` beside the config: where the API listens and its token.
+pub fn info_path(config: &Path) -> PathBuf {
+    config.with_file_name("api.json")
+}
+
+/// Port and token, as the service last wrote them.
+pub fn read_info(config: &Path) -> anyhow::Result<(u16, String)> {
+    let path = info_path(config);
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let j: Json = serde_json::from_str(&text)?;
+    let port = j["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+    let token = j["token"].as_str().filter(|t| !t.is_empty());
+    match (port, token) {
+        (Some(p), Some(t)) => Ok((p, t.to_owned())),
+        _ => anyhow::bail!("{} has no port or token", path.display()),
+    }
+}
+
+/// The token in `api.json`, or a new one: kept across restarts so a script set up once keeps
+/// working.
+fn token_for(config: &Path) -> anyhow::Result<String> {
+    if let Ok((_, t)) = read_info(config) {
+        return Ok(t);
+    }
+    let mut bytes = [0u8; 24];
+    unsafe {
+        windows::Win32::Security::Cryptography::BCryptGenRandom(
+            None,
+            &mut bytes,
+            windows::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    }
+    .ok()
+    .context("making a token")?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The running API. Dropping it stops it.
+pub struct Server {
+    http: Arc<tiny_http::Server>,
+    thread: Option<JoinHandle<()>>,
+    pub port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.http.unblock();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Listen on 127.0.0.1:`port`, passing calls to the service through `commands`.
+pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Result<Server> {
+    let token = token_for(config)?;
+    let http = tiny_http::Server::http(("127.0.0.1", port))
+        .map_err(|e| anyhow::anyhow!("listening on 127.0.0.1:{port}: {e}"))?;
+    let info = info_path(config);
+    std::fs::write(
+        &info,
+        serde_json::to_string_pretty(&json!({ "port": port, "token": token }))?,
+    )
+    .with_context(|| format!("writing {}", info.display()))?;
+    let http = Arc::new(http);
+    let ctx = Ctx {
+        port,
+        token,
+        config: config.to_owned(),
+        commands,
+        backed_up: false,
+    };
+    let thread = {
+        let http = http.clone();
+        std::thread::Builder::new()
+            .name("api".into())
+            .spawn(move || serve(&http, ctx))?
+    };
+    Ok(Server {
+        http,
+        thread: Some(thread),
+        port,
+    })
+}
+
+struct Ctx {
+    port: u16,
+    token: String,
+    config: PathBuf,
+    commands: Sender<Command>,
+    /// The config was backed up before the API first changed it.
+    backed_up: bool,
+}
+
+fn serve(http: &tiny_http::Server, mut ctx: Ctx) {
+    // Ends when the server is unblocked.
+    while let Ok(mut req) = http.recv() {
+        let (code, body) = handle(&mut ctx, &mut req);
+        let header = tiny_http::Header::from_bytes(
+            &b"Content-Type"[..],
+            &b"application/json; charset=utf-8"[..],
+        )
+        .expect("a valid header");
+        let resp = tiny_http::Response::from_string(body.to_string())
+            .with_status_code(code)
+            .with_header(header);
+        let _ = req.respond(resp);
+    }
+}
+
+fn header<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str())
+}
+
+/// Equal, taking as long whatever the difference.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+fn error(code: u16, msg: impl Into<String>) -> (u16, Json) {
+    (code, json!({ "error": msg.into() }))
+}
+
+fn handle(ctx: &mut Ctx, req: &mut tiny_http::Request) -> (u16, Json) {
+    let host_ok = header(req, "Host").is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        h == format!("127.0.0.1:{}", ctx.port) || h == format!("localhost:{}", ctx.port)
+    });
+    if !host_ok {
+        return error(403, "only for programs on this computer");
+    }
+    let auth_ok = header(req, "Authorization")
+        .and_then(|a| a.strip_prefix("Bearer "))
+        .is_some_and(|t| same(t.trim(), &ctx.token));
+    if !auth_ok {
+        return error(
+            401,
+            "needs Authorization: Bearer <token>, from api.json beside the config",
+        );
+    }
+    let mut text = String::new();
+    if req
+        .as_reader()
+        .take(BODY_MAX + 1)
+        .read_to_string(&mut text)
+        .is_err()
+    {
+        return error(400, "the body isn't UTF-8 text");
+    }
+    if text.len() as u64 > BODY_MAX {
+        return error(413, "the body is over 1 MiB");
+    }
+    let body: Json = if text.trim().is_empty() {
+        Json::Null
+    } else {
+        match serde_json::from_str(&text) {
+            Ok(j) => j,
+            Err(e) => return error(400, format!("the body isn't JSON: {e}")),
+        }
+    };
+    let path = req.url().split('?').next().unwrap_or("").to_owned();
+    let method = req.method().as_str().to_ascii_uppercase();
+    match route(ctx, &method, &path, &body) {
+        Ok(Reply::Ok(j)) => (200, j),
+        Ok(Reply::NotFound) => error(404, format!("no {method} {path}")),
+        Err(e) => error(400, e),
+    }
+}
+
+enum Reply {
+    Ok(Json),
+    NotFound,
+}
+
+fn route(ctx: &mut Ctx, method: &str, path: &str, body: &Json) -> Result<Reply, String> {
+    let call = match (method, path) {
+        ("GET", "/api/status") => Call::Status,
+        ("POST", "/api/profile") => Call::Profile(string(body, "name")?),
+        ("POST", "/api/follow") => {
+            Call::Follow(body["on"].as_bool().ok_or("needs \"on\": true or false")?)
+        }
+        ("POST", "/api/press") => Call::Press {
+            control: parse_control(&string(body, "control")?)?,
+            how: match body["how"].as_str().unwrap_or("press") {
+                "press" => How::Press,
+                "hold" => How::Hold,
+                "double" => How::Double,
+                other => return Err(format!("\"how\" is {other:?}: use press, hold or double")),
+            },
+        },
+        ("POST", "/api/action") => Call::Run(parse_action(&body["action"])?),
+        ("POST", "/api/message") => Call::Message(parse_message(body)?),
+        ("GET", "/api/config") => return read_config(&ctx.config).map(Reply::Ok),
+        ("PUT", "/api/config") => return write_config(ctx, &body["config"]).map(Reply::Ok),
+        _ => return Ok(Reply::NotFound),
+    };
+    ask(&ctx.commands, call).map(Reply::Ok)
+}
+
+/// Pass `call` to the service and wait for its answer.
+fn ask(commands: &Sender<Command>, call: Call) -> Answer {
+    let (tx, rx) = mpsc::channel();
+    commands
+        .send(Command::Api(call, tx))
+        .map_err(|_| "MisterHUB is stopping".to_owned())?;
+    rx.recv_timeout(ANSWER_TIMEOUT)
+        .map_err(|_| "MisterHUB didn't answer in time".to_owned())?
+}
+
+fn string(body: &Json, field: &str) -> Result<String, String> {
+    body[field]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("needs \"{field}\": a string"))
+}
+
+/// `key:0`..`key:14`, `dial`, `knob:left`, `knob:middle`, `knob:right`.
+pub fn parse_control(s: &str) -> Result<Control, String> {
+    let s = s.trim().to_ascii_lowercase();
+    let bad = || {
+        format!("control {s:?}: use key:0 to key:14, dial, knob:left, knob:middle or knob:right")
+    };
+    if s == "dial" {
+        return Ok(Control::Dial);
+    }
+    if let Some(n) = s.strip_prefix("key:") {
+        return match n.trim().parse::<u8>() {
+            Ok(k) if k < 15 => Ok(Control::Key(k)),
+            _ => Err(bad()),
+        };
+    }
+    if let Some(pos) = s.strip_prefix("knob:") {
+        return serde_json::from_value::<KnobPos>(json!(pos.trim()))
+            .map(Control::Knob)
+            .map_err(|_| bad());
+    }
+    Err(bad())
+}
+
+fn parse_action(j: &Json) -> Result<Action, String> {
+    if j.is_null() {
+        return Err(
+            "needs \"action\": an action as in the config, e.g. {\"media\": \"play_pause\"}".into(),
+        );
+    }
+    serde_json::from_value(j.clone()).map_err(|e| format!("action: {e}"))
+}
+
+fn parse_message(body: &Json) -> Result<Message, String> {
+    let key = body["key"]
+        .as_u64()
+        .filter(|&k| k < 15)
+        .ok_or("needs \"key\": 0 to 14")? as u8;
+    let text = match &body["text"] {
+        Json::Null => None,
+        Json::String(s) if s.trim().is_empty() => None,
+        Json::String(s) => Some(s.chars().take(200).collect()),
+        _ => return Err("\"text\" must be a string".into()),
+    };
+    let seconds = match &body["seconds"] {
+        Json::Null => 10,
+        j => j
+            .as_u64()
+            .filter(|&s| s <= MESSAGE_MAX_SECS.into())
+            .ok_or(format!("\"seconds\" must be 0 to {MESSAGE_MAX_SECS}"))? as u32,
+    };
+    let color = match &body["color"] {
+        Json::Null => None,
+        j => Some(serde_json::from_value::<Color>(j.clone()).map_err(|e| format!("color: {e}"))?),
+    };
+    Ok(Message {
+        key,
+        text,
+        seconds,
+        color,
+    })
+}
+
+fn read_config(path: &Path) -> Result<Json, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    let config = settings::doc::to_json(&text).map_err(|e| format!("{e:#}"))?;
+    let problem = Config::parse(&text).err().map(|e| format!("{e:#}"));
+    Ok(json!({ "path": path.display().to_string(), "config": config, "problem": problem }))
+}
+
+/// Replace the config with `edit` (the whole of it, as `GET /api/config` gives it), keeping
+/// comments where the layout allows. Refused if the result isn't a valid config.
+fn write_config(ctx: &mut Ctx, edit: &Json) -> Result<Json, String> {
+    if !edit.is_object() {
+        return Err("needs \"config\": the whole config, as GET /api/config gives it".into());
+    }
+    let path = &ctx.config;
+    let current = std::fs::read_to_string(path).unwrap_or_default();
+    let (text, kept_comments) =
+        settings::doc::apply(&current, edit).map_err(|e| format!("{e:#}"))?;
+    Config::parse(&text).map_err(|e| format!("not saved: {e:#}"))?;
+    if text == current {
+        return Ok(json!({ "saved": false, "unchanged": true }));
+    }
+    if !ctx.backed_up && !current.is_empty() {
+        let bak = path.with_extension("toml.bak");
+        std::fs::write(&bak, &current)
+            .map_err(|e| format!("backing up to {}: {e}", bak.display()))?;
+        ctx.backed_up = true;
+    }
+    settings::write_atomically(path, &text).map_err(|e| format!("{e:#}"))?;
+    log!("api: saved {}", path.display());
+    let _ = ctx.commands.send(Command::Reload);
+    Ok(json!({ "saved": true, "keptComments": kept_comments }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls() {
+        assert_eq!(parse_control("key:0"), Ok(Control::Key(0)));
+        assert_eq!(parse_control(" Key:14 "), Ok(Control::Key(14)));
+        assert!(parse_control("key:15").is_err());
+        assert_eq!(parse_control("dial"), Ok(Control::Dial));
+        assert_eq!(
+            parse_control("knob:middle"),
+            Ok(Control::Knob(KnobPos::Middle))
+        );
+        assert!(parse_control("knob:top").is_err());
+        assert!(parse_control("slider").is_err());
+    }
+
+    #[test]
+    fn actions_and_messages() {
+        assert_eq!(
+            parse_action(&json!({ "media": "play_pause" })),
+            Ok(Action::Media(crate::config::Media::PlayPause))
+        );
+        assert!(parse_action(&json!({ "fly": 1 })).is_err());
+        assert!(parse_action(&Json::Null).is_err());
+        let m = parse_message(&json!({ "key": 3, "text": "Done", "color": "#112233" })).unwrap();
+        assert_eq!((m.key, m.text.as_deref(), m.seconds), (3, Some("Done"), 10));
+        assert!(m.color.is_some());
+        assert!(
+            parse_message(&json!({ "key": 3, "text": "" }))
+                .unwrap()
+                .text
+                .is_none()
+        );
+        assert!(parse_message(&json!({ "key": 15, "text": "x" })).is_err());
+        assert!(parse_message(&json!({ "key": 1, "seconds": 99999 })).is_err());
+    }
+
+    #[test]
+    fn tokens_compare() {
+        assert!(same("abc", "abc"));
+        assert!(!same("abc", "abd"));
+        assert!(!same("abc", "abcd"));
+    }
+}

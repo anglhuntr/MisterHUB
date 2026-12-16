@@ -17,6 +17,7 @@ use misterhub_proto::input::{Dir, Event};
 use misterhub_proto::{Family, Model};
 
 use crate::actions::{Effect, Runner};
+use crate::api::{self, Answer, Call, How};
 use crate::config::{
     Action, Color, Config, KnobPos, LedEffect, LedModule, Live, Profile, Screen, WheelSide,
 };
@@ -26,18 +27,21 @@ use crate::live::Sampler;
 use crate::log;
 use crate::render::{Renderer, View};
 use misterhub_proto::packet::m0::ALL_LEDS;
+use serde_json::{Value as Json, json};
 
 pub const DEFAULT_KEY_BG: Color = Color([0, 0, 0]);
 pub const DEFAULT_FG: Color = Color([255, 255, 255]);
 const JPEG_QUALITY: u8 = 90;
 
-/// Requests from the tray.
+/// Requests from the tray and the local API.
 #[derive(Debug)]
 pub enum Command {
     SwitchProfile(String),
     Reload,
     /// Turn profiles that follow the app in front on or off.
     FollowApps(bool),
+    /// From the local API, which waits for the answer.
+    Api(Call, std::sync::mpsc::Sender<Answer>),
 }
 
 /// What the tray shows.
@@ -58,7 +62,19 @@ pub struct Control {
     pub commands: Receiver<Command>,
     pub status: Sender<Status>,
     pub exit_after: Option<Duration>,
+    /// Handed to the local API, which talks to the service the way the tray does.
+    pub api_commands: Sender<Command>,
 }
+
+/// Text the API put on a key.
+struct KeyMessage {
+    text: String,
+    color: Color,
+    until: Option<Instant>,
+}
+
+/// The message colour when the caller picks none.
+const MESSAGE_COLOR: Color = Color([0x1E, 0x88, 0xE5]);
 
 /// One opened module and what the service remembers about it.
 struct Attached {
@@ -129,6 +145,12 @@ pub struct Service {
     live: Sampler,
     /// The program last seen in front, for live app volume.
     front: Option<String>,
+    /// Messages on keys, over what the profile shows there.
+    messages: [Option<KeyMessage>; 15],
+    /// The local API while it runs, and the port it last failed to open (not retried until the
+    /// config changes).
+    api: Option<api::Server>,
+    api_failed: Option<u16>,
     mods: Vec<Attached>,
 }
 
@@ -158,6 +180,9 @@ impl Service {
             steps_wait: None,
             live: Sampler::start(),
             front: None,
+            messages: Default::default(),
+            api: None,
+            api_failed: None,
             mods: Vec::new(),
         })
     }
@@ -198,11 +223,17 @@ impl Service {
             self.poll_input();
             self.tick_gestures();
             self.run_steps();
+            self.expire_messages();
+            self.sync_api(&ctl.api_commands);
             while let Ok(cmd) = ctl.commands.try_recv() {
                 match cmd {
                     Command::SwitchProfile(name) => self.switch_profile(&name),
                     Command::Reload => self.reload(&ctl.status),
                     Command::FollowApps(on) => self.set_follow(on),
+                    Command::Api(call, reply) => {
+                        let answer = self.answer(call);
+                        let _ = reply.send(answer);
+                    }
                 }
             }
             if last_config_check.elapsed() >= Duration::from_secs(1) {
@@ -228,6 +259,7 @@ impl Service {
             }
         }
 
+        self.api = None;
         log!("stopping: handing the screens and lights back");
         for a in &mut self.mods {
             if a.module.model.family() != Family::M0 {
@@ -256,6 +288,7 @@ impl Service {
                 self.gestures.reset();
                 self.renderer = renderer;
                 self.config_error = None;
+                self.api_failed = None;
                 log!("config reloaded; profile: {}", self.profile().name);
                 self.setup_all();
             }
@@ -341,16 +374,7 @@ impl Service {
                 )?)?;
                 a.shown = Default::default();
                 for key in 0..15u8 {
-                    match p.key(key).and_then(|k| k.show) {
-                        Some(kind) => self.draw_live_key(a, key, &self.view(kind, false))?,
-                        None => {
-                            let face = key_face(&self.renderer, p, key)?;
-                            a.module.show_key_jpeg(
-                                key,
-                                &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?,
-                            )?;
-                        }
-                    }
+                    self.draw_key(a, key)?;
                 }
             }
             Model::DialEncoder => {
@@ -531,6 +555,176 @@ impl Service {
         }
     }
 
+    /// Draw `key` as it should look now: its message, live reading or face.
+    fn draw_key(&self, a: &mut Attached, key: u8) -> anyhow::Result<()> {
+        let p = self.profile();
+        if let Some(m) = &self.messages[key as usize] {
+            let face =
+                self.renderer
+                    .key_face(imaging::KEY, m.color, None, Some(&m.text), DEFAULT_FG);
+            a.shown[key as usize] = None;
+            a.module.show_key_jpeg(
+                key,
+                &imaging::to_jpeg(&DynamicImage::ImageRgb8(face), imaging::KEY, JPEG_QUALITY)?,
+            )?;
+            return Ok(());
+        }
+        match p.key(key).and_then(|k| k.show) {
+            Some(kind) => self.draw_live_key(a, key, &self.view(kind, false)),
+            None => {
+                let face = key_face(&self.renderer, p, key)?;
+                a.module
+                    .show_key_jpeg(key, &imaging::to_jpeg(&face, imaging::KEY, JPEG_QUALITY)?)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Draw `key` again on every keypad.
+    fn redraw_key(&mut self, key: u8) {
+        let mut mods = std::mem::take(&mut self.mods);
+        for a in mods
+            .iter_mut()
+            .filter(|a| a.module.model == Model::Keypad15)
+        {
+            if let Err(e) = self.draw_key(a, key) {
+                log!("drawing key {key} on {}: {e:#}", a.label());
+            }
+        }
+        self.mods = mods;
+    }
+
+    /// Take down messages whose time is up.
+    fn expire_messages(&mut self) {
+        let now = Instant::now();
+        for key in 0..15u8 {
+            let due = self.messages[key as usize]
+                .as_ref()
+                .and_then(|m| m.until)
+                .is_some_and(|u| now >= u);
+            if due {
+                self.messages[key as usize] = None;
+                self.redraw_key(key);
+            }
+        }
+    }
+
+    /// Start, stop or move the local API to match the config.
+    fn sync_api(&mut self, commands: &Sender<Command>) {
+        let want = self.cfg.api.listen();
+        if self.api.as_ref().map(|s| s.port) == want || (want.is_some() && self.api_failed == want)
+        {
+            return;
+        }
+        if self.api.take().is_some() {
+            log!("local API stopped");
+        }
+        let Some(port) = want else {
+            return;
+        };
+        match api::start(port, &self.config_path, commands.clone()) {
+            Ok(server) => {
+                log!("local API on 127.0.0.1:{port}");
+                self.api = Some(server);
+                self.api_failed = None;
+            }
+            Err(e) => {
+                log!("local API: {e:#}");
+                self.api_failed = Some(port);
+            }
+        }
+    }
+
+    fn status_json(&self) -> Json {
+        let messages: Vec<Json> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(k, m)| Some(json!({ "key": k, "text": m.as_ref()?.text })))
+            .collect();
+        json!({
+            "profile": self.profile().name,
+            "profiles": self.cfg.profiles.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            "home_profile": self.cfg.profiles[self.home].name,
+            "app_in_front": self.app,
+            "follow_apps": self.follow,
+            "modules": self.mods.iter().map(|a| json!({
+                "model": a.module.model.name(),
+                "serial": a.module.serial,
+            })).collect::<Vec<_>>(),
+            "messages": messages,
+            "config_error": self.config_error,
+        })
+    }
+
+    /// Do what the local API asked.
+    fn answer(&mut self, call: Call) -> Answer {
+        match call {
+            Call::Status => Ok(self.status_json()),
+            Call::Profile(name) => {
+                if self.cfg.index_of(&name).is_none() {
+                    let names: Vec<&str> =
+                        self.cfg.profiles.iter().map(|p| p.name.as_str()).collect();
+                    return Err(format!(
+                        "no profile {name:?}; there are: {}",
+                        names.join(", ")
+                    ));
+                }
+                self.switch_profile(&name);
+                Ok(self.status_json())
+            }
+            Call::Follow(on) => {
+                self.set_follow(on);
+                Ok(self.status_json())
+            }
+            Call::Press { control, how } => {
+                let b = Binding::of(self.profile(), control);
+                let action = match how {
+                    How::Press => b.press,
+                    How::Hold => b.hold,
+                    How::Double => b.double,
+                }
+                .cloned();
+                let Some(action) = action else {
+                    let what = match how {
+                        How::Press => "press",
+                        How::Hold => "hold",
+                        How::Double => "double-press",
+                    };
+                    let name = match control {
+                        Pressable::Key(k) => format!("key:{k}"),
+                        Pressable::Dial => "dial".to_owned(),
+                        Pressable::Knob(pos) => {
+                            format!("knob:{}", format!("{pos:?}").to_lowercase())
+                        }
+                    };
+                    return Err(format!(
+                        "{name} has no {what} action in profile {:?}",
+                        self.profile().name
+                    ));
+                };
+                self.try_act(&action).map_err(|e| format!("{e:#}"))?;
+                Ok(json!({ "ran": format!("{action:?}") }))
+            }
+            Call::Run(action) => {
+                self.cfg.check(&action)?;
+                self.try_act(&action).map_err(|e| format!("{e:#}"))?;
+                Ok(json!({ "ran": format!("{action:?}") }))
+            }
+            Call::Message(m) => {
+                let shown = m.text.is_some();
+                self.messages[m.key as usize] = m.text.map(|text| KeyMessage {
+                    text,
+                    color: m.color.unwrap_or(MESSAGE_COLOR),
+                    until: (m.seconds > 0)
+                        .then(|| Instant::now() + Duration::from_secs(m.seconds.into())),
+                });
+                self.redraw_key(m.key);
+                Ok(json!({ "shown": shown }))
+            }
+        }
+    }
+
     fn draw_live_key(&self, a: &mut Attached, key: u8, view: &View) -> anyhow::Result<()> {
         let (bg, fg) = key_colors(self.profile(), key);
         let img = DynamicImage::ImageRgb8(self.renderer.live_key(imaging::KEY, bg, fg, view));
@@ -561,6 +755,7 @@ impl Service {
         }
         let key_views: Vec<(u8, View)> = keys
             .iter()
+            .filter(|&&(k, _)| self.messages[k as usize].is_none())
             .map(|&(k, l)| (k, self.view(l, false)))
             .collect();
         let dial_view = dial.map(|l| self.view(l, true));
@@ -661,19 +856,25 @@ impl Service {
     }
 
     fn act(&mut self, action: &Action) {
-        match self.runner.run(action) {
-            Ok(Effect::None) => {}
-            Ok(Effect::VolumeChanged) => self.refresh_live(false),
-            Ok(Effect::SwitchProfile(name)) => self.switch_profile(&name),
-            Ok(Effect::Steps(steps)) => {
+        if let Err(e) = self.try_act(action) {
+            log!("{action:?}: {e:#}");
+        }
+    }
+
+    fn try_act(&mut self, action: &Action) -> anyhow::Result<()> {
+        match self.runner.run(action)? {
+            Effect::None => {}
+            Effect::VolumeChanged => self.refresh_live(false),
+            Effect::SwitchProfile(name) => self.switch_profile(&name),
+            Effect::Steps(steps) => {
                 self.steps.extend(steps);
                 self.run_steps();
             }
-            Ok(Effect::Wait(ms)) => {
+            Effect::Wait(ms) => {
                 self.steps_wait = Some(Instant::now() + Duration::from_millis(ms.into()));
             }
-            Err(e) => log!("{action:?}: {e:#}"),
         }
+        Ok(())
     }
 
     /// A profile picked by hand (tray, a key, the settings window): it becomes home, and stays

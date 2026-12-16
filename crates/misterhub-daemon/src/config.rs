@@ -23,7 +23,30 @@ pub struct Config {
     /// to count as a double press.
     #[serde(default)]
     pub timing: Timing,
+    /// The local API for scripts and AI assistants; off unless turned on.
+    #[serde(default)]
+    pub api: Api,
     pub profiles: Vec<Profile>,
+}
+
+/// `[api]`: HTTP on 127.0.0.1 only, with a token, for scripts and `misterhubd --mcp`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Api {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Default 4746.
+    pub port: Option<u16>,
+}
+
+impl Api {
+    pub const DEFAULT_PORT: u16 = 4746;
+
+    /// The port to listen on while the API is on.
+    pub fn listen(&self) -> Option<u16> {
+        self.enabled
+            .then(|| self.port.unwrap_or(Self::DEFAULT_PORT))
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize)]
@@ -625,6 +648,11 @@ impl Config {
         {
             bail!("timing.hold_ms {ms} is outside {:?}", Timing::HOLD_RANGE);
         }
+        if let Some(port) = self.api.port
+            && port < 1024
+        {
+            bail!("api.port {port} is below 1024");
+        }
         if let Some(ms) = self.timing.double_ms
             && !Timing::DOUBLE_RANGE.contains(&ms)
         {
@@ -645,6 +673,12 @@ impl Config {
 
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.profiles.iter().position(|p| p.name == name)
+    }
+
+    /// Whether `a` could be bound in this config (for actions that come from the API).
+    pub fn check(&self, a: &Action) -> Result<(), String> {
+        let names: Vec<&str> = self.profiles.iter().map(|p| p.name.as_str()).collect();
+        check_action(a, &names, false)
     }
 
     /// The profile that takes over while a window of `exe` titled `title` is in front: a rule

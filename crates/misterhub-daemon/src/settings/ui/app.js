@@ -1335,12 +1335,62 @@ function generalPanel() {
       label: 'Font', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
     }), hint('A .ttf or .otf file. Without one, MisterHUB uses a Windows font.')),
+    apiSection(),
     section('Config file', h('div', { class: 'image-field' }, h('div', { class: 'path' }, S.path)),
       h('div', { class: 'row', style: { marginTop: '10px' } },
         h('button', { class: 'btn small', onclick: () => MH.call('openConfig') }, 'Open in Notepad'),
         h('button', { class: 'btn small', onclick: () => reloadFromFile() }, 'Reload from file')),
       hint('Saving keeps the comments in the file. The previous version is kept as config.toml.bak.')),
   ];
+}
+
+/** Copies `text`, or selects it in `el` for Ctrl+C when the clipboard is out of reach. */
+async function copyText(text, el) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Copied.');
+  } catch {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+    toast('Selected: press Ctrl+C to copy.');
+  }
+}
+
+function codeBlock(label, text) {
+  const pre = h('pre', { class: 'code' }, text);
+  return field(label, pre, h('div', { class: 'row', style: { marginTop: '6px' } },
+    h('button', { class: 'btn small', onclick: () => copyText(text, pre) }, 'Copy')));
+}
+
+function apiSection() {
+  const api = S.doc.api || {};
+  const on = api.enabled === true;
+  const setApi = (fn) => commit((d) => { d.api ||= {}; fn(d.api); if (!Object.keys(d.api).length) delete d.api; }, { panel: true });
+  const kids = [field('Let scripts and AI assistants control MisterHUB', seg([['off', 'Off'], ['on', 'On']], on ? 'on' : 'off',
+    (k) => setApi((a) => { if (k === 'on') a.enabled = true; else delete a.enabled; })))];
+  if (!on) {
+    kids.push(hint('Turn on to connect Claude or another AI assistant, or your own scripts. They can then switch profiles, press keys, run actions, show messages on keys and change these settings, as this window can.'));
+    return section('Scripts and AI assistants', ...kids);
+  }
+  kids.push(field('Port', h('input', {
+    type: 'number', min: 1024, max: 65535, value: api.port ?? '', placeholder: '4746', 'aria-label': 'Port',
+    onchange: (e) => {
+      const raw = e.target.value.trim();
+      const n = Math.round(Number(raw));
+      if (raw && (Number.isNaN(n) || n < 1024 || n > 65535)) { toast('Use 1024 to 65535.'); e.target.value = api.port ?? ''; return; }
+      setApi((a) => setOrDel(a, 'port', raw ? n : undefined));
+    },
+  })));
+  const q = (s) => `"${s}"`;
+  const args = ['--mcp', ...(S.defaultConfig ? [] : ['--config', S.path])];
+  kids.push(
+    codeBlock('Claude Code: run once in a terminal', `claude mcp add --scope user misterhub -- ${q(S.exe)} ${args.map((a) => (a.startsWith('--') ? a : q(a))).join(' ')}`),
+    codeBlock('Claude Desktop and others: add to the mcpServers in their config', JSON.stringify({ misterhub: { command: S.exe, args } }, null, 2)),
+    hint('Only programs on this PC can connect, and only with the token in api.json beside the config file. An assistant can switch profiles, press keys, run any action, show messages on keys and change these settings. MisterHUB must be running for it to work.'),
+  );
+  return section('Scripts and AI assistants', ...kids);
 }
 
 /* ------------------------------------------------------------------ profiles */
@@ -1644,6 +1694,8 @@ async function load() {
   }
   S.path = r.path;
   S.version = r.version;
+  S.exe = r.exe || 'misterhubd.exe';
+  S.defaultConfig = r.defaultConfig !== false;
   if (r.syntaxError) { S.doc = null; renderFatal(r.syntaxError); return; }
   S.doc = r.config || {};
   if (!Array.isArray(S.doc.profiles) || !S.doc.profiles.length) S.doc.profiles = [{ name: 'Default' }];
