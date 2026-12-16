@@ -1710,8 +1710,8 @@ async function deleteProfile() {
   const p = P();
   const ok = await modal({
     title: `Delete “${p.name}”?`,
-    text: 'Its keys, knobs and lighting go with it. Buttons that switch to it are cleared. You can undo this until you save.',
-    buttons: [{ label: 'Cancel', value: false }, { label: 'Delete', value: true, kind: 'primary' }],
+    text: 'Its keys, knobs and lighting go with it, and buttons that switch to it are cleared. Undo (Ctrl+Z) brings it back while this window is open.',
+    buttons: [{ label: 'Cancel', value: false }, { label: 'Delete', value: true, kind: 'danger' }],
   });
   if (!ok) return;
   commit((d) => {
