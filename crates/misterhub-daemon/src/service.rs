@@ -354,6 +354,11 @@ impl Service {
             log!("connected: {}", a.label());
             if let Err(e) = self.setup(&mut a) {
                 log!("setting up {}: {e:#}", a.label());
+                // The module wouldn't take it: let go, and start afresh on the next scan.
+                if device_trouble(&e) {
+                    log!("letting go of {}; will try again", a.label());
+                    continue;
+                }
             }
             self.mods.push(a);
         }
@@ -363,11 +368,17 @@ impl Service {
         self.want_live();
         self.deck.show(&self.cfg.profiles[self.active]);
         let mut mods = std::mem::take(&mut self.mods);
-        for a in &mut mods {
-            if let Err(e) = self.setup(a) {
+        mods.retain_mut(|a| match self.setup(a) {
+            Ok(()) => true,
+            Err(e) => {
                 log!("setting up {}: {e:#}", a.label());
+                let keep = !device_trouble(&e);
+                if !keep {
+                    log!("letting go of {}; will try again", a.label());
+                }
+                keep
             }
-        }
+        });
         self.mods = mods;
     }
 
@@ -1297,4 +1308,26 @@ pub fn preview(cfg: &Config, dir: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether an error came from talking to a module (rather than, say, a picture that won't load).
+fn device_trouble(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.downcast_ref::<misterhub_device::Error>().is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_module_errors_let_a_module_go() {
+        use anyhow::Context;
+        let hid: anyhow::Result<()> =
+            Err(misterhub_device::Error::Unsupported("Dial")).context("drawing");
+        assert!(device_trouble(&hid.unwrap_err()));
+        let picture: anyhow::Result<()> =
+            Err(std::io::Error::other("no such file")).context("loading x.png");
+        assert!(!device_trouble(&picture.unwrap_err()));
+    }
 }

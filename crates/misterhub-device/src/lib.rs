@@ -47,12 +47,15 @@ pub struct Found {
 }
 
 impl Found {
-    /// Whether its serial number reads as one. Windows reports none while a module is still
-    /// being set up, and now and then a module answers with its product name instead.
+    /// Whether its serial number reads as one (letters and digits, such as
+    /// `MHKD15AA000000000123`). Windows reports none while a module is still being set up, and
+    /// now and then a module answers with its product name, or a garble of both, instead.
     pub fn has_serial(&self) -> bool {
-        self.serial
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty() && Some(s) != self.product.as_deref())
+        self.serial.as_deref().is_some_and(|s| {
+            s.len() >= 4
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && Some(s) != self.product.as_deref()
+        })
     }
 }
 
@@ -350,5 +353,7 @@ mod serial_tests {
         assert!(!found(None).has_serial());
         assert!(!found(Some("")).has_serial());
         assert!(!found(Some("15xKey w/ IPS, 4x3")).has_serial());
+        // Seen once after a clash over the module: product name and serial run together.
+        assert!(!found(Some("Key w/ IPS, 4x3\u{32a}MHKD")).has_serial());
     }
 }
