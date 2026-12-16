@@ -14,7 +14,7 @@ This is an independent interoperability implementation written from the protocol
 | Input events | keys, dial, knobs, wheels, orientation tested on hardware; sliders untested (no module) |
 | Host mode, key / screen images, key colour, backlight | tested on hardware, including from a fresh plug-in |
 | Background service `modhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
-| Base / knob / slider LEDs | knob brightness tested by read-back; colour and mode untested |
+| Base / knob LEDs: effect, colour, brightness, per-knob colour, per profile | tested on hardware; sliders untested (no module) |
 | Tray icon, start with Windows, config reload | tested on hardware, including start at sign-in |
 | Settings window, installer | not started |
 | Firmware update | will not be implemented |
@@ -67,6 +67,9 @@ from a terminal, it prints its log there too.
   starting programs, switching profiles.
 - The dial can show a live master-volume ring (`screen = "volume"`), kept in step with changes
   made anywhere in Windows.
+- `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
+  profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
+  one is active.
 - `modhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 

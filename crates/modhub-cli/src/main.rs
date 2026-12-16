@@ -88,7 +88,9 @@ enum Cmd {
     },
     /// Set LED brightness on base/knobs/sliders. Index 255 = all LEDs (knobs/sliders).
     LedBrightness { kind: Kind, index: u8, level: u8 },
-    /// Set LED effect mode 0-9 on base/knobs/sliders. Index 255 = all LEDs (knobs/sliders).
+    /// Set LED effect mode on base/knobs/sliders: 0 off, 1 static, 2 breathing, 3 strobe,
+    /// 4 spring, 5 cycling, 6 random, 7 wave, 8 water, 9 rainbow. Index 255 = all LEDs
+    /// (knobs/sliders); knob LEDs are 0 left, 1 right, 2 middle.
     LedMode { kind: Kind, index: u8, mode: u8 },
 }
 

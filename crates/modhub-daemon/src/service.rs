@@ -16,9 +16,12 @@ use modhub_proto::input::{Dir, Event};
 use modhub_proto::{Family, Model};
 
 use crate::actions::{Effect, Runner};
-use crate::config::{Action, Color, Config, KnobPos, Profile, Screen, WheelSide};
+use crate::config::{
+    Action, Color, Config, KnobPos, LedEffect, LedModule, Profile, Screen, WheelSide,
+};
 use crate::log;
 use crate::render::Renderer;
+use modhub_proto::packet::m0::ALL_LEDS;
 
 pub const DEFAULT_KEY_BG: Color = Color([0, 0, 0]);
 pub const DEFAULT_FG: Color = Color([255, 255, 255]);
@@ -289,7 +292,45 @@ impl Service {
                     }
                 }
             }
+            Model::Base => self.setup_lights(m, LedModule::Base)?,
+            Model::Knob3 => self.setup_lights(m, LedModule::Knobs)?,
+            Model::Slider5 => self.setup_lights(m, LedModule::Sliders)?,
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Set an LED module's effect, brightness and colour. With no lighting configured for it,
+    /// the module keeps whatever it shows (its stored effect, out of the box).
+    fn setup_lights(&self, m: &Module, module: LedModule) -> anyhow::Result<()> {
+        let p = self.profile();
+        let light = self.cfg.light(p, module);
+        let knob_colors: Vec<(u8, Color)> = match module {
+            LedModule::Knobs => p
+                .knobs
+                .iter()
+                .filter_map(|(pos, k)| Some((pos.index(), k.color?)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if light.is_empty() && knob_colors.is_empty() {
+            return Ok(());
+        }
+        // The base has one LED zone, addressed as 0; the others take "all".
+        let all = if module == LedModule::Base {
+            0
+        } else {
+            ALL_LEDS
+        };
+        // A colour on its own means a steady colour, as in the vendor app.
+        let effect = light.effect.unwrap_or(LedEffect::Static);
+        m.set_led_mode(all, effect.mode())?;
+        m.set_led_brightness(all, light.brightness.unwrap_or(100))?;
+        if let Some(c) = light.color {
+            m.set_led_color(all, c.0)?;
+        }
+        for (index, c) in knob_colors {
+            m.set_led_color(index, c.0)?;
         }
         Ok(())
     }

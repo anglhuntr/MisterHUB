@@ -16,7 +16,99 @@ pub struct Config {
     pub profile: Option<String>,
     /// TrueType/OpenType font for key labels; defaults to a Windows system font.
     pub font: Option<PathBuf>,
+    /// LEDs of the base, knob and slider modules, for every profile.
+    #[serde(default)]
+    pub lighting: Lighting,
     pub profiles: Vec<Profile>,
+}
+
+/// LED settings. The top-level fields apply to every LED module; `base`, `knobs` and
+/// `sliders` override them for one kind of module.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lighting {
+    pub effect: Option<LedEffect>,
+    pub color: Option<Color>,
+    /// 0..=100.
+    pub brightness: Option<u8>,
+    pub base: Option<Light>,
+    pub knobs: Option<Light>,
+    pub sliders: Option<Light>,
+}
+
+/// LED settings for one kind of module.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Light {
+    pub effect: Option<LedEffect>,
+    pub color: Option<Color>,
+    pub brightness: Option<u8>,
+}
+
+impl Light {
+    fn or(self, other: Light) -> Light {
+        Light {
+            effect: self.effect.or(other.effect),
+            color: self.color.or(other.color),
+            brightness: self.brightness.or(other.brightness),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Light::default()
+    }
+}
+
+/// Which kind of LED module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedModule {
+    Base,
+    Knobs,
+    Sliders,
+}
+
+impl Lighting {
+    /// This level's settings for `module`: its own section first, then the shared fields.
+    fn for_module(&self, module: LedModule) -> Light {
+        let own = match module {
+            LedModule::Base => self.base,
+            LedModule::Knobs => self.knobs,
+            LedModule::Sliders => self.sliders,
+        };
+        own.unwrap_or_default().or(Light {
+            effect: self.effect,
+            color: self.color,
+            brightness: self.brightness,
+        })
+    }
+
+    fn levels(&self) -> impl Iterator<Item = Option<u8>> {
+        [self.brightness]
+            .into_iter()
+            .chain([self.base, self.knobs, self.sliders].map(|l| l.and_then(|l| l.brightness)))
+    }
+}
+
+/// LED effects, numbered as the modules number them (the vendor app's list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedEffect {
+    Off,
+    Static,
+    Breathing,
+    Strobe,
+    Spring,
+    Cycling,
+    Random,
+    Wave,
+    Water,
+    Rainbow,
+}
+
+impl LedEffect {
+    pub fn mode(self) -> u8 {
+        self as u8
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -33,6 +125,9 @@ pub struct Profile {
     pub knobs: BTreeMap<KnobPos, Knob>,
     #[serde(default)]
     pub wheels: BTreeMap<WheelSide, Wheel>,
+    /// Overrides the top-level `[lighting]` while this profile is active.
+    #[serde(default)]
+    pub lighting: Lighting,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -74,6 +169,8 @@ pub struct Dial {
 pub struct Knob {
     pub turn: Option<Turn>,
     pub press: Option<Action>,
+    /// This knob's LED colour, over the lighting colour.
+    pub color: Option<Color>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -100,6 +197,15 @@ impl KnobPos {
             1 => Some(Self::Right),
             2 => Some(Self::Middle),
             _ => None,
+        }
+    }
+
+    /// The same numbering addresses the knob LEDs (confirmed on hardware).
+    pub fn index(self) -> u8 {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+            Self::Middle => 2,
         }
     }
 }
@@ -289,6 +395,9 @@ impl Config {
         {
             bail!("start profile {p:?} does not exist");
         }
+        if let Some(level) = self.lighting.levels().flatten().find(|&l| l > 100) {
+            bail!("lighting brightness {level} is over 100");
+        }
         for p in &self.profiles {
             let ctx = |what: String| format!("profile {:?}: {what}", p.name);
             let mut seen = [false; 15];
@@ -304,6 +413,9 @@ impl Config {
                 if level > 100 {
                     bail!(ctx(format!("backlight {level} is over 100")));
                 }
+            }
+            if let Some(level) = p.lighting.levels().flatten().find(|&l| l > 100) {
+                bail!(ctx(format!("lighting brightness {level} is over 100")));
             }
             for a in p.all_actions() {
                 match a {
@@ -332,6 +444,14 @@ impl Config {
 
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.profiles.iter().position(|p| p.name == name)
+    }
+
+    /// LED settings for `module` under profile `p`: the profile's lighting first, then the
+    /// top-level lighting; within each, the module's own section before the shared fields.
+    pub fn light(&self, p: &Profile, module: LedModule) -> Light {
+        p.lighting
+            .for_module(module)
+            .or(self.lighting.for_module(module))
     }
 }
 
@@ -434,5 +554,53 @@ mod tests {
         assert_eq!(KnobPos::from_index(0), Some(KnobPos::Left));
         assert_eq!(KnobPos::from_index(2), Some(KnobPos::Middle));
         assert_eq!(KnobPos::from_index(1), Some(KnobPos::Right));
+        for i in 0..3 {
+            assert_eq!(KnobPos::from_index(i).unwrap().index(), i);
+        }
+    }
+
+    #[test]
+    fn lighting_layers() {
+        let cfg = Config::parse(
+            r##"
+            [lighting]
+            effect = "static"
+            color = "#112233"
+            brightness = 80
+            [lighting.base]
+            effect = "off"
+
+            [[profiles]]
+            name = "a"
+
+            [[profiles]]
+            name = "b"
+            [profiles.lighting]
+            color = "#445566"
+            [profiles.lighting.knobs]
+            effect = "breathing"
+            "##,
+        )
+        .unwrap();
+        let (a, b) = (&cfg.profiles[0], &cfg.profiles[1]);
+        let l = cfg.light(a, LedModule::Knobs);
+        assert_eq!(l.effect, Some(LedEffect::Static));
+        assert_eq!(l.color, Some(Color([0x11, 0x22, 0x33])));
+        assert_eq!(l.brightness, Some(80));
+        assert_eq!(cfg.light(a, LedModule::Base).effect, Some(LedEffect::Off));
+        let l = cfg.light(b, LedModule::Knobs);
+        assert_eq!(l.effect, Some(LedEffect::Breathing));
+        assert_eq!(l.color, Some(Color([0x44, 0x55, 0x66])));
+        assert_eq!(l.brightness, Some(80));
+        assert_eq!(
+            cfg.light(b, LedModule::Sliders).effect,
+            Some(LedEffect::Static)
+        );
+        assert_eq!(LedEffect::Rainbow.mode(), 9);
+
+        let bare = Config::parse("[[profiles]]\nname='a'").unwrap();
+        assert!(bare.light(&bare.profiles[0], LedModule::Knobs).is_empty());
+        let err = Config::parse("[lighting]\nbrightness=101\n[[profiles]]\nname='a'").unwrap_err();
+        assert!(format!("{err:#}").contains("over 100"));
     }
 }

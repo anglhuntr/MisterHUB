@@ -198,13 +198,25 @@ left knob** (only LED 0 lit → left knob lit).
 Knob turns: `1` = clockwise, `0` = anticlockwise. Knob input indexes are **not left to right**:
 0 = left, 2 = middle, 1 = right (all confirmed). Scroll wheels: index 0 = right wheel,
 1 = left; `01` = rolled toward the user (confirmed with modhubd).
-LED index 0 is also the left knob; whether LED indexes 1/2 follow the same swap is unchecked.
+Knob LEDs use the same numbering as knob input: 0 = left, 1 = right, 2 = middle (confirmed:
+red/green/blue on 0/1/2 → left red, right green, middle blue).
 
-1. LED index of the middle and right knobs.
-2. Base/knob LED colour and mode commands (not yet checked by eye; knobs ship in mode 9).
-3. LED mode names 0-9; meaning of payload bytes the UI ignores.
-4. LCD query reports other than device info (`0x37`-`0x3E`, `0x47`-`0x4E`) return 0 bytes;
+M0 LEDs, confirmed by eye on the knob module and the base:
+
+- Colour `02 2D` is **R, G, B** on both. Mode `02 2C` changes the effect (1 = steady colour,
+  2 = breathing in the set colour, 0 = off).
+- `ledIndex` `0xFF` addresses all three knob LEDs at once (colour and mode). The base takes
+  type 0, index 0.
+- Effect numbers, from the vendor UI's effect list (`lighting_effect.*`): 0 off, 1 static,
+  2 breathing, 3 strobe, 4 spring (commented out in the UI), 5 cycling, 6 random, 7 wave,
+  8 water, 9 rainbow. Knobs ship in 9. The UI offers a colour for 1–4 only.
+- With the persist byte 0 (as the vendor app sends it), settings last until the module is
+  unplugged.
+
+1. Meaning of payload bytes the UI ignores (mode byte 5, colour byte 7 on the wire).
+2. LCD query reports other than device info (`0x37`-`0x3E`, `0x47`-`0x4E`) return 0 bytes;
    whether they answer in host mode is untested.
+3. Slider module (none to test with): LED indexes and input.
 
 ## 7. Rust stack (implemented in this repo)
 

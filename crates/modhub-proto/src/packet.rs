@@ -68,7 +68,9 @@ pub mod m0 {
     /// `ledIndex` value that addresses every LED of a slider/knob module.
     pub const ALL_LEDS: u8 = 0xFF;
 
-    /// LED effect mode, 0..=9 (names unknown yet). `persist` is sent as 0 by the vendor app.
+    /// LED effect mode, 0..=9: off, static, breathing, strobe, spring, cycling, random, wave,
+    /// water, rainbow (the vendor UI's list; spring is hidden there). `persist` is sent as 0
+    /// by the vendor app.
     pub fn led_mode(
         out_len: usize,
         target: u8,

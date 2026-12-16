@@ -21,8 +21,24 @@
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
 
+#
+# Lighting (the base, knob and slider LEDs):
+#   effect      off, static, breathing, strobe, spring, cycling, random, wave, water, rainbow
+#   color       "#RRGGBB" (shows with static, breathing, strobe and spring)
+#   brightness  0..100 (default 100)
+# The top-level [lighting] applies to every profile; [profiles.lighting] overrides it while that
+# profile is active. Inside either, [lighting.base], [lighting.knobs] and [lighting.sliders]
+# override the shared values for one kind of module, and a knob can set its own `color`.
+# Setting a colour without an effect means static. Leave lighting out entirely and the
+# modules keep their own effect (rainbow, out of the box).
+
 profile = "media"
 # font = "C:/Windows/Fonts/segoeuib.ttf"
+
+[lighting]
+effect = "static"
+color = "#1E88E5"
+brightness = 80
 
 [[profiles]]
 name = "media"
@@ -81,6 +97,7 @@ turn = { scroll = 1 }
 
 [profiles.knobs.right]
 turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
+color = "#FFB300"
 
 [profiles.wheels.right]
 turn = { scroll = 1 }
@@ -94,6 +111,10 @@ name = "edit"
 [profiles.keypad]
 backlight = 80
 key_color = "#263238"
+
+# Purple LEDs while editing, so the active profile shows at a glance.
+[profiles.lighting]
+color = "#8E24AA"
 
 [[profiles.keys]]
 key = 0
