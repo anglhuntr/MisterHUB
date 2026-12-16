@@ -2,7 +2,7 @@
 //!
 //! Decoders take the *event buffer*: the input report as the vendor SDK hands it to its
 //! caller. Whether that equals the raw HID report (or is offset by a report-ID byte) is
-//! being confirmed; `modhub-device` is responsible for producing this buffer.
+//! being confirmed; `misterhub-device` is responsible for producing this buffer.
 
 use crate::Model;
 

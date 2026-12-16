@@ -2,12 +2,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use modhub_device::{Found, Module, imaging};
-use modhub_proto::{Family, Model};
+use misterhub_device::{Found, Module, imaging};
+use misterhub_proto::{Family, Model};
 
 #[derive(Parser)]
 #[command(
-    name = "modhub",
+    name = "misterhub",
     about = "Open-source control for modular USB control hubs"
 )]
 struct Cli {
@@ -107,7 +107,7 @@ fn pick<'a>(found: &'a [Found], model: Model, serial: Option<&str>) -> anyhow::R
     found
         .iter()
         .find(|f| f.model == model && serial.is_none_or(|s| f.serial.as_deref() == Some(s)))
-        .with_context(|| format!("no {} found (try `modhub list`)", model.name()))
+        .with_context(|| format!("no {} found (try `misterhub list`)", model.name()))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -119,8 +119,8 @@ fn hex(b: &[u8]) -> String {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let mut api = modhub_device::api()?;
-    let found = modhub_device::enumerate(&api);
+    let mut api = misterhub_device::api()?;
+    let found = misterhub_device::enumerate(&api);
     let serial = cli.serial.as_deref();
     let open = |kind: Kind| -> anyhow::Result<Module> {
         Ok(Module::open(&api, pick(&found, kind.into(), serial)?)?)
@@ -211,7 +211,7 @@ fn main() -> anyhow::Result<()> {
                 // Once a second, pick up modules that were plugged (back) in.
                 if last_scan.elapsed() >= Duration::from_secs(1) {
                     last_scan = Instant::now();
-                    for f in modhub_device::rescan(&mut api)? {
+                    for f in misterhub_device::rescan(&mut api)? {
                         // While Windows is still enumerating a module its serial reads as
                         // empty; opening it then would duplicate the module. Wait a scan.
                         if f.serial.as_deref().is_none_or(str::is_empty) {

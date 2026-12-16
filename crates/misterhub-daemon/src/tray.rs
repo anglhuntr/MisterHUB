@@ -32,7 +32,7 @@ const PROFILE_ID_PREFIX: &str = "profile:";
 
 pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let menu = Menu::new();
-    let title = MenuItem::new("modhub", false, None);
+    let title = MenuItem::new("MisterHUB", false, None);
     let state = MenuItem::new("Starting…", false, None);
     let profiles = Submenu::new("Profile", true);
     let reload = MenuItem::new("Reload config", true, None);
@@ -59,7 +59,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
 
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("modhub")
+        .with_tooltip("MisterHUB")
         .with_icon(icon())
         .build()
         .context("creating the tray icon")?;
@@ -133,7 +133,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 Some(_) => "Config error: see the log".to_owned(),
                 None => format!("{modules} · {active}"),
             });
-            let _ = tray.set_tooltip(Some(format!("modhub · {active} · {modules}")));
+            let _ = tray.set_tooltip(Some(format!("MisterHUB · {active} · {modules}")));
         }
 
         std::thread::sleep(Duration::from_millis(30));

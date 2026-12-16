@@ -1,4 +1,4 @@
-# modhub
+# MisterHUB
 
 Open-source, native Rust control software for the Cooler Master MasterHUB modular control hub,
 whose vendor software is no longer maintained. Not affiliated with or endorsed by Cooler Master.
@@ -13,7 +13,7 @@ This is an independent interoperability implementation written from the protocol
 | Module detection, hot-plug | done, tested on hardware |
 | Input events | keys, dial, knobs, wheels, orientation tested on hardware; sliders untested (no module) |
 | Host mode, key / screen images, key colour, backlight | tested on hardware, including from a fresh plug-in |
-| Background service `modhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
+| Background service `misterhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
 | Base / knob LEDs: effect, colour, brightness, per-knob colour, per profile | tested on hardware; sliders untested (no module) |
 | Tray icon, start with Windows, config reload | tested on hardware, including start at sign-in |
 | Settings window, installer | not started |
@@ -41,21 +41,21 @@ Quit the vendor MasterHUB app first (including its tray icon), and turn off its 
 Manager → Startup apps: it takes the screens back.
 
 ```powershell
-modhubd
+misterhubd
 ```
 
-`modhubd` runs in the notification area. Its menu shows how many modules are connected and has:
+`misterhubd` runs in the notification area. Its menu shows how many modules are connected and has:
 
 - **Profile**: switch profiles.
 - **Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
   picked up on their own within a second; a config with errors is ignored and the old one kept,
   with the reason in the log.
-- **Open log**: `%LOCALAPPDATA%\modhub\modhubd.log` (or `--log <file>`).
-- **Start with Windows**: adds or removes `modhub` under
+- **Open log**: `%LOCALAPPDATA%\MisterHUB\misterhubd.log` (or `--log <file>`).
+- **Start with Windows**: adds or removes `MisterHUB` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from.
 - **Quit**: the screens go back to their stored logo.
 
-Without `--config` it reads `%APPDATA%\modhub\config.toml`, and writes a starter copy of
+Without `--config` it reads `%APPDATA%\MisterHUB\config.toml`, and writes a starter copy of
 [`examples/config.toml`](examples/config.toml) there on first run; that file documents every
 option. Only one copy runs at a time. `--no-tray` runs without the icon (stop with Ctrl+C); run
 from a terminal, it prints its log there too.
@@ -70,30 +70,30 @@ from a terminal, it prints its log there too.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active.
-- `modhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
+- `misterhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 
 ## Command-line tool
 
-For poking at the hardware directly (close `modhubd` and the vendor app first):
+For poking at the hardware directly (close `misterhubd` and the vendor app first):
 
 ```powershell
-cargo run -p modhub-cli -- list
-cargo run -p modhub-cli -- watch --raw
-cargo run -p modhub-cli -- host-mode keypad true
-cargo run -p modhub-cli -- backlight keypad 60
-cargo run -p modhub-cli -- key-color 0 FF0000
-cargo run -p modhub-cli -- key-image 0 some-picture.png
-cargo run -p modhub-cli -- screen-image dial some-picture.png
-cargo run -p modhub-cli -- led-brightness knobs 255 100
+cargo run -p misterhub-cli -- list
+cargo run -p misterhub-cli -- watch --raw
+cargo run -p misterhub-cli -- host-mode keypad true
+cargo run -p misterhub-cli -- backlight keypad 60
+cargo run -p misterhub-cli -- key-color 0 FF0000
+cargo run -p misterhub-cli -- key-image 0 some-picture.png
+cargo run -p misterhub-cli -- screen-image dial some-picture.png
+cargo run -p misterhub-cli -- led-brightness knobs 255 100
 ```
 
 ## Layout
 
-- `crates/modhub-proto`: device table, packet encoders/decoders, HID descriptor parser. Pure, unit-tested.
-- `crates/modhub-device`: `hidapi` I/O and image preparation.
-- `crates/modhub-cli`: the `modhub` command-line tool.
-- `crates/modhub-daemon`: `modhubd`, the background service (config, actions, rendering, Core Audio volume,
+- `crates/misterhub-proto`: device table, packet encoders/decoders, HID descriptor parser. Pure, unit-tested.
+- `crates/misterhub-device`: `hidapi` I/O and image preparation.
+- `crates/misterhub-cli`: the `misterhub` command-line tool.
+- `crates/misterhub-daemon`: `misterhubd`, the background service (config, actions, rendering, Core Audio volume,
   tray icon, start with Windows).
 
 ## Licence

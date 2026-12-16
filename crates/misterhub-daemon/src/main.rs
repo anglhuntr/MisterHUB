@@ -1,4 +1,4 @@
-//! modhubd: the modhub background service.
+//! misterhubd: the MisterHUB background service.
 //!
 //! Owns the MasterHUB modules: puts screen modules under host control when they appear, draws
 //! the active profile's key faces and screens, turns presses and turns into actions, and hands
@@ -37,13 +37,13 @@ use service::{Control, Service};
 #[derive(Parser)]
 #[command(
     version,
-    about = "modhub background service for Cooler Master MasterHUB modules"
+    about = "MisterHUB background service for Cooler Master MasterHUB modules"
 )]
 struct Args {
-    /// Config file [default: %APPDATA%\modhub\config.toml, created on first run]
+    /// Config file [default: %APPDATA%\MisterHUB\config.toml, created on first run]
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Log file [default: %LOCALAPPDATA%\modhub\modhubd.log]
+    /// Log file [default: %LOCALAPPDATA%\MisterHUB\misterhubd.log]
     #[arg(long)]
     log: Option<PathBuf>,
     /// Run without the tray icon (stop with Ctrl+C).
@@ -75,7 +75,7 @@ fn main() {
                 MessageBoxW(
                     None,
                     &HSTRING::from(msg),
-                    w!("modhub"),
+                    w!("MisterHUB"),
                     MB_ICONERROR | MB_OK,
                 );
             }
@@ -101,6 +101,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         None => bail!("no --config given and %APPDATA% is not set"),
     };
     if explicit.is_none() && !path.exists() {
+        move_legacy_settings(&path);
+    }
+    if explicit.is_none() && !path.exists() {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -121,9 +124,15 @@ fn run(args: Args) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let autostart_command = autostart::command_for(explicit.as_deref())?;
+    match autostart::migrate_legacy(&autostart_command) {
+        Ok(true) => log!("moved Start with Windows over from the old modhub entry"),
+        Ok(false) => {}
+        Err(e) => log!("moving the old Start with Windows entry: {e:#}"),
+    }
     let _instance = single_instance()?;
     log!(
-        "modhubd {} starting; config {}",
+        "misterhubd {} starting; config {}",
         env!("CARGO_PKG_VERSION"),
         path.display()
     );
@@ -166,7 +175,7 @@ fn run(args: Args) -> anyhow::Result<()> {
             commands: cmd_tx,
             config_path: path.clone(),
             log_path,
-            autostart_command: autostart::command_for(explicit.as_deref())?,
+            autostart_command,
         });
         // Leaving the tray (Quit, or an error) stops the service, which hands the screens back.
         stop.store(true, Ordering::SeqCst);
@@ -179,13 +188,49 @@ fn run(args: Args) -> anyhow::Result<()> {
     service_result.and(tray_result)
 }
 
-/// Held for the life of the process; a second modhubd finds it and gives up.
-struct Instance(#[allow(dead_code)] HANDLE);
+/// Held for the life of the process; a second misterhubd finds it and gives up.
+struct Instance(#[allow(dead_code)] [HANDLE; 2]);
 
 fn single_instance() -> anyhow::Result<Instance> {
-    let h = unsafe { CreateMutexW(None, true, w!(r"Local\modhubd-single-instance")) }?;
+    let h = unsafe { CreateMutexW(None, true, w!(r"Local\misterhubd-single-instance")) }?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        bail!("modhub is already running: look for its icon in the notification area");
+        bail!("MisterHUB is already running: look for its icon in the notification area");
     }
-    Ok(Instance(h))
+    // The same name the service used before the rename, so an old copy and this one never
+    // both drive the screens.
+    let legacy = unsafe { CreateMutexW(None, true, w!(r"Local\modhubd-single-instance")) }?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        bail!(
+            "an older copy (modhubd) is running: quit it from its notification-area icon, \
+             then start MisterHUB again"
+        );
+    }
+    Ok(Instance([h, legacy]))
+}
+
+/// Settings from before the rename lived in `%APPDATA%\modhub`. Move that folder to the new
+/// place (so images beside the config keep working), or copy just the config if the new
+/// folder already exists.
+fn move_legacy_settings(config: &std::path::Path) {
+    let Some(new_dir) = config.parent() else {
+        return;
+    };
+    let legacy_dir = new_dir.with_file_name("modhub");
+    let legacy_config = legacy_dir.join("config.toml");
+    if !legacy_config.is_file() {
+        return;
+    }
+    let result = if new_dir.exists() {
+        std::fs::copy(&legacy_config, config).map(|_| "copied")
+    } else {
+        std::fs::rename(&legacy_dir, new_dir).map(|_| "moved")
+    };
+    match result {
+        Ok(how) => log!(
+            "{how} settings from {} to {}",
+            legacy_dir.display(),
+            new_dir.display()
+        ),
+        Err(e) => log!("moving settings from {}: {e}", legacy_dir.display()),
+    }
 }

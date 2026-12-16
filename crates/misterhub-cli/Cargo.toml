@@ -1,0 +1,15 @@
+[package]
+name = "misterhub-cli"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[[bin]]
+name = "misterhub"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+misterhub-device = { path = "../misterhub-device" }
+misterhub-proto = { path = "../misterhub-proto" }

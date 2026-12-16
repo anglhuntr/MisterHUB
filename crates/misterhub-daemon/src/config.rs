@@ -335,9 +335,9 @@ impl Turn {
 }
 
 impl Config {
-    /// Where the config lives when `--config` is not given: `%APPDATA%\modhub\config.toml`.
+    /// Where the config lives when `--config` is not given: `%APPDATA%\MisterHUB\config.toml`.
     pub fn default_path() -> Option<PathBuf> {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("modhub").join("config.toml"))
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("MisterHUB").join("config.toml"))
     }
 
     pub fn load(path: &Path) -> anyhow::Result<Self> {

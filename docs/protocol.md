@@ -164,19 +164,19 @@ entered**, and the vendor app enters it differently from what static analysis su
   `03 3A 01` (host mode on). Dial connect: `03 49 01`, sent twice. On quit the app sends
   host mode off (from `background.js`), and the modules go back to their stored logo/icons.
 - After the vendor app had run once and quit, our own `03 3A 01` / `03 49 01` worked and the test
-  pattern appeared. modhub now always sends off → on when enabling (`Module::set_host_mode`), and
+  pattern appeared. MisterHUB now always sends off → on when enabling (`Module::set_host_mode`), and
   that is **confirmed from a fresh plug-in** with the vendor app not running: both screens took
   the test pattern and key 4 turned green. A lone "on" after power-up had been ignored.
 - Replugging a module resets it to standalone mode; host mode must be sent again.
 - Image packets in the capture match our encoder exactly: `02 op seq16 len16 slot last data`, 312-byte
   chunks, JFIF data, no ack. Keys use op `36` with slot = key index. For full-screen images
   (`35` keypad, `45` dial) **byte 6 is not written by the SDK** and carries stale buffer contents
-  (`F0`, `30`); the firmware ignores it, so modhub sends 0.
+  (`F0`, `30`); the firmware ignores it, so MisterHUB sends 0.
 - The bytes after a feature command's arguments are also stale buffer contents in the vendor
-  traffic (pieces of the `0x3B`/`0x4B` reply). The firmware ignores them; modhub zero-fills.
+  traffic (pieces of the `0x3B`/`0x4B` reply). The firmware ignores them; MisterHUB zero-fills.
 - Input only flows in host mode. Keypad: `01 34 11 00 | 02 0F k0..k14` (1 = held). Dial:
   `01 44 03 00 | 03 01 d` = turn (d = 0/1 direction), `04 01 p` = button (1 down, 0 up).
-- Confirmed with modhub on the hardware: images are upright and unmirrored on both screens;
+- Confirmed with MisterHUB on the hardware: images are upright and unmirrored on both screens;
   keys are numbered row-major from the top-left (top-left 0, top-right 4, bottom-left 10, 5 per
   row); dial turn `d = 0` is clockwise (right), `1` anticlockwise.
 - Knob buttons: `[03, 03, b0, b1, b2]` with 1 = pressed; an all-zero report is the release.
@@ -197,7 +197,7 @@ left knob** (only LED 0 lit → left knob lit).
 
 Knob turns: `1` = clockwise, `0` = anticlockwise. Knob input indexes are **not left to right**:
 0 = left, 2 = middle, 1 = right (all confirmed). Scroll wheels: index 0 = right wheel,
-1 = left; `01` = rolled toward the user (confirmed with modhubd).
+1 = left; `01` = rolled toward the user (confirmed with misterhubd).
 Knob LEDs use the same numbering as knob input: 0 = left, 1 = right, 2 = middle (confirmed:
 red/green/blue on 0/1/2 → left red, right green, middle blue).
 
@@ -220,11 +220,11 @@ M0 LEDs, confirmed by eye on the knob module and the base:
 
 ## 7. Rust stack (implemented in this repo)
 
-- `modhub-proto`: model table, packet encoders, input decoders, HID descriptor parser (no I/O)
-- `modhub-device`: `hidapi` (windows-native backend), `image` for resize + JFIF encoding
-- `modhubd`: background service (TOML profiles, actions, key labels, live volume dial,
+- `misterhub-proto`: model table, packet encoders, input decoders, HID descriptor parser (no I/O)
+- `misterhub-device`: `hidapi` (windows-native backend), `image` for resize + JFIF encoding
+- `misterhubd`: background service (TOML profiles, actions, key labels, live volume dial,
   tray icon, config reload, start with Windows)
-- `modhub-cli`: `list`, `info`, `watch` (survives unplug/replug), `dump`, `probe`, `pattern`,
+- `misterhub-cli`: `list`, `info`, `watch` (survives unplug/replug), `dump`, `probe`, `pattern`,
   `host-mode`, `backlight`, `key-image`, `key-color`, `screen-image`, `led-color`,
   `led-brightness`, `led-mode`
 - Next: hub-port grouping (`nusb`), action engine (`enigo`, Windows Core Audio), UI (`egui` or `slint`) + `tray-icon`

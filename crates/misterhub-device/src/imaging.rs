@@ -51,7 +51,7 @@ mod tests {
         let img = DynamicImage::new_rgb8(300, 100);
         let jpeg = to_jpeg(&img, KEY, 60).unwrap();
         assert!(
-            modhub_proto::packet::is_jfif(&jpeg),
+            misterhub_proto::packet::is_jfif(&jpeg),
             "encoder must emit an APP0/JFIF header"
         );
         let back = image::load_from_memory(&jpeg).unwrap();

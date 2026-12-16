@@ -1,6 +1,6 @@
-# modhubd example configuration.
+# misterhubd example configuration.
 #
-# Copy to %APPDATA%\modhub\config.toml (or pass --config <file>). Image paths are relative to
+# Copy to %APPDATA%\MisterHUB\config.toml (or pass --config <file>). Image paths are relative to
 # this file. Keys are numbered 0..14 row by row from the top-left:
 #
 #    0  1  2  3  4

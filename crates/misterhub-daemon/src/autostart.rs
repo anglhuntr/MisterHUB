@@ -8,7 +8,9 @@ use windows::Win32::System::Registry::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const VALUE: PCWSTR = w!("modhub");
+const VALUE: PCWSTR = w!("MisterHUB");
+/// The value used before the project was renamed from modhub.
+const LEGACY_VALUE: PCWSTR = w!("modhub");
 
 struct Key(HKEY);
 
@@ -34,11 +36,15 @@ fn open(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> anyhow::Resu
 
 /// The command line registered to start at sign-in, if any.
 pub fn registered() -> Option<String> {
+    query(VALUE)
+}
+
+fn query(name: PCWSTR) -> Option<String> {
     let key = open(KEY_QUERY_VALUE).ok()?;
     let mut kind = REG_VALUE_TYPE::default();
     let mut len = 0u32;
     unsafe {
-        if RegQueryValueExW(key.0, VALUE, None, Some(&mut kind), None, Some(&mut len))
+        if RegQueryValueExW(key.0, name, None, Some(&mut kind), None, Some(&mut len))
             != ERROR_SUCCESS
             || kind != REG_SZ
         {
@@ -47,7 +53,7 @@ pub fn registered() -> Option<String> {
         let mut buf = vec![0u16; (len as usize).div_ceil(2)];
         if RegQueryValueExW(
             key.0,
-            VALUE,
+            name,
             None,
             None,
             Some(buf.as_mut_ptr().cast()),
@@ -63,15 +69,19 @@ pub fn registered() -> Option<String> {
 
 /// Register `command` to run at sign-in, or remove the registration.
 pub fn set(command: Option<&str>) -> anyhow::Result<()> {
+    write(VALUE, command)
+}
+
+fn write(name: PCWSTR, command: Option<&str>) -> anyhow::Result<()> {
     let key = open(KEY_SET_VALUE)?;
     let rc = match command {
         Some(cmd) => {
             let wide = HSTRING::from(cmd);
             let bytes: &[u8] =
                 unsafe { std::slice::from_raw_parts(wide.as_ptr().cast(), (wide.len() + 1) * 2) };
-            unsafe { RegSetValueExW(key.0, VALUE, None, REG_SZ, Some(bytes)) }
+            unsafe { RegSetValueExW(key.0, name, None, REG_SZ, Some(bytes)) }
         }
-        None => match unsafe { RegDeleteValueW(key.0, VALUE) } {
+        None => match unsafe { RegDeleteValueW(key.0, name) } {
             windows::Win32::Foundation::ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
             rc => rc,
         },
@@ -94,4 +104,15 @@ pub fn command_for(config: Option<&std::path::Path>) -> anyhow::Result<String> {
         cmd.push_str(&format!(" --config \"{}\"", c.display()));
     }
     Ok(cmd)
+}
+
+/// Carry "Start with Windows" over from the old `modhub` entry: if it exists, remove it and
+/// register `command` under the new name instead. Returns whether there was one.
+pub fn migrate_legacy(command: &str) -> anyhow::Result<bool> {
+    if query(LEGACY_VALUE).is_none() {
+        return Ok(false);
+    }
+    set(Some(command))?;
+    write(LEGACY_VALUE, None)?;
+    Ok(true)
 }

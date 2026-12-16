@@ -1,6 +1,6 @@
 //! A small logger: every line goes to stdout (when there is one) and to a log file.
 //!
-//! modhubd is a tray app without a console window, so the file is where messages end up.
+//! misterhubd is a tray app without a console window, so the file is where messages end up.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -9,9 +9,10 @@ use std::sync::Mutex;
 
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
-/// Log file used when `--log` is not given: `%LOCALAPPDATA%\modhub\modhubd.log`.
+/// Log file used when `--log` is not given: `%LOCALAPPDATA%\MisterHUB\misterhubd.log`.
 pub fn default_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("modhub").join("modhubd.log"))
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("MisterHUB").join("misterhubd.log"))
 }
 
 /// Start appending to `path`. Logs over 1 MiB are moved to `<name>.old` first.

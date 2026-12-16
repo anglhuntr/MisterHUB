@@ -7,10 +7,10 @@ pub use hidapi::HidApi;
 use std::collections::BTreeMap;
 
 use hidapi::HidDevice;
-use modhub_proto::descriptor::{self, ReportSizes};
-use modhub_proto::input::{self, Event};
-use modhub_proto::packet::{self, FEATURE_LEN, LcdOps, REPORT_IN, REPORT_OUT};
-use modhub_proto::{Family, Model, lookup};
+use misterhub_proto::descriptor::{self, ReportSizes};
+use misterhub_proto::input::{self, Event};
+use misterhub_proto::packet::{self, FEATURE_LEN, LcdOps, REPORT_IN, REPORT_OUT};
+use misterhub_proto::{Family, Model, lookup};
 
 pub use hidapi;
 

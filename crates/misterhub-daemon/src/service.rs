@@ -11,9 +11,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
 use image::DynamicImage;
-use modhub_device::{Module, imaging};
-use modhub_proto::input::{Dir, Event};
-use modhub_proto::{Family, Model};
+use misterhub_device::{Module, imaging};
+use misterhub_proto::input::{Dir, Event};
+use misterhub_proto::{Family, Model};
 
 use crate::actions::{Effect, Runner};
 use crate::config::{
@@ -21,7 +21,7 @@ use crate::config::{
 };
 use crate::log;
 use crate::render::Renderer;
-use modhub_proto::packet::m0::ALL_LEDS;
+use misterhub_proto::packet::m0::ALL_LEDS;
 
 pub const DEFAULT_KEY_BG: Color = Color([0, 0, 0]);
 pub const DEFAULT_FG: Color = Color([255, 255, 255]);
@@ -116,7 +116,7 @@ impl Service {
     }
 
     pub fn run(mut self, ctl: Control) -> anyhow::Result<()> {
-        let mut api = modhub_device::api()?;
+        let mut api = misterhub_device::api()?;
         log!("profile: {}", self.profile().name);
         let _ = ctl.status.send(self.status());
 
@@ -192,8 +192,8 @@ impl Service {
     }
 
     /// Open modules that appeared since the last scan and set them up for the active profile.
-    fn attach_new(&mut self, api: &mut modhub_device::HidApi) {
-        let found = match modhub_device::rescan(api) {
+    fn attach_new(&mut self, api: &mut misterhub_device::HidApi) {
+        let found = match misterhub_device::rescan(api) {
             Ok(f) => f,
             Err(e) => {
                 log!("scanning for modules: {e}");

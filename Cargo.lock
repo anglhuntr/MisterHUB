@@ -912,34 +912,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "modhub-cli"
+name = "misterhub-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "modhub-device",
- "modhub-proto",
+ "misterhub-device",
+ "misterhub-proto",
 ]
 
 [[package]]
-name = "modhub-device"
+name = "misterhub-device"
 version = "0.1.0"
 dependencies = [
  "hidapi",
  "image",
- "modhub-proto",
+ "misterhub-proto",
  "thiserror",
 ]
 
 [[package]]
-name = "modhub-proto"
+name = "misterhub-proto"
 version = "0.1.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
-name = "modhubd"
+name = "misterhubd"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
@@ -948,8 +948,8 @@ dependencies = [
  "ctrlc",
  "enigo",
  "image",
- "modhub-device",
- "modhub-proto",
+ "misterhub-device",
+ "misterhub-proto",
  "serde",
  "toml",
  "tray-icon",
