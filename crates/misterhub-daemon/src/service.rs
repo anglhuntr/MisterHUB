@@ -19,6 +19,7 @@ use crate::actions::{Effect, Runner};
 use crate::config::{
     Action, Color, Config, KnobPos, LedEffect, LedModule, Profile, Screen, WheelSide,
 };
+use crate::foreground;
 use crate::log;
 use crate::render::Renderer;
 use misterhub_proto::packet::m0::ALL_LEDS;
@@ -32,6 +33,8 @@ const JPEG_QUALITY: u8 = 90;
 pub enum Command {
     SwitchProfile(String),
     Reload,
+    /// Turn profiles that follow the app in front on or off.
+    FollowApps(bool),
 }
 
 /// What the tray shows.
@@ -40,6 +43,8 @@ pub struct Status {
     pub profiles: Vec<String>,
     pub active: String,
     pub modules: usize,
+    /// The program whose profile is active because it is in front.
+    pub app: Option<String>,
     /// The last config reload failed with this message (the previous config stays in use).
     pub error: Option<String>,
 }
@@ -101,6 +106,17 @@ pub struct Service {
     renderer: Renderer,
     runner: Runner,
     active: usize,
+    /// The profile picked by hand (or the start profile): where the deck goes back to when no
+    /// app with a profile of its own is in front.
+    home: usize,
+    /// Profiles follow the app in front.
+    follow: bool,
+    /// Program and title of the window last seen in front.
+    last_window: Option<(String, String)>,
+    /// After a profile is picked by hand, leave it be until another program comes to the front.
+    held_for: Option<String>,
+    /// The program whose profile took over.
+    app: Option<String>,
     mods: Vec<Attached>,
 }
 
@@ -120,6 +136,11 @@ impl Service {
             cfg,
             renderer,
             active,
+            home: active,
+            follow: true,
+            last_window: None,
+            held_for: None,
+            app: None,
             mods: Vec::new(),
         })
     }
@@ -133,6 +154,7 @@ impl Service {
             profiles: self.cfg.profiles.iter().map(|p| p.name.clone()).collect(),
             active: self.profile().name.clone(),
             modules: self.mods.len(),
+            app: self.app.clone(),
             error: self.config_error.clone(),
         }
     }
@@ -146,10 +168,11 @@ impl Service {
         let mut last_scan: Option<Instant> = None;
         let mut last_volume_poll = Instant::now();
         let mut last_config_check = Instant::now();
+        let mut last_window_check = Instant::now();
         while !ctl.stop.load(Ordering::SeqCst)
             && ctl.exit_after.is_none_or(|d| started.elapsed() < d)
         {
-            let before = (self.mods.len(), self.active);
+            let before = (self.mods.len(), self.active, self.app.clone());
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_scan = Some(Instant::now());
                 self.attach_new(&mut api);
@@ -159,6 +182,7 @@ impl Service {
                 match cmd {
                     Command::SwitchProfile(name) => self.switch_profile(&name),
                     Command::Reload => self.reload(&ctl.status),
+                    Command::FollowApps(on) => self.set_follow(on),
                 }
             }
             if last_config_check.elapsed() >= Duration::from_secs(1) {
@@ -168,11 +192,15 @@ impl Service {
                     self.reload(&ctl.status);
                 }
             }
+            if last_window_check.elapsed() >= Duration::from_millis(250) {
+                last_window_check = Instant::now();
+                self.follow_app();
+            }
             if last_volume_poll.elapsed() >= Duration::from_millis(400) {
                 last_volume_poll = Instant::now();
                 self.refresh_volume_screens(false);
             }
-            if (self.mods.len(), self.active) != before {
+            if (self.mods.len(), self.active, self.app.clone()) != before {
                 let _ = ctl.status.send(self.status());
             }
             if self.mods.is_empty() {
@@ -199,7 +227,11 @@ impl Service {
         match loaded {
             Ok((renderer, cfg)) => {
                 let keep = self.profile().name.clone();
+                let home = self.cfg.profiles[self.home].name.clone();
                 self.active = cfg.index_of(&keep).unwrap_or_else(|| cfg.start_profile());
+                self.home = cfg.index_of(&home).unwrap_or_else(|| cfg.start_profile());
+                // Look at the window in front again: the app rules may have changed.
+                self.last_window = None;
                 self.cfg = cfg;
                 self.renderer = renderer;
                 self.config_error = None;
@@ -448,13 +480,70 @@ impl Service {
         }
     }
 
+    /// A profile picked by hand (tray, a key, the settings window): it becomes home, and stays
+    /// even if the app in front has a profile of its own, until another program comes forward.
     fn switch_profile(&mut self, name: &str) {
         let Some(i) = self.cfg.index_of(name) else {
             return;
         };
+        self.home = i;
+        self.held_for = self.last_window.as_ref().map(|(exe, _)| exe.clone());
+        self.app = None;
+        self.show(i);
+    }
+
+    fn show(&mut self, i: usize) {
+        if i == self.active {
+            return;
+        }
         self.active = i;
-        log!("profile: {name}");
+        match &self.app {
+            Some(exe) => log!("profile: {} (for {exe})", self.profile().name),
+            None => log!("profile: {}", self.profile().name),
+        }
         self.setup_all();
+    }
+
+    fn set_follow(&mut self, on: bool) {
+        log!("follow the app in front: {}", if on { "on" } else { "off" });
+        self.follow = on;
+        self.last_window = None;
+        self.held_for = None;
+        if !on {
+            self.app = None;
+            self.show(self.home);
+        }
+    }
+
+    /// Switch to the profile of the app in front, or back home when it has none.
+    fn follow_app(&mut self) {
+        if !self.follow {
+            return;
+        }
+        let Some(w) = foreground::current() else {
+            return;
+        };
+        if w.is_passing() {
+            return;
+        }
+        let seen = (w.exe.clone(), w.title.clone());
+        if self.last_window.as_ref() == Some(&seen) {
+            return;
+        }
+        let other_program = self
+            .last_window
+            .as_ref()
+            .is_none_or(|(exe, _)| *exe != w.exe);
+        self.last_window = Some(seen);
+        if other_program {
+            self.held_for = None;
+        }
+        if self.held_for.is_some() {
+            return;
+        }
+        let target = self.cfg.profile_for_app(&w.exe, &w.title);
+        self.app = target.map(|_| w.exe.clone());
+        self.show(target.unwrap_or(self.home));
     }
 }
 

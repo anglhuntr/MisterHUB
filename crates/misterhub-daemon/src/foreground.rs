@@ -1,0 +1,180 @@
+//! Which app is in front: its exe and window title, for profiles that follow the app.
+
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
+    GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, PWSTR};
+
+/// A top-level window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    /// File name of the program, e.g. `chrome.exe`; empty if Windows won't tell (an app running
+    /// as administrator, seen from one that isn't).
+    pub exe: String,
+    pub title: String,
+    pub class: String,
+    pub pid: u32,
+}
+
+impl Window {
+    /// Windows that come to the front on the way to somewhere else (the taskbar, the Start
+    /// menu, task switching), and MisterHUB's own: switching profiles for them would only
+    /// flicker.
+    pub fn is_passing(&self) -> bool {
+        const CLASSES: &[&str] = &[
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "NotifyIconOverflowWindow",
+            "TopLevelWindowForOverflowXamlIsland",
+            "XamlExplorerHostIslandWindow",
+            "MultitaskingViewFrame",
+            "TaskListThumbnailWnd",
+            "ForegroundStaging",
+        ];
+        const EXES: &[&str] = &[
+            "startmenuexperiencehost.exe",
+            "searchhost.exe",
+            "searchapp.exe",
+            "shellexperiencehost.exe",
+            "lockapp.exe",
+        ];
+        self.pid == std::process::id()
+            || CLASSES.contains(&self.class.as_str())
+            || EXES.contains(&self.exe.to_ascii_lowercase().as_str())
+    }
+}
+
+/// The window in front, if any.
+pub fn current() -> Option<Window> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    Some(describe(hwnd))
+}
+
+/// Visible app windows, for suggestions in the settings window.
+pub fn open_windows() -> Vec<Window> {
+    let mut found: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut found as *mut Vec<HWND> as isize));
+    }
+    found
+        .into_iter()
+        .filter(|&h| is_app_window(h))
+        .map(describe)
+        .filter(|w| !w.title.is_empty() && !w.is_passing())
+        .collect()
+}
+
+unsafe extern "system" fn collect(hwnd: HWND, out: LPARAM) -> BOOL {
+    let list = unsafe { &mut *(out.0 as *mut Vec<HWND>) };
+    list.push(hwnd);
+    TRUE
+}
+
+/// Shown on the taskbar, more or less: visible, not cloaked, no owner, not a tool window.
+fn is_app_window(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        if GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+            return false;
+        }
+        if GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let r = DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        !(r.is_ok() && cloaked != 0)
+    }
+}
+
+fn describe(hwnd: HWND) -> Window {
+    let class = class_name(hwnd);
+    let title = text(hwnd);
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let mut exe = exe_name(pid).unwrap_or_default();
+    // Store apps sit inside a frame owned by ApplicationFrameHost; the app is a child window.
+    if exe.eq_ignore_ascii_case("ApplicationFrameHost.exe")
+        && let Some(inner) = inner_app(hwnd, pid)
+    {
+        pid = inner;
+        exe = exe_name(inner).unwrap_or(exe);
+    }
+    Window {
+        exe,
+        title,
+        class,
+        pid,
+    }
+}
+
+fn inner_app(frame: HWND, frame_pid: u32) -> Option<u32> {
+    struct Search {
+        frame_pid: u32,
+        found: Option<u32>,
+    }
+    unsafe extern "system" fn visit(child: HWND, data: LPARAM) -> BOOL {
+        let s = unsafe { &mut *(data.0 as *mut Search) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+        if pid != 0 && pid != s.frame_pid {
+            s.found = Some(pid);
+            return BOOL(0);
+        }
+        TRUE
+    }
+    let mut s = Search {
+        frame_pid,
+        found: None,
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(frame),
+            Some(visit),
+            LPARAM(&mut s as *mut Search as isize),
+        );
+    }
+    s.found
+}
+
+fn exe_name(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let r =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        r.ok()?;
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        Some(path.rsplit(['\\', '/']).next().unwrap_or(&path).to_owned())
+    }
+}
+
+fn text(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}

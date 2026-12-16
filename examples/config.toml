@@ -32,6 +32,10 @@
 # Setting a colour without an effect means static. Leave lighting out entirely and the
 # modules keep their own effect (rainbow, out of the box); when MisterHUB quits, or switches
 # to a profile without lighting, they go back to it.
+#
+# A profile with `apps` takes over while one of them is in front, and hands back to the profile
+# you picked when it isn't: "obs64" (the exe's name, .exe optional) or "chrome: YouTube" (only
+# windows whose title contains those words). The tray menu can turn this off.
 
 profile = "media"
 # font = "C:/Windows/Fonts/segoeuib.ttf"
@@ -108,6 +112,8 @@ turn = { volume = 2 }
 
 [[profiles]]
 name = "edit"
+# Notepad gets the editing keys on its own.
+apps = ["notepad"]
 
 [profiles.keypad]
 backlight = 80

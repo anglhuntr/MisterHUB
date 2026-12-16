@@ -128,6 +128,70 @@ pub struct Profile {
     /// Overrides the top-level `[lighting]` while this profile is active.
     #[serde(default)]
     pub lighting: Lighting,
+    /// Apps this profile takes over for while they are in front, e.g. `["obs64",
+    /// "chrome: YouTube"]`.
+    #[serde(default)]
+    pub apps: Vec<AppRule>,
+}
+
+/// An app a profile follows: a program (`"obs64"` or `"obs64.exe"`), and optionally words its
+/// window title must contain (`"chrome: YouTube"`). Both ignore case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppRule {
+    /// Program file name, lower case, without `.exe`.
+    pub exe: String,
+    /// Lower case.
+    pub title: Option<String>,
+}
+
+impl AppRule {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let bytes = s.trim().as_bytes();
+        let is_path = bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        if is_path {
+            return Err(format!("app {s:?}: give the program's name, not its path"));
+        }
+        let (exe, title) = match s.split_once(':') {
+            Some((e, t)) => (e.trim(), Some(t.trim())),
+            None => (s.trim(), None),
+        };
+        let exe = exe.to_lowercase();
+        let exe = exe.strip_suffix(".exe").unwrap_or(&exe).to_owned();
+        if exe.is_empty() || exe.contains(['\\', '/']) {
+            return Err(format!("app {s:?}: give a program name such as \"obs64\""));
+        }
+        let title = title.filter(|t| !t.is_empty()).map(str::to_lowercase);
+        Ok(Self { exe, title })
+    }
+
+    /// Whether a window of program `exe` (e.g. `Chrome.exe`) titled `title` matches.
+    pub fn matches(&self, exe: &str, title: &str) -> bool {
+        let exe = exe.to_lowercase();
+        let exe = exe.strip_suffix(".exe").unwrap_or(&exe);
+        exe == self.exe
+            && self
+                .title
+                .as_ref()
+                .is_none_or(|t| title.to_lowercase().contains(t.as_str()))
+    }
+}
+
+impl std::fmt::Display for AppRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.title {
+            Some(t) => write!(f, "{}: {t}", self.exe),
+            None => f.write_str(&self.exe),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AppRule {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        AppRule::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -398,6 +462,18 @@ impl Config {
         if let Some(level) = self.lighting.levels().flatten().find(|&l| l > 100) {
             bail!("lighting brightness {level} is over 100");
         }
+        let mut claimed: Vec<(&AppRule, &str)> = Vec::new();
+        for p in &self.profiles {
+            for rule in &p.apps {
+                if let Some((_, other)) = claimed.iter().find(|(r, _)| *r == rule) {
+                    bail!(
+                        "app \"{rule}\" is in both profile {other:?} and {:?}",
+                        p.name
+                    );
+                }
+                claimed.push((rule, &p.name));
+            }
+        }
         for p in &self.profiles {
             let ctx = |what: String| format!("profile {:?}: {what}", p.name);
             let mut seen = [false; 15];
@@ -444,6 +520,20 @@ impl Config {
 
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.profiles.iter().position(|p| p.name == name)
+    }
+
+    /// The profile that takes over while a window of `exe` titled `title` is in front: a rule
+    /// that names words in the title wins over one for the whole program; otherwise the first
+    /// profile listed.
+    pub fn profile_for_app(&self, exe: &str, title: &str) -> Option<usize> {
+        let find = |with_title: bool| {
+            self.profiles.iter().position(|p| {
+                p.apps
+                    .iter()
+                    .any(|r| r.title.is_some() == with_title && r.matches(exe, title))
+            })
+        };
+        find(true).or_else(|| find(false))
     }
 
     /// LED settings for `module` under profile `p`: the profile's lighting first, then the
@@ -498,6 +588,42 @@ mod tests {
         let cfg = Config::parse(include_str!("../../../examples/config.toml")).unwrap();
         assert!(cfg.profiles.len() >= 2);
         assert_eq!(cfg.start_profile(), 0);
+    }
+
+    #[test]
+    fn profiles_follow_apps() {
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "home"
+            [[profiles]]
+            name = "browser"
+            apps = ["Chrome.exe", "msedge"]
+            [[profiles]]
+            name = "video"
+            apps = ["chrome: YouTube"]
+            "#,
+        )
+        .unwrap();
+        let at = |exe, title| {
+            cfg.profile_for_app(exe, title)
+                .map(|i| cfg.profiles[i].name.as_str())
+        };
+        assert_eq!(at("chrome.exe", "Inbox - Mail"), Some("browser"));
+        assert_eq!(
+            at("CHROME.EXE", "Cats - YouTube - Google Chrome"),
+            Some("video")
+        );
+        assert_eq!(at("msedge.exe", "YouTube"), Some("browser"));
+        assert_eq!(at("notepad.exe", "YouTube notes"), None);
+        assert_eq!(at("", "anything"), None);
+        assert!(AppRule::parse(" : x").is_err());
+        assert!(AppRule::parse(r"C:\apps\x.exe").is_err());
+        assert_eq!(AppRule::parse("OBS64.exe").unwrap().to_string(), "obs64");
+        let twice =
+            "[[profiles]]\nname='a'\napps=['obs64']\n[[profiles]]\nname='b'\napps=['OBS64.EXE']";
+        let e = format!("{:#}", Config::parse(twice).unwrap_err());
+        assert!(e.contains("both profile"), "{e}");
     }
 
     #[test]

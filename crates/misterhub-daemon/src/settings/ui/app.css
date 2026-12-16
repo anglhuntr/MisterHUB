@@ -324,6 +324,11 @@ input.invalid { border-color: var(--bad); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip { height: 24px; padding: 0 9px; border-radius: 12px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2); cursor: pointer; font-size: 12px; }
 .chip:hover { color: var(--text); border-color: #4a4a54; }
+span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default; padding-right: 3px; color: var(--text); margin-bottom: 8px; }
+.chip-x { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 9px; background: transparent; color: var(--text-3); cursor: pointer; padding: 0; }
+.chip-x:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.chip-x svg { width: 12px; height: 12px; }
+.row > input[list] { flex: 1; min-width: 0; }
 
 .layers { font-size: 12px; color: var(--text-3); margin-top: 8px; line-height: 1.5; }
 .layers b { color: var(--text-2); font-weight: 600; }

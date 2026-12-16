@@ -155,6 +155,7 @@ impl State {
             "load" => self.load(),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
+            "windows" => Ok(open_apps()),
             "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
@@ -405,6 +406,24 @@ fn open_in_notepad(path: &Path) {
     if let Err(e) = std::process::Command::new("notepad.exe").arg(path).spawn() {
         log!("settings: opening {}: {e}", path.display());
     }
+}
+
+/// Programs with a window open now, one entry each (`exe` without `.exe`, and a window title),
+/// for the profile panel's app suggestions.
+fn open_apps() -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for w in crate::foreground::open_windows() {
+        let exe = w.exe.to_lowercase();
+        let exe = exe.strip_suffix(".exe").unwrap_or(&exe).to_owned();
+        if exe.is_empty() || seen.contains(&exe) {
+            continue;
+        }
+        seen.push(exe.clone());
+        out.push(json!({ "exe": exe, "title": w.title }));
+    }
+    out.sort_by_key(|v| v["exe"].as_str().unwrap_or_default().to_owned());
+    Json::Array(out)
 }
 
 /// Colour the title bar like the page (Windows 11; ignored by older versions).

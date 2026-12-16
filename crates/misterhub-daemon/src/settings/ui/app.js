@@ -1123,6 +1123,7 @@ function profilePanel() {
       isStart
         ? hint('★ MisterHUB starts in this profile.')
         : h('button', { class: 'btn small', onclick: () => commit((d) => { d.profile = p.name; }, { panel: true }) }, 'Start MisterHUB in this profile')),
+    appsSection(p),
     section('In this profile', h('div', { class: 'layers' },
       h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
       h('div', null, h('b', null, 'Dial: '), describeAction(p.dial?.press), p.dial?.turn ? ' · turns' : ''),
@@ -1133,6 +1134,59 @@ function profilePanel() {
       h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),
   ];
+}
+
+/** "obs64.EXE" -> "obs64", "Chrome: YouTube" -> "chrome: YouTube"; null if not a program name. */
+function normalApp(text) {
+  if (/^\s*[a-z]:[\\/]/i.test(text)) return null; // a path, not a program name
+  const i = text.indexOf(':');
+  let exe = (i < 0 ? text : text.slice(0, i)).trim().toLowerCase();
+  const title = i < 0 ? '' : text.slice(i + 1).trim();
+  if (exe.endsWith('.exe')) exe = exe.slice(0, -4);
+  if (!exe || /[\\/]/.test(exe)) return null;
+  return title ? `${exe}: ${title}` : exe;
+}
+
+const appKey = (rule) => normalApp(rule)?.toLowerCase();
+
+/** Apps this profile takes over for, with suggestions from the windows open now. */
+function appsSection(p) {
+  const apps = p.apps || [];
+  if (!S.openApps) {
+    S.openApps = [];
+    MH.call('windows').then((list) => { S.openApps = list || []; if (S.sel.t === 'profile') renderPanel(); }).catch(() => {});
+  }
+  const add = (text) => {
+    const rule = normalApp(text);
+    if (!rule) { toast('Give a program name, such as obs64 or chrome: YouTube.'); return false; }
+    const owner = S.doc.profiles.find((q) => (q.apps || []).some((r) => appKey(r) === rule.toLowerCase()));
+    if (owner) { toast(owner === p ? `“${rule}” is already here.` : `“${rule}” already follows the profile “${owner.name}”.`); return false; }
+    commit((d) => { const q = d.profiles[S.p]; q.apps = [...(q.apps || []), rule]; }, { panel: true });
+    return true;
+  };
+  const input = h('input', {
+    type: 'text', list: 'open-apps', placeholder: 'obs64, or chrome: YouTube', 'aria-label': 'Add an app',
+    onkeydown: (e) => { if (e.key === 'Enter' && e.target.value.trim()) { if (add(e.target.value)) e.target.value = ''; } },
+  });
+  const taken = new Set(S.doc.profiles.flatMap((q) => (q.apps || []).map(appKey)));
+  return section('Follows these apps',
+    apps.length ? h('div', { class: 'chips' }, apps.map((rule, i) => h('span', { class: 'chip' }, rule,
+      h('button', {
+        class: 'chip-x', title: `Remove ${rule}`, 'aria-label': `Remove ${rule}`,
+        onclick: () => commit((d) => {
+          const q = d.profiles[S.p];
+          q.apps.splice(i, 1);
+          if (!q.apps.length) delete q.apps;
+        }, { panel: true }),
+      }, icon('x'))))) : null,
+    h('div', { class: 'row' }, input,
+      h('button', { class: 'btn small', onclick: () => { if (input.value.trim() && add(input.value)) input.value = ''; } }, 'Add')),
+    h('datalist', { id: 'open-apps' }, S.openApps
+      .filter((a) => !taken.has(a.exe))
+      .map((a) => h('option', { value: a.exe }, a.title))),
+    hint(apps.length
+      ? 'While one of these is in front, this profile takes over; leaving it goes back to the profile you picked. Add “: words” to match only windows whose title has them.'
+      : 'Add a program, and this profile takes over while it is in front. Suggestions come from the windows open now.'));
 }
 
 function generalPanel() {
@@ -1190,7 +1244,10 @@ async function newProfile(copy) {
   const problem = nameProblem(v, -1);
   if (problem) { toast(problem); return; }
   commit((d) => {
-    d.profiles.push(copy ? { ...clone(d.profiles[S.p]), name: v } : { name: v });
+    // A copy doesn't take the apps: each app can follow only one profile.
+    const made = copy ? { ...clone(d.profiles[S.p]), name: v } : { name: v };
+    delete made.apps;
+    d.profiles.push(made);
     S.p = d.profiles.length - 1;
   }, { panel: true });
   renderAll();

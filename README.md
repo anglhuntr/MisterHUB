@@ -50,6 +50,8 @@ The right-click menu shows how many modules are connected and has:
 
 - **Settings…**: the settings window (below).
 - **Profile**: switch profiles.
+- **Follow the app in front**: turns app profiles (below) on or off. While one has taken over,
+  the menu shows which program it is for.
 - **Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
   picked up on their own within a second; a config with errors is ignored and the old one kept,
   with the reason in the log.
@@ -74,6 +76,12 @@ from a terminal, it prints its log there too.
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active. On Quit the LEDs go back to their own effect, as the screens go back to
   their logo.
+- A profile can follow apps: `apps = ["obs64", "chrome: YouTube"]` makes it take over while
+  OBS, or a Chrome window with YouTube in its title, is in front, and hands back when it isn't.
+  Program names are the exe's, with or without `.exe`; case doesn't matter, and a title rule
+  beats a plain one. Picking a profile by hand (tray, a key, settings) makes it the one to go
+  back to, and it stays put until you change to another program. Each app belongs to one
+  profile. Apps running as administrator can't be seen unless MisterHUB runs that way too.
 - `misterhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 
@@ -95,12 +103,14 @@ so the board can also be turned by hand in quarter turns. The window remembers t
 
 The slot table agrees with [HubDeck](https://github.com/Przemotar/hubdeck)'s, which was checked
 on hardware, wherever the vendor app's own layout agrees with itself; HubDeck's notes on the
-tilt switch and over-the-edge modules are where those two came from.
+tilt switch and over-the-edge modules are where those two came from, and its per-app profiles
+are where `apps` came from.
 
 - Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
 - Lighting: for every profile or one, for all LED modules or one kind, with what each module
   ends up showing.
+- Profiles: the apps each follows, with the programs open now offered as suggestions.
 - **Save** (Ctrl+S) writes `config.toml` and the service applies it within a second. Comments
   and layout in the file are kept, and the version before the first save is kept as
   `config.toml.bak`. Undo and redo with Ctrl+Z / Ctrl+Y.

@@ -218,6 +218,17 @@ mod tests {
     }
 
     #[test]
+    fn apps_go_in_their_profile() {
+        let out = edit(EXAMPLE, |j| {
+            j["profiles"][1]["apps"] = json!(["obs64", "chrome: YouTube"]);
+        });
+        let cfg = crate::config::Config::parse(&out).unwrap();
+        assert_eq!(cfg.profiles[1].apps.len(), 2);
+        assert!(cfg.profiles[0].apps.is_empty());
+        assert_eq!(cfg.profile_for_app("obs64.exe", ""), Some(1));
+    }
+
+    #[test]
     fn new_parts_go_in_the_right_profile() {
         let out = edit(EXAMPLE, |j| {
             // The first profile gains a section, the second a key and a knob.

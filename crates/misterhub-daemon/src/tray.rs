@@ -36,6 +36,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let state = MenuItem::new("Starting…", false, None);
     let settings = MenuItem::new("Settings…", true, None);
     let profiles = Submenu::new("Profile", true);
+    let follow = CheckMenuItem::new("Follow the app in front", true, true, None);
     let reload = MenuItem::new("Reload config", true, None);
     let edit = MenuItem::new("Edit config…", true, None);
     let open_log = MenuItem::new("Open log", ctl.log_path.is_some(), None);
@@ -51,6 +52,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&settings)?;
     menu.append(&profiles)?;
+    menu.append(&follow)?;
     menu.append(&reload)?;
     menu.append(&edit)?;
     menu.append(&open_log)?;
@@ -91,6 +93,8 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 ctl.stop.store(true, Ordering::SeqCst);
             } else if id == settings.id() {
                 open_settings(&ctl, &active);
+            } else if id == follow.id() {
+                let _ = ctl.commands.send(Command::FollowApps(follow.is_checked()));
             } else if id == reload.id() {
                 let _ = ctl.commands.send(Command::Reload);
             } else if id == edit.id() {
@@ -146,11 +150,15 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 1 => "1 module".to_owned(),
                 n => format!("{n} modules"),
             };
+            let shown = match &st.app {
+                Some(exe) => format!("{active} (for {exe})"),
+                None => active.clone(),
+            };
             state.set_text(match &st.error {
                 Some(_) => "Config error: see the log".to_owned(),
-                None => format!("{modules} · {active}"),
+                None => format!("{modules} · {shown}"),
             });
-            let _ = tray.set_tooltip(Some(format!("MisterHUB · {active} · {modules}")));
+            let _ = tray.set_tooltip(Some(format!("MisterHUB · {shown} · {modules}")));
         }
 
         std::thread::sleep(Duration::from_millis(30));
