@@ -1,0 +1,197 @@
+//! Carrying out actions: synthetic key presses, media keys, master volume, scrolling,
+//! starting programs.
+
+use anyhow::{Context, anyhow};
+use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+
+use crate::config::{Action, Media, RunSpec};
+use crate::volume::Volume;
+
+/// What an action did that the service loop has to react to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    SwitchProfile(String),
+    /// The master volume or mute state may have changed: refresh volume displays.
+    VolumeChanged,
+}
+
+pub struct Runner {
+    enigo: Enigo,
+    volume: Option<Volume>,
+}
+
+impl Runner {
+    pub fn new() -> anyhow::Result<Self> {
+        let enigo =
+            Enigo::new(&Settings::default()).map_err(|e| anyhow!("input injection: {e}"))?;
+        let volume = match Volume::new() {
+            Ok(v) => Some(v),
+            Err(e) => {
+                eprintln!("master volume unavailable ({e}); volume actions use media keys");
+                None
+            }
+        };
+        Ok(Self { enigo, volume })
+    }
+
+    pub fn volume(&self) -> Option<&Volume> {
+        self.volume.as_ref()
+    }
+
+    pub fn run(&mut self, action: &Action) -> anyhow::Result<Effect> {
+        match action {
+            Action::Keys(combo) => {
+                let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
+                self.chord(&keys)?;
+            }
+            Action::Text(t) => self.enigo.text(t).map_err(|e| anyhow!("typing: {e}"))?,
+            Action::Media(m) => {
+                let key = match m {
+                    Media::PlayPause => Key::MediaPlayPause,
+                    Media::Next => Key::MediaNextTrack,
+                    Media::Previous => Key::MediaPrevTrack,
+                    Media::Stop => Key::MediaStop,
+                    Media::Mute => Key::VolumeMute,
+                    Media::VolumeUp => Key::VolumeUp,
+                    Media::VolumeDown => Key::VolumeDown,
+                };
+                self.chord(&[key])?;
+                if matches!(m, Media::Mute | Media::VolumeUp | Media::VolumeDown) {
+                    return Ok(Effect::VolumeChanged);
+                }
+            }
+            Action::Volume(delta) => {
+                match &self.volume {
+                    Some(v) => {
+                        v.change(*delta)?;
+                    }
+                    // Windows' volume keys step by 2 %.
+                    None => {
+                        let key = if *delta > 0 {
+                            Key::VolumeUp
+                        } else {
+                            Key::VolumeDown
+                        };
+                        for _ in 0..(delta.unsigned_abs() / 2).max(1) {
+                            self.chord(&[key])?;
+                        }
+                    }
+                }
+                return Ok(Effect::VolumeChanged);
+            }
+            Action::Scroll(n) => self
+                .enigo
+                .scroll(*n, Axis::Vertical)
+                .map_err(|e| anyhow!("scrolling: {e}"))?,
+            Action::Run(spec) => {
+                let (program, args): (&str, &[String]) = match spec {
+                    RunSpec::Program(p) => (p, &[]),
+                    RunSpec::Argv(v) => (&v[0], &v[1..]),
+                };
+                std::process::Command::new(program)
+                    .args(args)
+                    .spawn()
+                    .with_context(|| format!("starting {program}"))?;
+            }
+            Action::Profile(name) => return Ok(Effect::SwitchProfile(name.clone())),
+        }
+        Ok(Effect::None)
+    }
+
+    /// Press `keys` in order, then release them in reverse.
+    fn chord(&mut self, keys: &[Key]) -> anyhow::Result<()> {
+        let mut pressed = Vec::new();
+        let mut result = Ok(());
+        for &k in keys {
+            match self.enigo.key(k, Direction::Press) {
+                Ok(()) => pressed.push(k),
+                Err(e) => {
+                    result = Err(anyhow!("pressing {k:?}: {e}"));
+                    break;
+                }
+            }
+        }
+        // Always release what went down, even after an error, so no modifier sticks.
+        for &k in pressed.iter().rev() {
+            let _ = self.enigo.key(k, Direction::Release);
+        }
+        result
+    }
+}
+
+/// Parse `"ctrl+shift+m"` into keys. Errors name the part that was not understood.
+pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
+    let mut keys = Vec::new();
+    for part in combo.split('+') {
+        let p = part.trim().to_ascii_lowercase();
+        let key = match p.as_str() {
+            "ctrl" | "control" => Key::Control,
+            "shift" => Key::Shift,
+            "alt" => Key::Alt,
+            "win" | "windows" | "meta" | "super" | "cmd" => Key::Meta,
+            "enter" | "return" => Key::Return,
+            "esc" | "escape" => Key::Escape,
+            "tab" => Key::Tab,
+            "space" => Key::Space,
+            "backspace" => Key::Backspace,
+            "delete" | "del" => Key::Delete,
+            "insert" | "ins" => Key::Insert,
+            "home" => Key::Home,
+            "end" => Key::End,
+            "pageup" | "pgup" => Key::PageUp,
+            "pagedown" | "pgdn" => Key::PageDown,
+            "up" => Key::UpArrow,
+            "down" => Key::DownArrow,
+            "left" => Key::LeftArrow,
+            "right" => Key::RightArrow,
+            "plus" => Key::Unicode('+'),
+            f if f.len() >= 2
+                && f.starts_with('f')
+                && f[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                match f[1..].parse::<u32>() {
+                    // Windows virtual-key codes VK_F1 (0x70) .. VK_F24 (0x87).
+                    Ok(n @ 1..=24) => Key::Other(0x6F + n),
+                    _ => {
+                        return Err(format!(
+                            "key {part:?} in {combo:?}: F keys go from f1 to f24"
+                        ));
+                    }
+                }
+            }
+            single if single.chars().count() == 1 => Key::Unicode(single.chars().next().unwrap()),
+            _ => {
+                return Err(format!(
+                    "key {part:?} in {combo:?} is not a key name I know"
+                ));
+            }
+        };
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combos() {
+        assert_eq!(
+            parse_combo("Ctrl+Shift+M").unwrap(),
+            vec![Key::Control, Key::Shift, Key::Unicode('m')]
+        );
+        assert_eq!(
+            parse_combo("win+d").unwrap(),
+            vec![Key::Meta, Key::Unicode('d')]
+        );
+        assert_eq!(parse_combo("f13").unwrap(), vec![Key::Other(0x7C)]);
+        assert_eq!(
+            parse_combo("ctrl+plus").unwrap(),
+            vec![Key::Control, Key::Unicode('+')]
+        );
+        assert!(parse_combo("f25").unwrap_err().contains("f1 to f24"));
+        assert!(parse_combo("ctrl+nope").unwrap_err().contains("nope"));
+    }
+}

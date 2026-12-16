@@ -1,0 +1,11 @@
+[package]
+name = "modhub-device"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+thiserror = "2.0.21"
+modhub-proto = { path = "../modhub-proto" }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }

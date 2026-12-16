@@ -1,0 +1,9 @@
+# Build output (this checkout builds into an external target-dir, see README)
+/target/
+
+# Machine-specific cargo settings, e.g. a local target-dir
+/.cargo/config.toml
+
+# USB captures and logs from hardware testing
+*.pcapng
+*.log

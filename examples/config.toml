@@ -1,0 +1,126 @@
+# modhubd example configuration.
+#
+# Copy to %APPDATA%\modhub\config.toml (or pass --config <file>). Image paths are relative to
+# this file. Keys are numbered 0..14 row by row from the top-left:
+#
+#    0  1  2  3  4
+#    5  6  7  8  9
+#   10 11 12 13 14
+#
+# Actions:
+#   { keys = "ctrl+shift+m" }      key combination (ctrl, shift, alt, win, f1..f24, enter, esc,
+#                                  tab, space, backspace, delete, home, end, pageup, pagedown,
+#                                  up, down, left, right, or a single character)
+#   { text = "hello" }             type text
+#   { media = "play_pause" }       play_pause, next, previous, stop, mute, volume_up, volume_down
+#   { volume = 2 }                 master volume +2 % (on a turn: -2 % anticlockwise)
+#   { scroll = 3 }                 scroll down 3 notches (on a turn: up when anticlockwise)
+#   { run = "notepad.exe" }        start a program; or run = ["program", "arg", ...]
+#   { profile = "edit" }           switch profile
+#
+# Turn bindings take one action (volume/scroll follow the direction) or one per direction:
+#   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
+
+profile = "media"
+# font = "C:/Windows/Fonts/segoeuib.ttf"
+
+[[profiles]]
+name = "media"
+
+[profiles.keypad]
+backlight = 80
+key_color = "#202124"
+text_color = "#FFFFFF"
+
+[[profiles.keys]]
+key = 0
+label = "Play\nPause"
+color = "#1E88E5"
+action = { media = "play_pause" }
+
+[[profiles.keys]]
+key = 1
+label = "Prev"
+action = { media = "previous" }
+
+[[profiles.keys]]
+key = 2
+label = "Next"
+action = { media = "next" }
+
+[[profiles.keys]]
+key = 3
+label = "Mute"
+color = "#C62828"
+action = { media = "mute" }
+
+[[profiles.keys]]
+key = 4
+label = "Note\npad"
+color = "#2E7D32"
+action = { run = "notepad.exe" }
+
+[[profiles.keys]]
+key = 14
+label = "Edit ›"
+color = "#6A1B9A"
+action = { profile = "edit" }
+
+[profiles.dial]
+backlight = 80
+screen = "volume"
+turn = { volume = 2 }
+press = { media = "mute" }
+
+[profiles.knobs.left]
+turn = { volume = 1 }
+press = { media = "play_pause" }
+
+[profiles.knobs.middle]
+turn = { scroll = 1 }
+
+[profiles.knobs.right]
+turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
+
+[profiles.wheels.right]
+turn = { scroll = 1 }
+
+[profiles.wheels.left]
+turn = { volume = 2 }
+
+[[profiles]]
+name = "edit"
+
+[profiles.keypad]
+backlight = 80
+key_color = "#263238"
+
+[[profiles.keys]]
+key = 0
+label = "Copy"
+action = { keys = "ctrl+c" }
+
+[[profiles.keys]]
+key = 1
+label = "Paste"
+action = { keys = "ctrl+v" }
+
+[[profiles.keys]]
+key = 2
+label = "Undo"
+action = { keys = "ctrl+z" }
+
+[[profiles.keys]]
+key = 3
+label = "Redo"
+action = { keys = "ctrl+y" }
+
+[[profiles.keys]]
+key = 14
+label = "‹ Media"
+color = "#6A1B9A"
+action = { profile = "media" }
+
+[profiles.dial]
+screen = "volume"
+turn = { scroll = 1 }

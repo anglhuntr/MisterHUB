@@ -1,0 +1,438 @@
+//! The TOML configuration: named profiles that bind each control to an action and give each
+//! key a face. See `examples/config.toml` for a commented example.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use serde::{Deserialize, Deserializer};
+
+use crate::actions;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Profile active at start; defaults to the first one.
+    pub profile: Option<String>,
+    /// TrueType/OpenType font for key labels; defaults to a Windows system font.
+    pub font: Option<PathBuf>,
+    pub profiles: Vec<Profile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub name: String,
+    #[serde(default)]
+    pub keypad: Keypad,
+    #[serde(default)]
+    pub keys: Vec<KeyBinding>,
+    #[serde(default)]
+    pub dial: Dial,
+    #[serde(default)]
+    pub knobs: BTreeMap<KnobPos, Knob>,
+    #[serde(default)]
+    pub wheels: BTreeMap<WheelSide, Wheel>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Keypad {
+    /// Screen brightness 0..=100.
+    pub backlight: Option<u8>,
+    /// Image behind the keys.
+    pub screen: Option<PathBuf>,
+    /// Background of keys that set no colour of their own.
+    pub key_color: Option<Color>,
+    /// Label colour of keys that set none of their own.
+    pub text_color: Option<Color>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyBinding {
+    /// 0..=14, row by row from the top-left.
+    pub key: u8,
+    pub label: Option<String>,
+    pub image: Option<PathBuf>,
+    pub color: Option<Color>,
+    pub text_color: Option<Color>,
+    pub action: Option<Action>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dial {
+    pub backlight: Option<u8>,
+    pub screen: Option<Screen>,
+    pub turn: Option<Turn>,
+    pub press: Option<Action>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Knob {
+    pub turn: Option<Turn>,
+    pub press: Option<Action>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wheel {
+    /// "Clockwise" is rolling the wheel down, toward you.
+    pub turn: Option<Turn>,
+}
+
+/// Knob position as seen from the front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnobPos {
+    Left,
+    Middle,
+    Right,
+}
+
+impl KnobPos {
+    /// The knob module numbers its knobs left 0, right 1, middle 2 (confirmed on hardware).
+    pub fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::Left),
+            1 => Some(Self::Right),
+            2 => Some(Self::Middle),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WheelSide {
+    Left,
+    Right,
+}
+
+impl WheelSide {
+    /// Roller module: index 0 = right, 1 = left (confirmed on hardware).
+    pub fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::Right),
+            1 => Some(Self::Left),
+            _ => None,
+        }
+    }
+}
+
+/// What a screen shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Screen {
+    /// Live master volume.
+    Volume,
+    Image(PathBuf),
+}
+
+impl<'de> Deserialize<'de> for Screen {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(if s.eq_ignore_ascii_case("volume") {
+            Screen::Volume
+        } else {
+            Screen::Image(s.into())
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Color(pub [u8; 3]);
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        let hex = s.trim_start_matches('#');
+        if hex.len() != 6 {
+            return Err(serde::de::Error::custom(format!(
+                "colour {s:?}: use #RRGGBB"
+            )));
+        }
+        let mut rgb = [0u8; 3];
+        for (i, c) in rgb.iter_mut().enumerate() {
+            *c = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
+                .map_err(|_| serde::de::Error::custom(format!("colour {s:?}: use #RRGGBB")))?;
+        }
+        Ok(Color(rgb))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    /// Press a key combination, e.g. `"ctrl+shift+m"`, `"win+d"`, `"f13"`.
+    Keys(String),
+    /// Type text.
+    Text(String),
+    Media(Media),
+    /// Change the master volume by this many percent (negated when turned anticlockwise).
+    Volume(i32),
+    /// Scroll by this many notches; positive scrolls down (negated when turned anticlockwise).
+    Scroll(i32),
+    /// Start a program: `"notepad.exe"` or `["program", "arg", ...]`.
+    Run(RunSpec),
+    /// Switch to another profile.
+    Profile(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum RunSpec {
+    Program(String),
+    Argv(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Media {
+    PlayPause,
+    Next,
+    Previous,
+    Stop,
+    Mute,
+    VolumeUp,
+    VolumeDown,
+}
+
+/// A binding for something that turns.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Turn {
+    /// A different action for each direction.
+    Split {
+        clockwise: Action,
+        anticlockwise: Action,
+    },
+    /// One action; `volume` and `scroll` follow the direction, anything else fires either way.
+    Same(Action),
+}
+
+impl Turn {
+    pub fn action(&self, clockwise: bool) -> Action {
+        match self {
+            Turn::Split {
+                clockwise: cw,
+                anticlockwise: acw,
+            } => if clockwise { cw } else { acw }.clone(),
+            Turn::Same(a) => match (a, clockwise) {
+                (Action::Volume(n), false) => Action::Volume(-n),
+                (Action::Scroll(n), false) => Action::Scroll(-n),
+                _ => a.clone(),
+            },
+        }
+    }
+}
+
+impl Config {
+    /// Where the config lives when `--config` is not given: `%APPDATA%\modhub\config.toml`.
+    pub fn default_path() -> Option<PathBuf> {
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("modhub").join("config.toml"))
+    }
+
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let mut cfg = Self::parse(&text).with_context(|| format!("in {}", path.display()))?;
+        // Image paths are relative to the config file.
+        let base = path.parent().unwrap_or(Path::new("."));
+        cfg.resolve_paths(base);
+        Ok(cfg)
+    }
+
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn resolve_paths(&mut self, base: &Path) {
+        let fix = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        };
+        if let Some(f) = &mut self.font {
+            fix(f);
+        }
+        for p in &mut self.profiles {
+            if let Some(s) = &mut p.keypad.screen {
+                fix(s);
+            }
+            if let Some(Screen::Image(s)) = &mut p.dial.screen {
+                fix(s);
+            }
+            for k in &mut p.keys {
+                if let Some(i) = &mut k.image {
+                    fix(i);
+                }
+            }
+        }
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        if self.profiles.is_empty() {
+            bail!("no [[profiles]] defined");
+        }
+        let names: Vec<&str> = self.profiles.iter().map(|p| p.name.as_str()).collect();
+        for (i, n) in names.iter().enumerate() {
+            if names[..i].contains(n) {
+                bail!("profile {n:?} is defined twice");
+            }
+        }
+        if let Some(p) = &self.profile
+            && !names.contains(&p.as_str())
+        {
+            bail!("start profile {p:?} does not exist");
+        }
+        for p in &self.profiles {
+            let ctx = |what: String| format!("profile {:?}: {what}", p.name);
+            let mut seen = [false; 15];
+            for k in &p.keys {
+                if k.key > 14 {
+                    bail!(ctx(format!("key {} is out of range 0..=14", k.key)));
+                }
+                if std::mem::replace(&mut seen[k.key as usize], true) {
+                    bail!(ctx(format!("key {} is bound twice", k.key)));
+                }
+            }
+            for level in [p.keypad.backlight, p.dial.backlight].into_iter().flatten() {
+                if level > 100 {
+                    bail!(ctx(format!("backlight {level} is over 100")));
+                }
+            }
+            for a in p.all_actions() {
+                match a {
+                    Action::Keys(combo) => {
+                        actions::parse_combo(combo).map_err(|e| anyhow::anyhow!(ctx(e)))?;
+                    }
+                    Action::Profile(t) if !names.contains(&t.as_str()) => {
+                        bail!(ctx(format!("switches to unknown profile {t:?}")));
+                    }
+                    Action::Run(RunSpec::Argv(v)) if v.is_empty() => {
+                        bail!(ctx("run = [] has no program".into()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn start_profile(&self) -> usize {
+        self.profile
+            .as_deref()
+            .and_then(|n| self.index_of(n))
+            .unwrap_or(0)
+    }
+
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        self.profiles.iter().position(|p| p.name == name)
+    }
+}
+
+impl Profile {
+    fn all_actions(&self) -> Vec<&Action> {
+        let mut v: Vec<&Action> = Vec::new();
+        fn turn_actions<'a>(t: &'a Option<Turn>, v: &mut Vec<&'a Action>) {
+            match t {
+                Some(Turn::Split {
+                    clockwise,
+                    anticlockwise,
+                }) => {
+                    v.push(clockwise);
+                    v.push(anticlockwise);
+                }
+                Some(Turn::Same(a)) => v.push(a),
+                None => {}
+            }
+        }
+        v.extend(self.keys.iter().filter_map(|k| k.action.as_ref()));
+        turn_actions(&self.dial.turn, &mut v);
+        v.extend(self.dial.press.iter());
+        for k in self.knobs.values() {
+            turn_actions(&k.turn, &mut v);
+            v.extend(k.press.iter());
+        }
+        for w in self.wheels.values() {
+            turn_actions(&w.turn, &mut v);
+        }
+        v
+    }
+
+    pub fn key(&self, index: u8) -> Option<&KeyBinding> {
+        self.keys.iter().find(|k| k.key == index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_config_parses() {
+        let cfg = Config::parse(include_str!("../../../examples/config.toml")).unwrap();
+        assert!(cfg.profiles.len() >= 2);
+        assert_eq!(cfg.start_profile(), 0);
+    }
+
+    #[test]
+    fn turn_direction() {
+        let t = Turn::Same(Action::Volume(2));
+        assert_eq!(t.action(true), Action::Volume(2));
+        assert_eq!(t.action(false), Action::Volume(-2));
+        let t = Turn::Same(Action::Media(Media::Next));
+        assert_eq!(t.action(false), Action::Media(Media::Next));
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "a"
+            [profiles.knobs.middle]
+            turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
+            "#,
+        )
+        .unwrap();
+        let knob = &cfg.profiles[0].knobs[&KnobPos::Middle];
+        assert_eq!(
+            knob.turn.as_ref().unwrap().action(false),
+            Action::Keys("ctrl+shift+tab".into())
+        );
+    }
+
+    #[test]
+    fn rejects_mistakes() {
+        for (bad, why) in [
+            (
+                "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=15",
+                "out of range",
+            ),
+            (
+                "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=1\naction={profile='b'}",
+                "unknown profile",
+            ),
+            (
+                "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=1\naction={keys='ctrl+nope'}",
+                "nope",
+            ),
+            (
+                "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=1\ncolor='red'",
+                "#RRGGBB",
+            ),
+            ("profile='x'\n[[profiles]]\nname='a'", "does not exist"),
+        ] {
+            let err = format!("{:#}", Config::parse(bad).unwrap_err());
+            assert!(err.contains(why), "{bad:?} gave {err:?}");
+        }
+    }
+
+    #[test]
+    fn knob_positions_match_hardware() {
+        assert_eq!(KnobPos::from_index(0), Some(KnobPos::Left));
+        assert_eq!(KnobPos::from_index(2), Some(KnobPos::Middle));
+        assert_eq!(KnobPos::from_index(1), Some(KnobPos::Right));
+    }
+}
