@@ -30,6 +30,10 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_
 
 use super::manifest::{Launch, Plugin};
 use super::{DEVICE_ID, DEVICE_NAME, DEVICE_TYPE};
+
+/// The Stream Deck version plugins are told they run in: 7.1 has the settings and resources
+/// behaviour current plugins expect (answers carry their request's id), which MisterHUB keeps.
+const APP_VERSION: &str = "7.1.0.21000";
 use crate::log;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -323,7 +327,7 @@ pub fn info(plugin: &Plugin) -> Json {
             "language": "en",
             "platform": "windows",
             "platformVersion": windows_version(),
-            "version": "6.9.1.21000",
+            "version": APP_VERSION,
         },
         "plugin": { "uuid": plugin.uuid, "version": plugin.manifest.version },
         "devicePixelRatio": 1,

@@ -17,7 +17,7 @@ This is an independent interoperability implementation written from the protocol
 | Base / knob LEDs: effect, colour, brightness, per-knob colour, per profile | tested on hardware; sliders untested (no module) |
 | Tray icon, start with Windows, config reload | tested on hardware, including start at sign-in |
 | Settings window: keys, knobs, dial, wheels, lighting, profiles | tested on hardware |
-| Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin; real plugins being tried |
+| Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
 | Firmware update | will not be implemented |
 
@@ -202,7 +202,7 @@ presses and turns. An action's own settings page shows in the settings window.
 - Not supported: protected plugins from Elgato's Marketplace (encrypted for Elgato's app),
   old plugins that run as a web page (`CodePath` of an `.html` file), profiles that come with
   plugins, multi-actions, and the touch strip's taps and swipes. MisterHUB shows itself to
-  plugins as a Stream Deck +, so plugins that check for one work.
+  plugins as a Stream Deck + in Stream Deck 7.1, so plugins that check for those work.
 
 In a config, a plugin action is `plugin = { action = "<action UUID>", id = "<any id>" }` on a
 key, the dial or a knob, in place of what it would otherwise do; the id ties the control to

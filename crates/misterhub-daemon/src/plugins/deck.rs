@@ -71,6 +71,7 @@ struct Face {
 
 const FLASH: Duration = Duration::from_millis(1500);
 const SCAN_EVERY: Duration = Duration::from_secs(1);
+const NODE_LOOK_EVERY: Duration = Duration::from_secs(10);
 
 /// Settings plugins keep, in `plugin-settings.json`.
 struct Store {
@@ -119,6 +120,8 @@ pub struct Deck {
     /// What the plugins folder looked like at the last scan.
     seen: Vec<(PathBuf, Option<SystemTime>)>,
     last_scan: Option<Instant>,
+    /// When we last looked for Node.js for a plugin waiting for it.
+    last_node_look: Option<Instant>,
     node: Option<(PathBuf, String)>,
     store: Store,
     placed: Vec<Placed>,
@@ -150,6 +153,7 @@ impl Deck {
             plugins: Vec::new(),
             seen: Vec::new(),
             last_scan: None,
+            last_node_look: None,
             node: None,
             store: Store::load(super::settings_path(config)),
             placed: Vec::new(),
@@ -290,6 +294,10 @@ impl Deck {
     fn scan(&mut self) -> Vec<Place> {
         let dir = super::dir(&self.config);
         self.install_queued();
+        if self.node_arrived() {
+            // Look again at every plugin, so those that were waiting start.
+            self.seen.clear();
+        }
         let listing = listing(&dir);
         if listing == self.seen {
             return Vec::new();
@@ -338,6 +346,36 @@ impl Deck {
         }
         self.status_dirty = true;
         self.placed.iter().filter_map(|p| p.place).collect()
+    }
+
+    /// Whether Node.js has turned up for a plugin waiting for it: fetched from the settings
+    /// window (noticed at once), or installed in Windows (looked for every few seconds).
+    fn node_arrived(&mut self) -> bool {
+        if self.node.is_some()
+            || !self
+                .plugins
+                .iter()
+                .any(|p| matches!(p.launch(), Launch::Node(_)))
+        {
+            return false;
+        }
+        // Our own copy is checked soon after it appears; one that doesn't start isn't tried
+        // more often than any other.
+        let fetched = install::own_node().is_some_and(|p| p.is_file());
+        let every = if fetched {
+            SCAN_EVERY * 2
+        } else {
+            NODE_LOOK_EVERY
+        };
+        if self.last_node_look.is_some_and(|t| t.elapsed() < every) {
+            return false;
+        }
+        self.last_node_look = Some(Instant::now());
+        self.node = install::find_node();
+        if let Some((path, version)) = &self.node {
+            log!("plugins: using Node.js {version} ({})", path.display());
+        }
+        self.node.is_some()
     }
 
     fn install_queued(&mut self) {
@@ -408,6 +446,7 @@ impl Deck {
         let face = self.faces.get(&p.id);
         let mut payload = json!({
             "settings": self.store.get("actions", &p.id),
+            "resources": self.store.get("resources", &p.id),
             "coordinates": p.place.map_or(json!({"column": 0, "row": 0}), Place::coordinates),
             "controller": p.place.map_or_else(
                 || if self.def(&p.action).is_some_and(|(_, a)| !a.on_keys()) { "Encoder" } else { "Keypad" },
@@ -427,22 +466,20 @@ impl Deck {
         self.send_with(event, p, |_| {});
     }
 
+    /// Send `event` about `p`, with its usual payload, after `extra` has changed the message.
     fn send_with(&self, event: &str, p: &Placed, extra: impl FnOnce(&mut Json)) {
         let Some(uuid) = &p.plugin else {
             return;
         };
-        let mut payload = self.settings_payload(p);
-        extra(&mut payload);
-        self.send(
-            uuid,
-            &json!({
-                "event": event,
-                "action": p.action,
-                "context": p.id,
-                "device": DEVICE_ID,
-                "payload": payload,
-            }),
-        );
+        let mut msg = json!({
+            "event": event,
+            "action": p.action,
+            "context": p.id,
+            "device": DEVICE_ID,
+            "payload": self.settings_payload(p),
+        });
+        extra(&mut msg);
+        self.send(uuid, &msg);
     }
 
     fn placed_at(&self, place: Place) -> Option<Placed> {
@@ -490,9 +527,9 @@ impl Deck {
     pub fn turn(&mut self, place: Place, ticks: i32) {
         if let Some(p) = self.placed_at(place) {
             let pressed = self.pressed.contains(&place);
-            self.send_with("dialRotate", &p, |payload| {
-                payload["ticks"] = ticks.into();
-                payload["pressed"] = pressed.into();
+            self.send_with("dialRotate", &p, |m| {
+                m["payload"]["ticks"] = ticks.into();
+                m["payload"]["pressed"] = pressed.into();
             });
         }
     }
@@ -658,7 +695,31 @@ impl Deck {
             }
             "getSettings" => {
                 if let Some(p) = &target {
-                    self.send_ev("didReceiveSettings", p);
+                    // Stream Deck 7.1 answers a request with its id, so the plugin can tell
+                    // the answer from a change made in the settings page.
+                    self.send_with("didReceiveSettings", p, |m| {
+                        if !msg["id"].is_null() {
+                            m["id"] = msg["id"].clone();
+                        }
+                    });
+                }
+                Vec::new()
+            }
+            "setResources" => {
+                if target.is_some() {
+                    self.store.set("resources", &context, payload.clone());
+                }
+                Vec::new()
+            }
+            "getResources" => {
+                if let Some(p) = &target {
+                    let resources = self.store.get("resources", &p.id);
+                    self.send_with("didReceiveResources", p, |m| {
+                        m["payload"] = json!({ "resources": resources });
+                        if !msg["id"].is_null() {
+                            m["id"] = msg["id"].clone();
+                        }
+                    });
                 }
                 Vec::new()
             }
@@ -684,13 +745,14 @@ impl Deck {
                 Vec::new()
             }
             "getGlobalSettings" => {
-                self.send(
-                    uuid,
-                    &json!({
-                        "event": "didReceiveGlobalSettings",
-                        "payload": { "settings": self.store.get("global", uuid) },
-                    }),
-                );
+                let mut m = json!({
+                    "event": "didReceiveGlobalSettings",
+                    "payload": { "settings": self.store.get("global", uuid) },
+                });
+                if !msg["id"].is_null() {
+                    m["id"] = msg["id"].clone();
+                }
+                self.send(uuid, &m);
                 Vec::new()
             }
             "openUrl" => {
