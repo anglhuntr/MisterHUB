@@ -19,7 +19,33 @@ pub struct Config {
     /// LEDs of the base, knob and slider modules, for every profile.
     #[serde(default)]
     pub lighting: Lighting,
+    /// How long a press must last to count as a hold, and how soon a second press must follow
+    /// to count as a double press.
+    #[serde(default)]
+    pub timing: Timing,
     pub profiles: Vec<Profile>,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timing {
+    /// Milliseconds; default 500.
+    pub hold_ms: Option<u32>,
+    /// Milliseconds; default 300.
+    pub double_ms: Option<u32>,
+}
+
+impl Timing {
+    pub const HOLD_RANGE: std::ops::RangeInclusive<u32> = 150..=5000;
+    pub const DOUBLE_RANGE: std::ops::RangeInclusive<u32> = 100..=1000;
+
+    pub fn hold(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.hold_ms.unwrap_or(500).into())
+    }
+
+    pub fn double(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.double_ms.unwrap_or(300).into())
+    }
 }
 
 /// LED settings. The top-level fields apply to every LED module; `base`, `knobs` and
@@ -216,7 +242,12 @@ pub struct KeyBinding {
     pub image: Option<PathBuf>,
     pub color: Option<Color>,
     pub text_color: Option<Color>,
+    /// On a press (or, when `hold` or `double` is set too, on a short press).
     pub action: Option<Action>,
+    /// When held down.
+    pub hold: Option<Action>,
+    /// When pressed twice in quick succession.
+    pub double: Option<Action>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -226,6 +257,8 @@ pub struct Dial {
     pub screen: Option<Screen>,
     pub turn: Option<Turn>,
     pub press: Option<Action>,
+    pub hold: Option<Action>,
+    pub double: Option<Action>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -233,6 +266,8 @@ pub struct Dial {
 pub struct Knob {
     pub turn: Option<Turn>,
     pub press: Option<Action>,
+    pub hold: Option<Action>,
+    pub double: Option<Action>,
     /// This knob's LED colour, over the lighting colour.
     pub color: Option<Color>,
 }
@@ -245,7 +280,7 @@ pub struct Wheel {
 }
 
 /// Knob position as seen from the front.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnobPos {
     Left,
@@ -348,7 +383,15 @@ pub enum Action {
     Run(RunSpec),
     /// Switch to another profile.
     Profile(String),
+    /// Several actions in a row, e.g. `[{ keys = "ctrl+c" }, { wait = 200 }, { text = "x" }]`.
+    Macro(Vec<Action>),
+    /// Inside a macro: pause this many milliseconds.
+    Wait(u32),
 }
+
+/// Limits on macros, so a slip in the config can't keep the deck busy for long.
+pub const MACRO_STEPS: usize = 100;
+pub const WAIT_MAX_MS: u32 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
@@ -494,19 +537,21 @@ impl Config {
                 bail!(ctx(format!("lighting brightness {level} is over 100")));
             }
             for a in p.all_actions() {
-                match a {
-                    Action::Keys(combo) => {
-                        actions::parse_combo(combo).map_err(|e| anyhow::anyhow!(ctx(e)))?;
-                    }
-                    Action::Profile(t) if !names.contains(&t.as_str()) => {
-                        bail!(ctx(format!("switches to unknown profile {t:?}")));
-                    }
-                    Action::Run(RunSpec::Argv(v)) if v.is_empty() => {
-                        bail!(ctx("run = [] has no program".into()));
-                    }
-                    _ => {}
-                }
+                check_action(a, &names, false).map_err(|e| anyhow::anyhow!(ctx(e)))?;
             }
+        }
+        if let Some(ms) = self.timing.hold_ms
+            && !Timing::HOLD_RANGE.contains(&ms)
+        {
+            bail!("timing.hold_ms {ms} is outside {:?}", Timing::HOLD_RANGE);
+        }
+        if let Some(ms) = self.timing.double_ms
+            && !Timing::DOUBLE_RANGE.contains(&ms)
+        {
+            bail!(
+                "timing.double_ms {ms} is outside {:?}",
+                Timing::DOUBLE_RANGE
+            );
         }
         Ok(())
     }
@@ -545,6 +590,39 @@ impl Config {
     }
 }
 
+/// Whether `a` can run: shortcuts parse, profiles exist, macros are flat and bounded.
+fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), String> {
+    match a {
+        Action::Keys(combo) => {
+            actions::parse_combo(combo)?;
+        }
+        Action::Profile(t) if !profiles.contains(&t.as_str()) => {
+            return Err(format!("switches to unknown profile {t:?}"));
+        }
+        Action::Run(RunSpec::Argv(v)) if v.is_empty() => {
+            return Err("run = [] has no program".into());
+        }
+        Action::Wait(_) if !in_macro => {
+            return Err("wait only works inside a macro".into());
+        }
+        Action::Wait(ms) if *ms > WAIT_MAX_MS => {
+            return Err(format!("wait {ms} is over {WAIT_MAX_MS} ms"));
+        }
+        Action::Macro(_) if in_macro => return Err("a macro can't hold another macro".into()),
+        Action::Macro(steps) if steps.is_empty() => return Err("macro = [] has no steps".into()),
+        Action::Macro(steps) if steps.len() > MACRO_STEPS => {
+            return Err(format!("a macro has over {MACRO_STEPS} steps"));
+        }
+        Action::Macro(steps) => {
+            for s in steps {
+                check_action(s, profiles, true)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 impl Profile {
     fn all_actions(&self) -> Vec<&Action> {
         let mut v: Vec<&Action> = Vec::new();
@@ -561,12 +639,18 @@ impl Profile {
                 None => {}
             }
         }
-        v.extend(self.keys.iter().filter_map(|k| k.action.as_ref()));
+        for k in &self.keys {
+            v.extend([&k.action, &k.hold, &k.double].into_iter().flatten());
+        }
         turn_actions(&self.dial.turn, &mut v);
-        v.extend(self.dial.press.iter());
+        v.extend(
+            [&self.dial.press, &self.dial.hold, &self.dial.double]
+                .into_iter()
+                .flatten(),
+        );
         for k in self.knobs.values() {
             turn_actions(&k.turn, &mut v);
-            v.extend(k.press.iter());
+            v.extend([&k.press, &k.hold, &k.double].into_iter().flatten());
         }
         for w in self.wheels.values() {
             turn_actions(&w.turn, &mut v);
@@ -588,6 +672,58 @@ mod tests {
         let cfg = Config::parse(include_str!("../../../examples/config.toml")).unwrap();
         assert!(cfg.profiles.len() >= 2);
         assert_eq!(cfg.start_profile(), 0);
+    }
+
+    #[test]
+    fn hold_double_and_macros() {
+        let cfg = Config::parse(
+            r#"
+            [timing]
+            hold_ms = 700
+            [[profiles]]
+            name = "a"
+            [[profiles.keys]]
+            key = 0
+            action = { media = "play_pause" }
+            hold = { media = "next" }
+            double = { macro = [{ keys = "ctrl+c" }, { wait = 150 }, { text = "done" }] }
+            [profiles.dial]
+            hold = { profile = "a" }
+            [profiles.knobs.left]
+            double = { media = "mute" }
+            "#,
+        )
+        .unwrap();
+        let k = cfg.profiles[0].key(0).unwrap();
+        assert_eq!(k.hold, Some(Action::Media(Media::Next)));
+        assert_eq!(
+            k.double,
+            Some(Action::Macro(vec![
+                Action::Keys("ctrl+c".into()),
+                Action::Wait(150),
+                Action::Text("done".into())
+            ]))
+        );
+        assert_eq!(cfg.timing.hold().as_millis(), 700);
+        assert_eq!(cfg.timing.double().as_millis(), 300);
+
+        let p = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=1\n";
+        for (bad, why) in [
+            ("action={wait=100}", "only works inside a macro"),
+            ("action={macro=[]}", "no steps"),
+            ("action={macro=[{macro=[{text='x'}]}]}", "another macro"),
+            ("hold={macro=[{wait=20000}]}", "over 10000"),
+            ("double={macro=[{keys='ctrl+nope'}]}", "nope"),
+            ("hold={macro=[{profile='zz'}]}", "unknown profile"),
+        ] {
+            let e = format!("{:#}", Config::parse(&format!("{p}{bad}")).unwrap_err());
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        let e = format!(
+            "{:#}",
+            Config::parse(&format!("[timing]\ndouble_ms=5\n{p}")).unwrap_err()
+        );
+        assert!(e.contains("double_ms"), "{e}");
     }
 
     #[test]

@@ -177,7 +177,13 @@ const MEDIA = [
 const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
+  ['macro', 'Several steps'],
 ];
+/** Inside a macro: no nested macros, and a pause. */
+const STEP_ACTIONS = [...ACTIONS.filter(([t]) => t !== 'macro'), ['wait', 'Wait']];
+const MACRO_STEPS = 100;
+const WAIT_MAX_MS = 10000;
+const TIMING = { hold: [500, 150, 5000], double: [300, 100, 1000] }; // default, min, max (ms)
 const PRESETS = ['#FFFFFF', '#FF3B30', '#FF9500', '#FFCC00', '#34C759', '#00C7BE', '#1E88E5', '#5E5CE6', '#B05CF0', '#FF2D96', '#202124', '#000000'];
 const LED_MODULES = [['all', 'All modules'], ['base', 'Base'], ['knobs', 'Knobs'], ['sliders', 'Sliders']];
 const KNOBS = { middle: 'Middle knob', left: 'Left knob', right: 'Right knob' };
@@ -271,6 +277,8 @@ function describeAction(a) {
   if (a.scroll !== undefined) return `Scroll ${a.scroll}`;
   if (a.run !== undefined) return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
   if (a.profile) return `Go to ${a.profile}`;
+  if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
+  if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   return '…';
 }
 
@@ -701,7 +709,7 @@ function imageField({ label, value, set, what = 'image' }) {
 
 function actionType(a) {
   if (!a || typeof a !== 'object') return '';
-  return ACTIONS.find(([t]) => t && a[t] !== undefined)?.[0] ?? '';
+  return [...ACTIONS, ['wait']].find(([t]) => t && a[t] !== undefined)?.[0] ?? '';
 }
 
 function defaultAction(t) {
@@ -713,6 +721,8 @@ function defaultAction(t) {
     case 'scroll': return { scroll: 1 };
     case 'run': return { run: '' };
     case 'profile': return { profile: S.doc.profiles.find((_, i) => i !== S.p)?.name ?? P().name };
+    case 'macro': return { macro: [{ keys: '' }] };
+    case 'wait': return { wait: 200 };
     default: return undefined;
   }
 }
@@ -731,14 +741,14 @@ const joinArgs = (a) => a.map((x) => (/\s/.test(x) || x === '' ? `"${x}"` : x)).
  * Edits one action. `get()` reads it; `set(action, structural)` stores it (undefined clears).
  * `turning` tells the hints that this action runs on a turn.
  */
-function actionEditor({ caption, captionIcon, get, set, tag, turning = false }) {
+function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false }) {
   const a = get();
   const t = actionType(a);
   const kids = [];
   const typeSel = h('select', {
-    'aria-label': `${caption}: action`,
+    'aria-label': `${caption || 'Step'}: action`,
     onchange: (e) => set(defaultAction(e.target.value), true),
-  }, ACTIONS.map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
+  }, (step ? STEP_ACTIONS : ACTIONS).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
   kids.push(h('div', { class: 'field' }, typeSel));
 
   if (t === 'keys') {
@@ -754,7 +764,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false }) 
       }),
     }, 'Record');
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, input), rec), problem,
-      h('div', { class: 'chips' }, ['ctrl+c', 'ctrl+v', 'win+d', 'alt+tab', 'ctrl+shift+esc', 'win+shift+s', 'f13'].map((c) => h('button', {
+      step ? null : h('div', { class: 'chips' }, ['ctrl+c', 'ctrl+v', 'win+d', 'alt+tab', 'ctrl+shift+esc', 'win+shift+s', 'f13'].map((c) => h('button', {
         class: 'chip', onclick: () => set({ keys: c }, true),
       }, c)))));
   } else if (t === 'text') {
@@ -807,9 +817,70 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false }) 
       'aria-label': 'Profile', onchange: (e) => set({ profile: e.target.value }, true),
     }, others.map((n) => h('option', { value: n, selected: n === a.profile }, n)))),
     others.length < 2 ? hint('Add another profile to switch to.') : null);
+  } else if (t === 'wait') {
+    kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+      h('div', { class: 'grow' }, h('input', {
+        type: 'number', min: 0, max: WAIT_MAX_MS, step: 50, value: a.wait, 'aria-label': 'Wait',
+        oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) set({ wait: Math.max(0, Math.min(WAIT_MAX_MS, n)) }, false, tag); },
+      })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms'))));
+  } else if (t === 'macro') {
+    kids.push(macroEditor({ get, set, tag }));
   }
-  return h('div', { class: 'action' },
+  return h('div', { class: step ? 'action step' : 'action' },
     caption ? h('div', { class: 'cap' }, captionIcon ? icon(captionIcon) : null, caption) : null, kids);
+}
+
+/** The steps of a macro, each with its own editor, in order. */
+function macroEditor({ get, set, tag }) {
+  const steps = () => [...(get()?.macro || [])];
+  const store = (list, structural, t) => set(list.length ? { macro: list } : undefined, structural, t);
+  const move = (j, by) => { const l = steps(); const [s] = l.splice(j, 1); l.splice(j + by, 0, s); store(l, true); };
+  const list = steps();
+  return h('div', { class: 'steps' },
+    list.map((s, j) => h('div', { class: 'step-row' },
+      h('div', { class: 'step-n' }, `${j + 1}`),
+      h('div', { class: 'grow' }, actionEditor({
+        caption: null, step: true, tag: `${tag}:${j}`,
+        get: () => steps()[j],
+        set: (a, structural, t) => {
+          const l = steps();
+          if (a === undefined) l.splice(j, 1); else l[j] = a;
+          store(l, structural || a === undefined, t);
+        },
+      })),
+      h('div', { class: 'step-tools' },
+        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move step ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, '↑'),
+        h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move step ${j + 1} down`, disabled: j === list.length - 1, onclick: () => move(j, 1) }, '↓'),
+        h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove step ${j + 1}`, onclick: () => { const l = steps(); l.splice(j, 1); store(l, true); } }, icon('x'))))),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => store([...steps(), { keys: '' }], true) }, 'Add step'),
+      h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => store([...steps(), { wait: 200 }], true) }, 'Add a wait')),
+    hint('The steps run one after another. A wait pauses before the next step.'));
+}
+
+/** Press, hold and double-press editors for something that can be pressed. */
+function pressEditors({ id, get, set, press = 'action' }) {
+  const b = get() || {};
+  const fancy = b.hold || b.double;
+  return [
+    actionEditor({
+      caption: fancy ? 'Short press' : 'When pressed', captionIcon: 'press', tag: `${id}:${press}`,
+      get: () => get()?.[press], set: (a, s, t) => set(press, a, s, t),
+    }),
+    actionEditor({
+      caption: 'When held', captionIcon: 'press', tag: `${id}:hold`,
+      get: () => get()?.hold, set: (a, s, t) => set('hold', a, s, t),
+    }),
+    actionEditor({
+      caption: 'When pressed twice', captionIcon: 'press', tag: `${id}:double`,
+      get: () => get()?.double, set: (a, s, t) => set('double', a, s, t),
+    }),
+    hint(fancy
+      ? (b.double
+        ? 'A short press now waits a moment to see if a second one follows. The times are under General.'
+        : 'A short press now acts when you let go. The hold time is under General.')
+      : 'With nothing held or pressed twice, a press acts the moment it goes down.'),
+  ];
 }
 
 function isSplit(turn) { return !!turn && (turn.clockwise !== undefined || turn.anticlockwise !== undefined); }
@@ -910,10 +981,9 @@ function keyPanel(i) {
   const col = (i % 5) + 1;
   return [
     panelHead(`Key ${i + 1}`, `Row ${row}, column ${col}`, preview),
-    section('What it does', actionEditor({
-      caption: 'When pressed', captionIcon: 'press', tag: `key${i}:action`,
-      get: () => keyOf(P(), i)?.action,
-      set: (a, structural, tag) => edit((kk) => setOrDel(kk, 'action', a), structural, tag),
+    section('What it does', pressEditors({
+      id: `key${i}`, get: () => keyOf(P(), i),
+      set: (field, a, structural, tag) => edit((kk) => setOrDel(kk, field, a), structural, tag),
     })),
     section('Face',
       field('Label', h('textarea', {
@@ -965,10 +1035,9 @@ function dialPanel() {
       id: 'dial', obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
       labels: ['Clockwise', 'Anticlockwise'],
     })),
-    section('Press', actionEditor({
-      caption: null, tag: 'dial:press',
-      get: () => P().dial?.press,
-      set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
+    section('Press', pressEditors({
+      id: 'dial', press: 'press', get: () => P().dial,
+      set: (field, a, s, t) => edit((o) => setOrDel(o, field, a), s, t),
     })),
     section('Screen',
       field('Shows', seg([['own', 'Its own picture'], ['volume', 'Volume'], ['image', 'A picture']], screenKind, async (k) => {
@@ -990,10 +1059,9 @@ function knobPanel(pos) {
   return [
     panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
     section('Turn', turnEditor({ id: `knob:${pos}`, obj: () => P().knobs?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
-    section('Press', actionEditor({
-      caption: null, tag: `knob:${pos}:press`,
-      get: () => P().knobs?.[pos]?.press,
-      set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
+    section('Press', pressEditors({
+      id: `knob:${pos}`, press: 'press', get: () => P().knobs?.[pos],
+      set: (field, a, s, t) => edit((o) => setOrDel(o, field, a), s, t),
     })),
     section('Light',
       colorField({
@@ -1195,6 +1263,20 @@ function generalPanel() {
     section('Start-up', field('Profile when MisterHUB starts', h('select', {
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
     }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, p.name))))),
+    section('Presses', ...Object.entries({ hold: 'Hold after', double: 'Second press within' }).map(([k, label]) => {
+      const [def, min, max] = TIMING[k];
+      const v = S.doc.timing?.[`${k}_ms`];
+      return field(label, h('div', { class: 'row' },
+        h('div', { class: 'grow' }, h('input', {
+          type: 'number', min, max, step: 50, value: v ?? '', placeholder: `${def}`, 'aria-label': label,
+          onchange: (e) => {
+            const raw = e.target.value.trim();
+            const n = Math.round(Number(raw));
+            if (raw && (Number.isNaN(n) || n < min || n > max)) { toast(`Use ${min} to ${max} ms.`); e.target.value = v ?? ''; return; }
+            commit((d) => { d.timing ||= {}; setOrDel(d.timing, `${k}_ms`, raw ? n : undefined); if (!Object.keys(d.timing).length) delete d.timing; }, { panel: true });
+          },
+        })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms')));
+    }), hint('For keys, knobs and the dial with something set for a hold or a double press. Empty means the usual time.')),
     section('Key labels', imageField({
       label: 'Font', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),

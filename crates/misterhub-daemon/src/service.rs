@@ -3,6 +3,7 @@
 //! Runs on its own thread. The tray (or Ctrl+C) talks to it through [`Command`]s and a stop
 //! flag; it reports back through [`Status`] updates.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use crate::config::{
     Action, Color, Config, KnobPos, LedEffect, LedModule, Profile, Screen, WheelSide,
 };
 use crate::foreground;
+use crate::gestures::{Binding, Control as Pressable, Gestures};
 use crate::log;
 use crate::render::Renderer;
 use misterhub_proto::packet::m0::ALL_LEDS;
@@ -117,6 +119,10 @@ pub struct Service {
     held_for: Option<String>,
     /// The program whose profile took over.
     app: Option<String>,
+    gestures: Gestures,
+    /// Macro steps still to run, and when the current wait ends.
+    steps: VecDeque<Action>,
+    steps_wait: Option<Instant>,
     mods: Vec<Attached>,
 }
 
@@ -141,6 +147,9 @@ impl Service {
             last_window: None,
             held_for: None,
             app: None,
+            gestures: Gestures::default(),
+            steps: VecDeque::new(),
+            steps_wait: None,
             mods: Vec::new(),
         })
     }
@@ -178,6 +187,8 @@ impl Service {
                 self.attach_new(&mut api);
             }
             self.poll_input();
+            self.tick_gestures();
+            self.run_steps();
             while let Ok(cmd) = ctl.commands.try_recv() {
                 match cmd {
                     Command::SwitchProfile(name) => self.switch_profile(&name),
@@ -233,6 +244,7 @@ impl Service {
                 // Look at the window in front again: the app rules may have changed.
                 self.last_window = None;
                 self.cfg = cfg;
+                self.gestures.reset();
                 self.renderer = renderer;
                 self.config_error = None;
                 log!("config reloaded; profile: {}", self.profile().name);
@@ -448,7 +460,7 @@ impl Service {
     /// Read whatever input is waiting on each module and act on it.
     fn poll_input(&mut self) {
         let mut lost = Vec::new();
-        let mut todo: Vec<Action> = Vec::new();
+        let mut todo: Vec<Input> = Vec::new();
         for (i, a) in self.mods.iter_mut().enumerate() {
             match a.module.read_events(5) {
                 Ok(Some((_, events))) => {
@@ -463,11 +475,56 @@ impl Service {
                 }
             }
         }
+        if !lost.is_empty() {
+            self.gestures.reset();
+        }
         for i in lost.into_iter().rev() {
             self.mods.remove(i);
         }
-        for action in todo {
-            self.act(&action);
+        let now = Instant::now();
+        for input in todo {
+            let action = match input {
+                Input::Act(a) => Some(a),
+                Input::Press(c) => {
+                    let b = Binding::of(&self.cfg.profiles[self.active], c);
+                    self.gestures.press(c, now, b)
+                }
+                Input::Release(c) => {
+                    let b = Binding::of(&self.cfg.profiles[self.active], c);
+                    self.gestures.release(c, now, b)
+                }
+            };
+            if let Some(a) = action {
+                self.act(&a);
+            }
+        }
+    }
+
+    /// Holds whose time is up, single presses no second press followed.
+    fn tick_gestures(&mut self) {
+        let p = &self.cfg.profiles[self.active];
+        let t = self.cfg.timing;
+        let due = self
+            .gestures
+            .tick(Instant::now(), t.hold(), t.double(), |c| Binding::of(p, c));
+        for a in due {
+            self.act(&a);
+        }
+    }
+
+    /// Run macro steps until one has to wait.
+    fn run_steps(&mut self) {
+        loop {
+            if let Some(until) = self.steps_wait {
+                if Instant::now() < until {
+                    return;
+                }
+                self.steps_wait = None;
+            }
+            let Some(step) = self.steps.pop_front() else {
+                return;
+            };
+            self.act(&step);
         }
     }
 
@@ -476,6 +533,13 @@ impl Service {
             Ok(Effect::None) => {}
             Ok(Effect::VolumeChanged) => self.refresh_volume_screens(false),
             Ok(Effect::SwitchProfile(name)) => self.switch_profile(&name),
+            Ok(Effect::Steps(steps)) => {
+                self.steps.extend(steps);
+                self.run_steps();
+            }
+            Ok(Effect::Wait(ms)) => {
+                self.steps_wait = Some(Instant::now() + Duration::from_millis(ms.into()));
+            }
             Err(e) => log!("{action:?}: {e:#}"),
         }
     }
@@ -497,6 +561,7 @@ impl Service {
             return;
         }
         self.active = i;
+        self.gestures.reset();
         match &self.app {
             Some(exe) => log!("profile: {} (for {exe})", self.profile().name),
             None => log!("profile: {}", self.profile().name),
@@ -574,39 +639,56 @@ pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<Dyn
     )))
 }
 
-/// The actions one input event triggers under profile `p`.
-fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Action> {
+/// What one input event means: turns act at once; presses and releases go through
+/// [`Gestures`], which decides between press, hold and double press.
+enum Input {
+    Act(Action),
+    Press(Pressable),
+    Release(Pressable),
+}
+
+fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
     let mut out = Vec::new();
     match e {
         Event::Keys(state) => {
             for (i, (&now, was)) in state.iter().zip(a.held.iter_mut()).enumerate() {
-                if now
-                    && !*was
-                    && let Some(action) = p.key(i as u8).and_then(|k| k.action.clone())
-                {
-                    out.push(action);
+                let c = Pressable::Key(i as u8);
+                match (now, *was) {
+                    (true, false) => out.push(Input::Press(c)),
+                    (false, true) => out.push(Input::Release(c)),
+                    _ => {}
                 }
                 *was = now;
             }
         }
-        Event::DialTurn(dir) => {
-            out.extend(p.dial.turn.as_ref().map(|t| t.action(*dir == Dir::Right)))
-        }
-        Event::DialPress => out.extend(p.dial.press.clone()),
+        Event::DialTurn(dir) => out.extend(
+            p.dial
+                .turn
+                .as_ref()
+                .map(|t| Input::Act(t.action(*dir == Dir::Right))),
+        ),
+        Event::DialPress => out.push(Input::Press(Pressable::Dial)),
+        Event::DialRelease => out.push(Input::Release(Pressable::Dial)),
         Event::KnobTurn { index, dir } => {
             let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
             out.extend(
                 knob.and_then(|k| k.turn.as_ref())
-                    .map(|t| t.action(*dir == Dir::Right)),
+                    .map(|t| Input::Act(t.action(*dir == Dir::Right))),
             );
         }
         Event::KnobPress { index } => {
-            let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
-            out.extend(knob.and_then(|k| k.press.clone()));
+            out.extend(KnobPos::from_index(*index).map(|pos| Input::Press(Pressable::Knob(pos))));
+        }
+        Event::KnobRelease { index } => {
+            out.extend(KnobPos::from_index(*index).map(|pos| Input::Release(Pressable::Knob(pos))));
         }
         Event::Wheel { index, down } => {
             let wheel = WheelSide::from_index(*index).and_then(|s| p.wheels.get(&s));
-            out.extend(wheel.and_then(|w| w.turn.as_ref()).map(|t| t.action(*down)));
+            out.extend(
+                wheel
+                    .and_then(|w| w.turn.as_ref())
+                    .map(|t| Input::Act(t.action(*down))),
+            );
         }
         _ => {}
     }

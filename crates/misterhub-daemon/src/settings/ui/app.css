@@ -320,6 +320,15 @@ input.invalid { border-color: var(--bad); }
 .action .cap { font-size: 12px; color: var(--text-2); margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
 .action .cap svg { width: 14px; height: 14px; color: var(--text-3); }
 .action .field:last-child { margin-bottom: 0; }
+.steps { display: flex; flex-direction: column; gap: 8px; }
+.step-row { display: flex; gap: 6px; align-items: flex-start; }
+.step-row > .grow { flex: 1; min-width: 0; }
+.step-n { width: 18px; padding-top: 9px; font-size: 12px; color: var(--text-3); text-align: right; flex: none; }
+.step-tools { display: flex; flex-direction: column; gap: 2px; flex: none; }
+.step-tools .icon-btn { width: 24px; height: 24px; font-size: 13px; }
+.step-tools .icon-btn svg { width: 12px; height: 12px; }
+.action.step { padding: 8px; background: rgba(255, 255, 255, 0.02); }
+.action.step + .action.step { margin-top: 0; }
 .recording { border-color: var(--accent) !important; box-shadow: 0 0 0 3px var(--accent-soft); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip { height: 24px; padding: 0 9px; border-radius: 12px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2); cursor: pointer; font-size: 12px; }

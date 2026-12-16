@@ -14,6 +14,10 @@ pub enum Effect {
     SwitchProfile(String),
     /// The master volume or mute state may have changed: refresh volume displays.
     VolumeChanged,
+    /// A macro: the service runs its steps in turn, waits included.
+    Steps(Vec<Action>),
+    /// Pause before the next step of a macro.
+    Wait(u32),
 }
 
 pub struct Runner {
@@ -95,6 +99,8 @@ impl Runner {
                     .with_context(|| format!("starting {program}"))?;
             }
             Action::Profile(name) => return Ok(Effect::SwitchProfile(name.clone())),
+            Action::Macro(steps) => return Ok(Effect::Steps(steps.clone())),
+            Action::Wait(ms) => return Ok(Effect::Wait(*ms)),
         }
         Ok(Effect::None)
     }

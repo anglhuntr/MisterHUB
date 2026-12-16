@@ -30,6 +30,11 @@ pub enum Event {
     KnobPress {
         index: u8,
     },
+    /// Knob `index` not pushed. A button report carries all three knobs, so this comes for
+    /// knobs that were never down as well; callers track which ones were.
+    KnobRelease {
+        index: u8,
+    },
     KnobTurn {
         index: u8,
         dir: Dir,
@@ -71,6 +76,7 @@ pub fn decode(model: Model, buf: &[u8]) -> Vec<Event> {
             for index in 0..3u8 {
                 match (is_button, at(2 + index as usize)) {
                     (true, Some(1)) => out.push(Event::KnobPress { index }),
+                    (true, Some(0)) => out.push(Event::KnobRelease { index }),
                     (false, Some(0)) => out.push(Event::KnobTurn {
                         index,
                         dir: Dir::Left,
@@ -147,8 +153,15 @@ mod tests {
         );
         assert_eq!(
             decode(Model::Knob3, &[3, 0, 0, 1, 0]),
-            vec![Event::KnobPress { index: 1 }]
+            vec![
+                Event::KnobRelease { index: 0 },
+                Event::KnobPress { index: 1 },
+                Event::KnobRelease { index: 2 }
+            ]
         );
+        // Captured: middle knob pushed (`01 2A 05 00 | 03 03 00 00 01`), then let go.
+        assert!(decode(Model::Knob3, &[3, 3, 0, 0, 1]).contains(&Event::KnobPress { index: 2 }));
+        assert!(decode(Model::Knob3, &[3, 3, 0, 0, 0]).contains(&Event::KnobRelease { index: 2 }));
         assert_eq!(
             decode(Model::Roller, &[0, 0, 255, 1]),
             vec![Event::Wheel {

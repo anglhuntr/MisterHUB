@@ -17,9 +17,17 @@
 #   { scroll = 3 }                 scroll down 3 notches (on a turn: up when anticlockwise)
 #   { run = "notepad.exe" }        start a program; or run = ["program", "arg", ...]
 #   { profile = "edit" }           switch profile
+#   { macro = [ { keys = "ctrl+a" }, { wait = 100 }, { keys = "ctrl+c" } ] }
+#                                  several actions in a row; { wait = ms } pauses (up to 10000)
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
+#
+# Keys (`action`), the dial and the knobs (`press`) can also have `hold` (held down) and
+# `double` (pressed twice quickly). With only a press action, it fires the moment the control
+# goes down. With a hold, a short press fires on release; with a double press, a short press
+# waits to see if a second one follows. The times are in [timing]: hold_ms (default 500) and
+# double_ms (default 300).
 
 #
 # Lighting (the base, knob and slider LEDs):
@@ -58,6 +66,9 @@ key = 0
 label = "Play\nPause"
 color = "#1E88E5"
 action = { media = "play_pause" }
+# Hold for the next track, press twice for the previous one.
+hold = { media = "next" }
+double = { media = "previous" }
 
 [[profiles.keys]]
 key = 1
@@ -127,6 +138,8 @@ color = "#8E24AA"
 key = 0
 label = "Copy"
 action = { keys = "ctrl+c" }
+# Hold to copy everything.
+hold = { macro = [{ keys = "ctrl+a" }, { wait = 100 }, { keys = "ctrl+c" }] }
 
 [[profiles.keys]]
 key = 1

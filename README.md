@@ -69,7 +69,12 @@ from a terminal, it prints its log there too.
   wheels are `left`, `right`. Turn bindings follow the direction for `volume` and `scroll`, or take
   separate `clockwise` / `anticlockwise` actions.
 - Actions: key combinations, typed text, media keys, exact master volume steps, scrolling,
-  starting programs, switching profiles.
+  starting programs, switching profiles, and macros: several of those in a row, with pauses
+  (`{ macro = [{ keys = "ctrl+a" }, { wait = 100 }, { keys = "ctrl+c" }] }`).
+- Keys, knobs and the dial can do something else when held (`hold`) or pressed twice
+  (`double`). A control with only a press action still fires the moment it goes down; with a
+  hold, a short press fires on release; with a double press, a short press waits a moment
+  (300 ms) for a second one. `[timing]` sets `hold_ms` and `double_ms`.
 - The dial can show a live master-volume ring (`screen = "volume"`), kept in step with changes
   made anywhere in Windows.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
@@ -103,11 +108,13 @@ so the board can also be turned by hand in quarter turns. The window remembers t
 
 The slot table agrees with [HubDeck](https://github.com/Przemotar/hubdeck)'s, which was checked
 on hardware, wherever the vendor app's own layout agrees with itself; HubDeck's notes on the
-tilt switch and over-the-edge modules are where those two came from, and its per-app profiles
-are where `apps` came from.
+tilt switch and over-the-edge modules are where those two came from, and its per-app profiles,
+hold and double-press actions and macros are where ours came from.
 
 - Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
+- Press, hold and press-twice actions for keys, knobs and the dial; **Several steps** builds a
+  macro. The hold and double-press times are under General.
 - Lighting: for every profile or one, for all LED modules or one kind, with what each module
   ends up showing.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
