@@ -380,8 +380,10 @@ impl Service {
                 m.set_host_mode(true)?;
                 m.set_backlight(p.keypad.backlight.unwrap_or(100))?;
                 let screen = match &p.keypad.screen {
-                    Some(path) => imaging::load(path)
-                        .with_context(|| format!("loading {}", path.display()))?,
+                    Some(path) => self.upright_screen(
+                        &imaging::load(path)
+                            .with_context(|| format!("loading {}", path.display()))?,
+                    ),
                     None => DynamicImage::ImageRgb8(image::RgbImage::new(
                         imaging::KEYPAD_SCREEN.0,
                         imaging::KEYPAD_SCREEN.1,
@@ -819,6 +821,16 @@ impl Service {
         match self.cfg.orientation {
             Orientation::Horizontal => img.clone(),
             Orientation::Vertical => img.rotate90(),
+        }
+    }
+
+    /// The keypad's whole-screen picture, upright: standing up, the screen is tall, so the
+    /// picture is fitted to a tall shape before it's turned.
+    fn upright_screen(&self, img: &DynamicImage) -> DynamicImage {
+        let (w, h) = imaging::KEYPAD_SCREEN;
+        match self.cfg.orientation {
+            Orientation::Horizontal => img.clone(),
+            Orientation::Vertical => self.upright(&img.resize_to_fill(h, w, FilterType::Lanczos3)),
         }
     }
 
