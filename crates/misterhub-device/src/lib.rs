@@ -245,6 +245,25 @@ impl Module {
         ))
     }
 
+    /// Current brightness of each LED zone (follows `set_led_brightness`).
+    pub fn led_brightness(&self) -> Result<Vec<u8>, Error> {
+        self.m0_list(packet::m0::GET_LED_BRIGHTNESS)
+    }
+
+    /// The effect each LED zone powers up in. This does not follow `set_led_mode` (which
+    /// lasts until the module is unplugged), so it is what to go back to.
+    pub fn stored_led_modes(&self) -> Result<Vec<u8>, Error> {
+        self.m0_list(packet::m0::GET_LED_MODE)
+    }
+
+    /// An M0 list reply: `[id, n, v0 .. v(n-1)]`.
+    fn m0_list(&self, id: u8) -> Result<Vec<u8>, Error> {
+        self.m0_target()?;
+        let b = self.get_feature(id)?;
+        let n = *b.get(1).ok_or(Error::BadReply)? as usize;
+        b.get(2..2 + n).map(<[u8]>::to_vec).ok_or(Error::BadReply)
+    }
+
     pub fn set_led_mode(&self, index: u8, mode: u8) -> Result<(), Error> {
         self.write(&packet::m0::led_mode(
             self.out_len(),

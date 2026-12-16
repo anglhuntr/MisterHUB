@@ -59,9 +59,31 @@ struct Attached {
     held: [bool; 15],
     /// Dial: the volume state currently drawn, if the screen shows volume.
     shown_volume: Option<(u8, bool)>,
+    /// LED module: how its LEDs were before the service first changed them.
+    leds_before: Option<LedState>,
+}
+
+/// What to put an LED module back to: per zone, its brightness when the service found it and
+/// the effect it powers up in. (Colours can't be read back; the power-up effect is a
+/// colour-cycling one out of the box.)
+struct LedState {
+    brightness: Vec<u8>,
+    modes: Vec<u8>,
 }
 
 impl Attached {
+    /// Put the LEDs back the way they were before the service changed them, if it did.
+    fn restore_leds(&mut self) -> anyhow::Result<()> {
+        let Some(s) = self.leds_before.take() else {
+            return Ok(());
+        };
+        for (zone, (&mode, &level)) in s.modes.iter().zip(&s.brightness).enumerate() {
+            self.module.set_led_mode(zone as u8, mode)?;
+            self.module.set_led_brightness(zone as u8, level)?;
+        }
+        Ok(())
+    }
+
     fn label(&self) -> String {
         format!(
             "{} [{}]",
@@ -158,10 +180,12 @@ impl Service {
             }
         }
 
-        log!("stopping: handing the screens back");
-        for a in &self.mods {
+        log!("stopping: handing the screens and lights back");
+        for a in &mut self.mods {
             if a.module.model.family() != Family::M0 {
                 let _ = a.module.set_host_mode(false);
+            } else if let Err(e) = a.restore_leds() {
+                log!("restoring the lights on {}: {e:#}", a.label());
             }
         }
         Ok(())
@@ -219,6 +243,7 @@ impl Service {
                 module,
                 held: [false; 15],
                 shown_volume: None,
+                leds_before: None,
             };
             log!("connected: {}", a.label());
             if let Err(e) = self.setup(&mut a) {
@@ -292,17 +317,17 @@ impl Service {
                     }
                 }
             }
-            Model::Base => self.setup_lights(m, LedModule::Base)?,
-            Model::Knob3 => self.setup_lights(m, LedModule::Knobs)?,
-            Model::Slider5 => self.setup_lights(m, LedModule::Sliders)?,
+            Model::Base => self.setup_lights(a, LedModule::Base)?,
+            Model::Knob3 => self.setup_lights(a, LedModule::Knobs)?,
+            Model::Slider5 => self.setup_lights(a, LedModule::Sliders)?,
             _ => {}
         }
         Ok(())
     }
 
     /// Set an LED module's effect, brightness and colour. With no lighting configured for it,
-    /// the module keeps whatever it shows (its stored effect, out of the box).
-    fn setup_lights(&self, m: &Module, module: LedModule) -> anyhow::Result<()> {
+    /// the module goes back to how the service found it.
+    fn setup_lights(&self, a: &mut Attached, module: LedModule) -> anyhow::Result<()> {
         let p = self.profile();
         let light = self.cfg.light(p, module);
         let knob_colors: Vec<(u8, Color)> = match module {
@@ -314,8 +339,22 @@ impl Service {
             _ => Vec::new(),
         };
         if light.is_empty() && knob_colors.is_empty() {
-            return Ok(());
+            return a.restore_leds();
         }
+        let m = &a.module;
+        if a.leds_before.is_none() {
+            match m
+                .led_brightness()
+                .and_then(|b| Ok((b, m.stored_led_modes()?)))
+            {
+                Ok((brightness, modes)) => a.leds_before = Some(LedState { brightness, modes }),
+                Err(e) => log!(
+                    "reading the lights on {}: {e} (they won't be restored)",
+                    a.label()
+                ),
+            }
+        }
+        let m = &a.module;
         // The base has one LED zone, addressed as 0; the others take "all".
         let all = if module == LedModule::Base {
             0

@@ -53,7 +53,7 @@ misterhubd
 - **Open log**: `%LOCALAPPDATA%\MisterHUB\misterhubd.log` (or `--log <file>`).
 - **Start with Windows**: adds or removes `MisterHUB` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from.
-- **Quit**: the screens go back to their stored logo.
+- **Quit**: the screens go back to their stored logo and the LEDs to their own effect.
 
 Without `--config` it reads `%APPDATA%\MisterHUB\config.toml`, and writes a starter copy of
 [`examples/config.toml`](examples/config.toml) there on first run; that file documents every
@@ -69,7 +69,8 @@ from a terminal, it prints its log there too.
   made anywhere in Windows.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
-  one is active.
+  one is active. On Quit the LEDs go back to their own effect, as the screens go back to
+  their logo.
 - `misterhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 

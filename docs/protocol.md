@@ -211,7 +211,11 @@ M0 LEDs, confirmed by eye on the knob module and the base:
   2 breathing, 3 strobe, 4 spring (commented out in the UI), 5 cycling, 6 random, 7 wave,
   8 water, 9 rainbow. Knobs ship in 9. The UI offers a colour for 1–4 only.
 - With the persist byte 0 (as the vendor app sends it), settings last until the module is
-  unplugged.
+  unplugged; replugging brings back the stored effect (confirmed: rainbow again).
+- GET_FEATURE `0x32` (brightness, `[32, n, v0..]`) follows `02 2E`. GET_FEATURE `0x34`
+  (mode, `[34, n, m0..]`) does **not** follow `02 2C`: it keeps reporting the stored
+  power-up effect (`09` here while the LEDs showed static). MisterHUB reads both before it
+  first changes a module's LEDs and sets them back when it stops.
 
 1. Meaning of payload bytes the UI ignores (mode byte 5, colour byte 7 on the wire).
 2. LCD query reports other than device info (`0x37`-`0x3E`, `0x47`-`0x4E`) return 0 bytes;

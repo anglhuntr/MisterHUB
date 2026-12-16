@@ -30,7 +30,8 @@
 # profile is active. Inside either, [lighting.base], [lighting.knobs] and [lighting.sliders]
 # override the shared values for one kind of module, and a knob can set its own `color`.
 # Setting a colour without an effect means static. Leave lighting out entirely and the
-# modules keep their own effect (rainbow, out of the box).
+# modules keep their own effect (rainbow, out of the box); when MisterHUB quits, or switches
+# to a profile without lighting, they go back to it.
 
 profile = "media"
 # font = "C:/Windows/Fonts/segoeuib.ttf"
