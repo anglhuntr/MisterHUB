@@ -248,11 +248,22 @@ impl State {
                 continue;
             }
             seen.push(id);
+            // The base's tilt switch: read through a handle of our own (the service keeps its
+            // own open; a feature read doesn't disturb it).
+            let flat = match (f.model, &self.hid) {
+                (misterhub_proto::Model::Base, Some(api)) => {
+                    misterhub_device::Module::open(api, &f)
+                        .and_then(|m| m.base_is_flat())
+                        .ok()
+                }
+                _ => None,
+            };
             out.push(json!({
                 "kind": kind_name(f.model),
                 "name": f.model.name(),
                 "serial": f.serial,
                 "slot": misterhub_device::placement::slot(&f.path),
+                "flat": flat,
             }));
         }
         Json::Array(out)

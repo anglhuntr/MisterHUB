@@ -127,6 +127,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .card.plate { background: linear-gradient(160deg, #1d1d21 0%, #141417 70%, #121214 100%); }
 .socket { position: absolute; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); }
 .strip.base-strip { top: auto; bottom: 6px; margin-top: 0; height: 6px; border-radius: 3px; }
+.board-turn {
+  position: absolute; left: 14px; top: 12px; display: flex; align-items: center; gap: 6px;
+  padding: 5px 10px 5px 8px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px;
+  background: rgba(20, 20, 24, 0.7); color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer;
+}
+.board-turn:hover { color: var(--text-1, #fff); border-color: rgba(255, 255, 255, 0.18); }
+.board-turn svg { width: 15px; height: 15px; }
 .card.shelf { outline: 1px dashed rgba(255, 255, 255, 0.12); outline-offset: 6px; }
 /* A module drawn upright and turned the way it sits on the base; its text is turned back. */
 .card-turn { position: absolute; left: 50%; top: 50%; transform-origin: center; }

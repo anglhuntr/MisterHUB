@@ -86,8 +86,16 @@ MisterHUB starts in. Modules that aren't plugged in are dimmed but can still be 
 The board is laid out the way your modules sit on the base, turned the way they are turned, and
 it follows along when you move one. Each connector on the base is a port of a USB hub inside it,
 so the chain of hub ports down to a module says which connector it is on (`misterhub list`
-shows it as `slot=`). A module that isn't plugged in takes its usual spot if that is free, or
-waits below the base.
+shows it as `slot=`). A module may hang over the base's edge, and is drawn that way. A module
+that isn't plugged in takes its usual spot if that is free, or waits below the base.
+
+The button at the top left turns the board. On **Auto** it follows the base's tilt switch
+(lying flat or standing up); the switch only tells those two apart, and on some bases it sticks,
+so the board can also be turned by hand in quarter turns. The window remembers the choice.
+
+The slot table agrees with [HubDeck](https://github.com/Przemotar/hubdeck)'s, which was checked
+on hardware, wherever the vendor app's own layout agrees with itself; HubDeck's notes on the
+tilt switch and over-the-edge modules are where those two came from.
 
 - Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.

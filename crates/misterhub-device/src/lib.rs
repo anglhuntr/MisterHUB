@@ -265,6 +265,17 @@ impl Module {
         b.get(2..2 + n).map(<[u8]>::to_vec).ok_or(Error::BadReply)
     }
 
+    /// Whether the base is lying flat (`true`) or standing up (`false`), from its tilt switch.
+    /// The reply is `35 00 vv` with `vv` 1 for flat; the base sends the same as an input event
+    /// when it moves.
+    pub fn base_is_flat(&self) -> Result<bool, Error> {
+        if self.model != Model::Base {
+            return Err(Error::Unsupported(self.model.name()));
+        }
+        let b = self.get_feature(packet::m0::GET_DIRECTION)?;
+        Ok(*b.get(2).ok_or(Error::BadReply)? == 1)
+    }
+
     pub fn set_led_mode(&self, index: u8, mode: u8) -> Result<(), Error> {
         self.write(&packet::m0::led_mode(
             self.out_len(),

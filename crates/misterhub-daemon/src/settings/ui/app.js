@@ -75,6 +75,13 @@ function icon(name) {
 
 /* ------------------------------------------------------------------ state */
 
+function savedTurn() {
+  try {
+    const v = localStorage.getItem('boardTurn');
+    return v === null || v === 'auto' ? 'auto' : [0, 90, 180, 270].includes(Number(v)) ? Number(v) : 'auto';
+  } catch { return 'auto'; }
+}
+
 const S = {
   doc: null,
   path: '',
@@ -83,7 +90,8 @@ const S = {
   sel: { t: 'profile' },   // what the panel shows
   saved: '',               // finalDoc() as last saved or loaded
   undo: [], redo: [], lastTag: null, lastTime: 0,
-  devices: null,           // [{kind, name, serial}], null until known
+  devices: null,           // [{kind, name, serial, slot, flat}], null until known
+  turn: savedTurn(),       // how the board is turned: 'auto' or 0/90/180/270 (kept by the window)
   turnMode: {},            // panel choice "same"/"split" per control, before it has actions
   lightScope: 'all', lightModule: 'all',
   recording: null,
@@ -299,12 +307,14 @@ function present(kind) {
   return !S.devices || S.devices.some((d) => d.kind === kind);
 }
 
-/* Where modules sit. The base is a 6 x 4 grid of cells (seen with its cable at the back). Each
+/* Where modules sit. The base is a 6 x 4 grid of cells (lying flat, cable at the back). Each
  * connector on it is a hub port, and the daemon reports a module's port chain as its slot ("23").
  * SLOTS gives each connector's spot on the base in cells, measured from the top-left corner; every
  * connector sits a quarter-cell in from a cell's corner. A module's own connector is at `plug`
  * (cells from its top-left corner when upright), so the one rotation that puts its corner on a
- * whole cell is how it is turned. */
+ * whole cell is how it is turned. A module may hang over the base's edge (keys in slot 111 do).
+ * The same model matches HubDeck's table, which was checked on hardware, wherever the vendor's
+ * own layout agrees with itself. */
 const GRID = { w: 6, h: 4, pitch: 132, gap: 12, pad: 20 };
 const SLOTS = {
   111: [3.75, 0.25], 112: [4.75, 2.25], 113: [5.75, 3.75], 114: [2.25, 3.25],
@@ -315,6 +325,9 @@ const SLOTS = {
   31: [3.75, 1.75], 32: [2.25, 1.25], 33: [2.25, 0.25], 34: [5.75, 1.75],
   41: [2.75, 3.75], 42: [3.75, 3.75], 43: [2.75, 2.25], 44: [1.75, 2.25],
 };
+/* Two spots the model doesn't explain (the sliders may have a second connector underneath);
+ * these are where the vendor's app draws them. */
+const FIXED = { 'sliders@31': [0, 2, 0], 'sliders@32': [2, 2, 0] };
 const MODULES = {
   keypad: { w: 4, h: 3, plug: [3.75, 1.25], home: [0, 1] },
   dial: { w: 2, h: 2, plug: [1.75, 0.25], home: [4, 2] },
@@ -323,41 +336,60 @@ const MODULES = {
   sliders: { w: 4, h: 2, plug: [3.75, 0.25], home: null },
 };
 const FOOT = 38;
+const TURNS = ['auto', 0, 90, 180, 270];
 
 /** A point in an upright w x h module after turning it clockwise by `rot` degrees. */
 function turnPoint([x, y], w, h, rot) {
   return { 0: [x, y], 90: [h - y, x], 180: [w - x, h - y], 270: [y, w - x] }[rot];
 }
 
-/** {x, y, w, h, rot} in cells for a module of `kind` plugged into `slot`, or null. */
+/** {x, y, w, h, rot} in base cells for a module of `kind` plugged into `slot`, or null. */
 function placeOnSlot(kind, slot) {
   const m = MODULES[kind];
+  if (!m) return null;
+  const fixed = FIXED[`${kind}@${slot}`];
+  if (fixed) return { x: fixed[0], y: fixed[1], w: m.w, h: m.h, rot: fixed[2] };
   const at = SLOTS[slot];
-  if (!m || !at) return null;
+  if (!at) return null;
   for (const rot of [0, 90, 180, 270]) {
     const [px, py] = turnPoint(m.plug, m.w, m.h, rot);
     const x = at[0] - px;
     const y = at[1] - py;
-    const [w, h] = rot % 180 ? [m.h, m.w] : [m.w, m.h];
-    const whole = Math.abs(x - Math.round(x)) < 1e-6 && Math.abs(y - Math.round(y)) < 1e-6;
-    if (whole && x >= 0 && y >= 0 && x + w <= GRID.w && y + h <= GRID.h) {
+    if (Math.abs(x - Math.round(x)) < 1e-6 && Math.abs(y - Math.round(y)) < 1e-6) {
+      const [w, h] = rot % 180 ? [m.h, m.w] : [m.w, m.h];
       return { x: Math.round(x), y: Math.round(y), w, h, rot };
     }
   }
   return null;
 }
 
-/** Where each module goes: its detected slot, else its usual spot if that is free, else the shelf
- * under the base. Returns {kind: {x, y, w, h, rot, onBase}} with x/y in pixels on the board. */
+/** A rectangle of base cells as seen with the whole base turned clockwise by `t`. */
+function turnRect(b, t) {
+  const W = GRID.w;
+  const H = GRID.h;
+  const rot = ((b.rot ?? 0) + t) % 360;
+  if (t === 90) return { x: H - b.y - b.h, y: b.x, w: b.h, h: b.w, rot };
+  if (t === 180) return { x: W - b.x - b.w, y: H - b.y - b.h, w: b.w, h: b.h, rot };
+  if (t === 270) return { x: b.y, y: W - b.x - b.w, w: b.h, h: b.w, rot };
+  return { ...b, rot };
+}
+
+/** How the board is turned: the user's choice, or from the base's tilt switch. Standing up, the
+ * base is drawn a quarter turn anticlockwise from lying flat (as HubDeck found on a real deck). */
+function boardTurn() {
+  const pick = S.turn ?? 'auto';
+  if (pick !== 'auto') return pick;
+  const flat = S.devices?.find((d) => d.kind === 'base')?.flat;
+  return flat === false ? 270 : 0;
+}
+
+/** Where everything goes on the board, in pixels. Modules take their detected slot, else their
+ * usual spot if that is free, else the shelf under the base. */
 function layout(kinds) {
   const taken = new Set();
-  const free = (b) => {
-    for (let i = b.x; i < b.x + b.w; i++) for (let j = b.y; j < b.y + b.h; j++) if (taken.has(`${i},${j}`)) return false;
-    return true;
-  };
-  const take = (b) => {
-    for (let i = b.x; i < b.x + b.w; i++) for (let j = b.y; j < b.y + b.h; j++) taken.add(`${i},${j}`);
-  };
+  const cellsOf = (b, f) => { for (let i = b.x; i < b.x + b.w; i++) for (let j = b.y; j < b.y + b.h; j++) if (f(`${i},${j}`)) return true; return false; };
+  const free = (b) => !cellsOf(b, (c) => taken.has(c));
+  const take = (b) => cellsOf(b, (c) => { taken.add(c); return false; });
   const cells = {};
   for (const kind of kinds) {
     const slot = S.devices?.find((d) => d.kind === kind && d.slot)?.slot;
@@ -370,24 +402,41 @@ function layout(kinds) {
     const b = { x: m.home[0], y: m.home[1], w: m.w, h: m.h, rot: 0 };
     if (free(b)) { take(b); cells[kind] = b; }
   }
-  const px = (n) => n * GRID.pitch - GRID.gap;
-  const out = {};
-  for (const [kind, b] of Object.entries(cells)) {
-    out[kind] = { ...b, left: GRID.pad + b.x * GRID.pitch, top: GRID.pad + b.y * GRID.pitch, width: px(b.w), height: px(b.h), onBase: true };
-  }
-  let x = 0;
-  const shelfTop = plateSize().h + 28;
-  for (const kind of kinds) {
-    if (out[kind]) continue;
-    const m = MODULES[kind];
-    out[kind] = { rot: 0, w: m.w, h: m.h, left: x, top: shelfTop, width: px(m.w), height: px(m.h), onBase: false };
-    x += px(m.w) + 20;
-  }
-  return out;
-}
 
-function plateSize() {
-  return { w: 2 * GRID.pad + GRID.w * GRID.pitch - GRID.gap, h: 2 * GRID.pad + GRID.h * GRID.pitch - GRID.gap + 14 + FOOT };
+  const t = boardTurn();
+  const plateCells = turnRect({ x: 0, y: 0, w: GRID.w, h: GRID.h }, t);
+  const seen = Object.fromEntries(Object.entries(cells).map(([k, b]) => [k, turnRect(b, t)]));
+  const all = [plateCells, ...Object.values(seen)];
+  const minX = Math.min(...all.map((r) => r.x));
+  const minY = Math.min(...all.map((r) => r.y));
+  const px = (n) => n * GRID.pitch - GRID.gap;
+  const plate = {
+    left: -minX * GRID.pitch, top: -minY * GRID.pitch, cols: plateCells.w, rows: plateCells.h,
+    width: 2 * GRID.pad + px(plateCells.w), height: 2 * GRID.pad + px(plateCells.h) + 14 + FOOT,
+  };
+  const mods = {};
+  for (const [kind, r] of Object.entries(seen)) {
+    mods[kind] = {
+      rot: r.rot, left: GRID.pad + (r.x - minX) * GRID.pitch, top: GRID.pad + (r.y - minY) * GRID.pitch,
+      width: px(r.w), height: px(r.h), onBase: true,
+    };
+  }
+  const right = (b) => b.left + b.width;
+  const bottom = (b) => b.top + b.height;
+  const onBoard = [plate, ...Object.values(mods)];
+  let width = Math.max(...onBoard.map(right));
+  const shelfTop = Math.max(...onBoard.map(bottom)) + 28;
+  let height = shelfTop - 28;
+  let x = 0;
+  for (const kind of kinds) {
+    if (mods[kind]) continue;
+    const m = MODULES[kind];
+    mods[kind] = { rot: 0, left: x, top: shelfTop, width: px(m.w), height: px(m.h), onBase: false };
+    x += px(m.w) + 20;
+    width = Math.max(width, right(mods[kind]));
+    height = Math.max(height, bottom(mods[kind]));
+  }
+  return { plate, mods, width, height, turn: t };
 }
 
 /** The size a module's drawing is made at: upright, below its name bar. */
@@ -445,7 +494,8 @@ function renderStage() {
     }, h('span', { class: 'num' }, i + 1), k?.label ? h('span', { class: 'label' }, k.label) : null));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
-  const at = layout(['keypad', 'dial', 'knobs', 'roller', ...(sliders ? ['sliders'] : [])]);
+  const L = layout(['keypad', 'dial', 'knobs', 'roller', ...(sliders ? ['sliders'] : [])]);
+  const at = L.mods;
 
   const keypad = card('keypad', '15-key LCD pad', at.keypad,
     h('div', { class: 'keypad-screen', style: { backgroundImage: pad.screen ? cssUrl(pad.screen) : null } }, keys),
@@ -492,18 +542,18 @@ function renderStage() {
   }, h('span', null, side === 'left' ? 'Left' : 'Right')));
   const rollerCard = card('roller', 'Scroll wheels', at.roller, wheels);
 
-  const plate = plateSize();
+  const plate = L.plate;
   const baseLook = ledLook(lightFor(p, 'base'), null);
   const sockets = [];
-  for (let j = 0; j < GRID.h; j++) {
-    for (let i = 0; i < GRID.w; i++) {
+  for (let j = 0; j < plate.rows; j++) {
+    for (let i = 0; i < plate.cols; i++) {
       sockets.push(h('div', {
         class: 'socket',
         style: { left: `${GRID.pad + i * GRID.pitch}px`, top: `${GRID.pad + j * GRID.pitch}px`, width: `${GRID.pitch - GRID.gap}px`, height: `${GRID.pitch - GRID.gap}px` },
       }));
     }
   }
-  const baseCard = card('base', 'Base', { left: 0, top: 0, width: plate.w, height: plate.h },
+  const baseCard = card('base', 'Base', plate,
     [sockets, h('div', {
       class: `strip base-strip hit ${baseLook.cls}${isSel('lighting', 'm', 'base') ? ' sel-ring' : ''}`,
       style: baseLook.style, title: 'Base lighting', onclick: () => select({ t: 'lighting', m: 'base' }),
@@ -523,11 +573,21 @@ function renderStage() {
   }
 
   const parts = [keypad, dialCard, knobsCard, rollerCard, slidersCard].filter(Boolean);
-  const width = Math.max(plate.w, ...parts.map((c) => parseFloat(c.style.left) + parseFloat(c.style.width)));
-  const height = Math.max(plate.h, ...parts.map((c) => parseFloat(c.style.top) + parseFloat(c.style.height)));
-  const board = h('div', { class: 'board', style: { width: `${width}px`, height: `${height}px` } }, baseCard, parts);
+  const board = h('div', { class: 'board', style: { width: `${L.width}px`, height: `${L.height}px` } }, baseCard, parts);
   const off = Object.values(at).some((b) => !b.onBase);
-  stage.replaceChildren(board, h('div', { class: 'stage-hint' },
+  const flat = S.devices?.find((d) => d.kind === 'base')?.flat;
+  const turnLabel = S.turn === 'auto'
+    ? `Auto${flat === true ? ' · lying flat' : flat === false ? ' · standing up' : ''}`
+    : `Turned ${S.turn}°`;
+  const turnButton = h('button', {
+    class: 'board-turn', title: 'How the board is drawn: Auto follows the base’s tilt switch; click to turn it yourself',
+    onclick: () => {
+      S.turn = TURNS[(TURNS.indexOf(S.turn) + 1) % TURNS.length];
+      try { localStorage.setItem('boardTurn', String(S.turn)); } catch { /* not kept */ }
+      renderStage();
+    },
+  }, icon('turn'), h('span', null, turnLabel));
+  stage.replaceChildren(board, turnButton, h('div', { class: 'stage-hint' },
     off ? 'Modules below the base aren’t plugged into it. Click a key, knob, wheel or the dial to choose what it does.'
       : 'Click a key, knob, wheel or the dial to choose what it does.'));
   fitBoard();
