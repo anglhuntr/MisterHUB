@@ -399,6 +399,13 @@ impl Renderer {
         px
     }
 
+    /// What one CSS pixel of font size is at `scale` in our text drawing, which sizes text by
+    /// the font's whole height (ascent to descent) where CSS sizes it by the em.
+    fn css_px(&self, scale: f32) -> f32 {
+        let per_em = self.font.units_per_em().unwrap_or(1000.0);
+        scale * self.font.height_unscaled() / per_em
+    }
+
     /// The dial's volume screen, as Settings shows it: an arc open at the bottom, filled
     /// clockwise from the lower left, the level in the middle.
     pub fn volume_screen(&self, size: (u32, u32), level: u8, muted: bool) -> RgbImage {
@@ -434,15 +441,17 @@ impl Renderer {
                         *level,
                         if *dim { Rgb([120, 124, 132]) } else { ARC_FILL },
                     );
-                    // The number as large as fits inside the ring (62 of 76 across).
-                    self.draw_text_in(&mut img, value, cx, cy - 10.0 * s, 110.0 * s, 64.0 * s, fg);
+                    // As Settings lays it out: the number 64 px and the caption 15 px (CSS
+                    // font sizes), stacked 6 px apart and centred together.
+                    let em = self.css_px(s);
+                    self.draw_text_in(&mut img, value, cx, cy - 12.0 * s, 128.0 * s, 64.0 * em, fg);
                     self.draw_text_in(
                         &mut img,
                         &crate::i18n::tr(caption),
                         cx,
-                        cy + 33.0 * s,
+                        cy + 35.0 * s,
                         100.0 * s,
-                        15.0 * s,
+                        15.0 * em,
                         ARC_CAPTION,
                     );
                 } else {
