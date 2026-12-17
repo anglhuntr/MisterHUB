@@ -11,6 +11,7 @@
 mod actions;
 mod api;
 mod autostart;
+mod brightness;
 mod config;
 mod foreground;
 mod gestures;

@@ -510,6 +510,44 @@ pub enum Action {
     Output(String),
     /// The same for recording devices (`input = "USB mic"`, `input = "next"`).
     Input(String),
+    /// Make the monitors brighter by this many percent, over DDC/CI (negated anticlockwise):
+    /// every monitor (`brightness = 10`) or one (`brightness = { monitor = 2, step = 10 }`).
+    Brightness(Brightness),
+    /// Make the hub's screens (the keypad and the dial) brighter by this many percent
+    /// (negated anticlockwise), until MisterHUB stops.
+    HubBrightness(i32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Brightness {
+    All(i32),
+    One { monitor: usize, step: i32 },
+}
+
+impl Brightness {
+    pub fn monitor(&self) -> Option<usize> {
+        match self {
+            Brightness::All(_) => None,
+            Brightness::One { monitor, .. } => Some(*monitor),
+        }
+    }
+
+    pub fn step(&self) -> i32 {
+        match self {
+            Brightness::All(s) | Brightness::One { step: s, .. } => *s,
+        }
+    }
+
+    fn reversed(&self) -> Self {
+        match self {
+            Brightness::All(s) => Brightness::All(-s),
+            Brightness::One { monitor, step } => Brightness::One {
+                monitor: *monitor,
+                step: -step,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -593,6 +631,8 @@ impl Turn {
                 (Action::Scroll(n), false) => Action::Scroll(-n),
                 (Action::AppVolume(v), false) => Action::AppVolume(v.reversed()),
                 (Action::Mic(Mic::Step(n)), false) => Action::Mic(Mic::Step(-n)),
+                (Action::Brightness(b), false) => Action::Brightness(b.reversed()),
+                (Action::HubBrightness(n), false) => Action::HubBrightness(-n),
                 _ => a.clone(),
             },
         }
@@ -805,6 +845,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         Action::Output(name) | Action::Input(name) if name.trim().is_empty() => {
             return Err("name a device, or say \"next\"".into());
         }
+        Action::Brightness(Brightness::One { monitor: 0, .. }) => {
+            return Err("monitors are counted from 1".into());
+        }
         _ => {}
     }
     Ok(())
@@ -921,6 +964,40 @@ mod tests {
         );
         let blank = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ input = ' ' }";
         assert!(Config::parse(blank).is_err());
+    }
+
+    #[test]
+    fn brightness() {
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "a"
+            [[profiles.keys]]
+            key = 0
+            action = { brightness = { monitor = 2, step = 10 } }
+            [[profiles.keys]]
+            key = 1
+            action = { hub_brightness = -20 }
+            [profiles.dial]
+            turn = { brightness = 5 }
+            "#,
+        )
+        .unwrap();
+        let p = &cfg.profiles[0];
+        assert_eq!(
+            p.key(0).unwrap().action,
+            Some(Action::Brightness(Brightness::One {
+                monitor: 2,
+                step: 10
+            }))
+        );
+        assert_eq!(p.key(1).unwrap().action, Some(Action::HubBrightness(-20)));
+        assert_eq!(
+            p.dial.turn.as_ref().unwrap().action(false),
+            Action::Brightness(Brightness::All(-5))
+        );
+        let zero = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ brightness = { monitor = 0, step = 5 } }";
+        assert!(Config::parse(zero).is_err());
     }
 
     #[test]

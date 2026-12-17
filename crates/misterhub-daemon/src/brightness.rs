@@ -1,0 +1,188 @@
+//! Monitor brightness over DDC/CI: the monitor's own setting, the one its buttons change, not a
+//! dimmed picture. Most desktop monitors take it; most laptop screens and some TVs don't.
+//!
+//! A monitor takes tens of milliseconds, sometimes more, to answer, so a thread of its own does
+//! the talking. While a knob spins, the changes that pile up for a monitor are added together
+//! and sent as one.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Devices::Display::{
+    DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
+    GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
+};
+use windows::Win32::Foundation::{LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+use windows::core::BOOL;
+
+use crate::log;
+
+/// How long a level read from a monitor is trusted before it's read again, in case its own
+/// buttons changed it.
+const TRUST: Duration = Duration::from_secs(10);
+
+/// A change of `delta` percent for monitor `n` (1-based, in the order Windows lists them), or
+/// every monitor.
+type Job = (Option<usize>, i32);
+
+static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
+
+/// Make monitor `monitor` (1-based), or every monitor, `delta` percent brighter (or darker).
+/// Returns at once; the monitors are changed on their own thread.
+pub fn change(monitor: Option<usize>, delta: i32) {
+    let tx = WORKER.get_or_init(|| {
+        let (tx, rx) = channel();
+        let _ = std::thread::Builder::new()
+            .name("brightness".into())
+            .spawn(move || work(rx));
+        tx
+    });
+    let _ = tx.send((monitor, delta));
+}
+
+fn work(rx: Receiver<Job>) {
+    // Level 0..=100 last set or read, per monitor, and when.
+    let mut known: HashMap<usize, (i32, Instant)> = HashMap::new();
+    let mut told_no_ddc: Vec<usize> = Vec::new();
+    while let Ok(first) = rx.recv() {
+        let mut jobs = vec![first];
+        jobs.extend(rx.try_iter());
+        let monitors = Monitors::now();
+        let mut deltas: HashMap<usize, i32> = HashMap::new();
+        for (which, delta) in jobs {
+            match which {
+                Some(n) if n >= 1 && n <= monitors.len() => {
+                    *deltas.entry(n - 1).or_default() += delta
+                }
+                Some(n) => log!(
+                    "brightness: there is no monitor {n}; Windows lists {}",
+                    monitors.len()
+                ),
+                None => {
+                    for i in 0..monitors.len() {
+                        *deltas.entry(i).or_default() += delta;
+                    }
+                }
+            }
+        }
+        for (i, delta) in deltas {
+            let Some((min, now, max)) = monitors.range(i) else {
+                if !told_no_ddc.contains(&i) {
+                    told_no_ddc.push(i);
+                    log!(
+                        "brightness: monitor {} ({}) doesn't take brightness over DDC/CI",
+                        i + 1,
+                        monitors.name(i)
+                    );
+                }
+                continue;
+            };
+            let level = match known.get(&i) {
+                Some(&(level, at)) if at.elapsed() < TRUST => level,
+                _ => percent(min, now, max),
+            };
+            let new = (level + delta).clamp(0, 100);
+            if monitors.set(i, raw(min, new, max)) {
+                known.insert(i, (new, Instant::now()));
+            } else {
+                known.remove(&i);
+                log!("brightness: monitor {} didn't take the change", i + 1);
+            }
+        }
+    }
+}
+
+/// A monitor's reading as a percentage of its own range.
+fn percent(min: u32, now: u32, max: u32) -> i32 {
+    if max <= min {
+        return 100;
+    }
+    ((now.clamp(min, max) - min) as f64 * 100.0 / (max - min) as f64).round() as i32
+}
+
+/// A percentage as a value in a monitor's own range.
+fn raw(min: u32, pct: i32, max: u32) -> u32 {
+    min + ((max.saturating_sub(min)) as f64 * pct.clamp(0, 100) as f64 / 100.0).round() as u32
+}
+
+/// The monitors plugged in now, one entry per physical monitor.
+struct Monitors(Vec<PHYSICAL_MONITOR>);
+
+impl Monitors {
+    fn now() -> Self {
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+            let out = unsafe { &mut *(out.0 as *mut Vec<PHYSICAL_MONITOR>) };
+            let mut n = 0u32;
+            if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(m, &mut n) }.is_ok() && n > 0 {
+                let mut list = vec![PHYSICAL_MONITOR::default(); n as usize];
+                if unsafe { GetPhysicalMonitorsFromHMONITOR(m, &mut list) }.is_ok() {
+                    out.extend(list);
+                }
+            }
+            BOOL(1)
+        }
+        let mut list: Vec<PHYSICAL_MONITOR> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                None,
+                None,
+                Some(each),
+                LPARAM(&mut list as *mut Vec<PHYSICAL_MONITOR> as isize),
+            );
+        }
+        Monitors(list)
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn name(&self, i: usize) -> String {
+        // A copy: the struct is packed, so a reference into it may be misaligned.
+        let d = self.0[i].szPhysicalMonitorDescription;
+        let end = d.iter().position(|&c| c == 0).unwrap_or(d.len());
+        String::from_utf16_lossy(&d[..end])
+    }
+
+    /// The monitor's lowest, current and highest brightness, if it answers over DDC/CI.
+    fn range(&self, i: usize) -> Option<(u32, u32, u32)> {
+        let (mut min, mut now, mut max) = (0u32, 0u32, 0u32);
+        let ok = unsafe {
+            GetMonitorBrightness(self.0[i].hPhysicalMonitor, &mut min, &mut now, &mut max)
+        };
+        (ok != 0).then_some((min, now, max))
+    }
+
+    fn set(&self, i: usize, value: u32) -> bool {
+        unsafe { SetMonitorBrightness(self.0[i].hPhysicalMonitor, value) != 0 }
+    }
+}
+
+impl Drop for Monitors {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            unsafe {
+                let _ = DestroyPhysicalMonitors(&self.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_follow_the_monitors_own_range() {
+        assert_eq!(percent(0, 50, 100), 50);
+        assert_eq!(percent(20, 20, 80), 0);
+        assert_eq!(percent(20, 80, 80), 100);
+        assert_eq!(percent(0, 0, 0), 100);
+        assert_eq!(raw(0, 30, 100), 30);
+        assert_eq!(raw(20, 50, 80), 50);
+        assert_eq!(raw(0, 150, 100), 100);
+    }
+}

@@ -92,6 +92,10 @@ from a terminal, it prints its log there too.
   makes the next playback device the default, and `{ output = "Headphones" }` the first one
   whose name has that in it; `input` does the same for microphones. These set the default
   for every app, calls included, as Windows' Sound settings do.
+- Brightness: `{ brightness = 10 }` makes every monitor 10 % brighter through its own
+  setting (DDC/CI, which most desktop monitors take and most laptop screens don't), and
+  `{ brightness = { monitor = 2, step = 10 } }` one of them. `{ hub_brightness = -10 }` dims
+  the keypad and dial screens until MisterHUB stops. On a turn both follow the direction.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active. On Quit the LEDs go back to their own effect, as the screens go back to

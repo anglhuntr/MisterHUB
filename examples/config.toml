@@ -25,6 +25,9 @@
 #                                  changes its level (on a turn: lower anticlockwise)
 #   { output = "next" }            make the next playback device the default; or a name, e.g.
 #                                  { output = "Headphones" }; { input = ... } for microphones
+#   { brightness = 10 }            monitors 10 % brighter (DDC/CI); one of them with
+#                                  { brightness = { monitor = 2, step = 10 } }
+#   { hub_brightness = -10 }       the keypad and dial screens 10 % darker, until MisterHUB stops
 #
 # Live readings: a key with `show = "..."` draws a reading instead of its label and picture,
 # and the dial can show one as its `screen`. They are: clock, volume, app_volume (the app in

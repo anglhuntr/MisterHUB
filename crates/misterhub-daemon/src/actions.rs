@@ -20,6 +20,8 @@ pub enum Effect {
     Steps(Vec<Action>),
     /// Pause before the next step of a macro.
     Wait(u32),
+    /// Make the hub's screens this many percent brighter (or darker).
+    HubBrightness(i32),
 }
 
 pub struct Runner {
@@ -135,6 +137,8 @@ impl Runner {
                 }
                 return Ok(Effect::VolumeChanged);
             }
+            Action::Brightness(b) => crate::brightness::change(b.monitor(), b.step()),
+            Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
             Action::Output(want) | Action::Input(want) => {
                 let input = matches!(action, Action::Input(_));
                 let volume = self

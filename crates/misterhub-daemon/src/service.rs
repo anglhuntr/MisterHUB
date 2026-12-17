@@ -205,6 +205,8 @@ pub struct Service {
     watchers: Option<Watchers>,
     /// The computer is asleep or going away: the hub stays dark and nothing is drawn.
     asleep: bool,
+    /// The keypad's and dial's brightness as set from the hub, over what profiles say.
+    screen_level: Option<u8>,
     mods: Vec<Attached>,
 }
 
@@ -241,6 +243,7 @@ impl Service {
             api_failed: None,
             watchers: None,
             asleep: false,
+            screen_level: None,
             mods: Vec::new(),
         })
     }
@@ -483,7 +486,7 @@ impl Service {
         match m.model {
             Model::Keypad15 => {
                 m.set_host_mode(true)?;
-                m.set_backlight(p.keypad.backlight.unwrap_or(100))?;
+                m.set_backlight(self.screen_level.or(p.keypad.backlight).unwrap_or(100))?;
                 let screen = match &p.keypad.screen {
                     Some(path) => self.upright_screen(
                         &imaging::load(path)
@@ -506,7 +509,7 @@ impl Service {
             }
             Model::DialEncoder => {
                 m.set_host_mode(true)?;
-                m.set_backlight(p.dial.backlight.unwrap_or(100))?;
+                m.set_backlight(self.screen_level.or(p.dial.backlight).unwrap_or(100))?;
                 a.shown_dial = None;
                 if p.dial.plugin.is_some() {
                     return self.draw_plugin_dial(a);
@@ -1091,6 +1094,19 @@ impl Service {
             }
             Effect::Wait(ms) => {
                 self.steps_wait = Some(Instant::now() + Duration::from_millis(ms.into()));
+            }
+            Effect::HubBrightness(delta) => {
+                let p = self.profile();
+                let now = self
+                    .screen_level
+                    .unwrap_or_else(|| p.keypad.backlight.or(p.dial.backlight).unwrap_or(100));
+                let level = (i32::from(now) + delta).clamp(0, 100) as u8;
+                self.screen_level = Some(level);
+                for a in &self.mods {
+                    if matches!(a.module.model, Model::Keypad15 | Model::DialEncoder) {
+                        a.module.set_backlight(level)?;
+                    }
+                }
             }
         }
         Ok(())

@@ -207,7 +207,7 @@ const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
-  ['macro', 'Several steps'],
+  ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['macro', 'Several steps'],
 ];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
 const LIVE = [
@@ -486,6 +486,11 @@ function describeAction(a) {
   if (a.mic !== undefined) return a.mic === 'mute' ? 'Mic on / off' : `Mic ${a.mic > 0 ? '+' : ''}${a.mic} %`;
   if (a.output !== undefined) return a.output === 'next' ? 'Next speakers' : `Sound to ${a.output}`;
   if (a.input !== undefined) return a.input === 'next' ? 'Next microphone' : `Record from ${a.input}`;
+  if (a.brightness !== undefined) {
+    const b = typeof a.brightness === 'object' ? a.brightness : { step: a.brightness };
+    return `${b.monitor ? `Monitor ${b.monitor}` : 'Monitors'} ${b.step > 0 ? '+' : ''}${b.step} %`;
+  }
+  if (a.hub_brightness !== undefined) return `Hub screens ${a.hub_brightness > 0 ? '+' : ''}${a.hub_brightness} %`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   return '…';
 }
@@ -950,6 +955,8 @@ function defaultAction(t) {
     case 'mic': return { mic: 'mute' };
     case 'output': return { output: 'next' };
     case 'input': return { input: 'next' };
+    case 'brightness': return { brightness: 10 };
+    case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
     default: return undefined;
   }
@@ -1074,6 +1081,27 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
         })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
       hint(turning ? 'Each notch raises the microphone’s level this much; turning back lowers it.' : 'Raises the microphone’s level this much (negative lowers it).'));
     }
+  } else if (t === 'brightness') {
+    const b = typeof a.brightness === 'object' ? a.brightness : { step: a.brightness };
+    const store = (step, monitor, structural) => set({ brightness: monitor ? { monitor, step } : step }, structural, structural ? null : tag);
+    kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+      h('div', { class: 'grow' }, h('input', {
+        type: 'number', step: 1, value: b.step, 'aria-label': 'Brightness change',
+        oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) store(n, b.monitor, false); },
+      })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
+    h('div', { class: 'field' }, h('select', {
+      'aria-label': 'Which monitor', onchange: (e) => store(b.step, Number(e.target.value) || undefined, true),
+    }, [[0, 'Every monitor'], [1, 'Monitor 1'], [2, 'Monitor 2'], [3, 'Monitor 3'], [4, 'Monitor 4']]
+      .concat(b.monitor > 4 ? [[b.monitor, `Monitor ${b.monitor}`]] : [])
+      .map(([v, label]) => h('option', { value: v, selected: v === (b.monitor || 0) }, label)))),
+    hint(`${turning ? 'Each notch changes' : 'Changes'} the monitor’s own brightness, the one its buttons set. Most desktop monitors allow it (DDC/CI); laptop screens usually don’t. Monitors are counted in the order Windows lists them.`));
+  } else if (t === 'hub_brightness') {
+    kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+      h('div', { class: 'grow' }, h('input', {
+        type: 'number', step: 1, value: a.hub_brightness, 'aria-label': 'Hub brightness change',
+        oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) set({ hub_brightness: n }, false, tag); },
+      })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
+    hint(`${turning ? 'Each notch makes' : 'Makes'} the keypad and dial screens brighter (negative: darker), over what the profile sets, until MisterHUB stops.`));
   } else if (t === 'output' || t === 'input') {
     kids.push(deviceField(t, a[t], (v) => set({ [t]: v }, true)));
   } else if (t === 'wait') {
@@ -1174,6 +1202,10 @@ function flip(a) {
   if (a.volume !== undefined) return { volume: -a.volume };
   if (a.scroll !== undefined) return { scroll: -a.scroll };
   if (typeof a.mic === 'number') return { mic: -a.mic };
+  if (a.hub_brightness !== undefined) return { hub_brightness: -a.hub_brightness };
+  if (a.brightness !== undefined) {
+    return typeof a.brightness === 'object' ? { brightness: { ...a.brightness, step: -a.brightness.step } } : { brightness: -a.brightness };
+  }
   if (a.app_volume !== undefined) {
     return typeof a.app_volume === 'object' ? { app_volume: { ...a.app_volume, step: -a.app_volume.step } } : { app_volume: -a.app_volume };
   }
