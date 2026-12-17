@@ -3942,6 +3942,10 @@ function connectionsPanel() {
   const onOff = (key, fresh) => seg([['off', 'Off'], ['on', 'On']], S.doc[key] ? 'on' : 'off',
     (v) => commit((d) => { if (v === 'on') d[key] = fresh(); else delete d[key]; }, { panel: true }));
 
+  // An address beyond the home network, reached without encryption (http:// or ws://).
+  const plainRemote = (url, scheme) => (url || '').startsWith(`${scheme}://`)
+    && !new RegExp(`^${scheme}://(localhost|127\\.|\\[::1\\]|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[^/:]+\\.local\\b|homeassistant\\b)`).test(url);
+
   const obs = S.doc.obs;
   const [obsPassword] = secretField('Password', 'obs', 'From OBS’s connect info');
   const obsKids = [field('Use OBS Studio', onOff('obs', () => ({})))];
@@ -3952,6 +3956,9 @@ function connectionsPanel() {
     })), obsPassword,
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => tryConnection('obsTest', { address: obs.address || '' }, 'OBS') }, 'Test'),
       h('button', { class: 'btn small', onclick: () => loadObsLists(true) }, 'Fetch scenes')));
+    if (plainRemote(obs.address, 'ws')) {
+      obsKids.push(hint('This address isn’t on your home network and isn’t wss://, so the password would cross the internet unencrypted. OBS doesn’t encrypt by itself: reach it through a TLS proxy and use wss://.', true));
+    }
   }
   obsKids.push(hint('In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes and mute sources, and look different while OBS records or streams.'));
 
@@ -3965,7 +3972,7 @@ function connectionsPanel() {
     })), haToken,
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => tryConnection('haTest', { url: ha.url || '', token: haInput.value.trim() || null }, 'Home Assistant') }, 'Test'),
       h('button', { class: 'btn small', onclick: () => loadHaEntities(true) }, 'Fetch entities')));
-    if (ha.url?.startsWith('http://') && !/^http:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/:]+\.local\b|homeassistant\b)/.test(ha.url)) {
+    if (plainRemote(ha.url, 'http')) {
       haKids.push(hint('This address isn’t on your home network and isn’t https://, so the token would cross the internet unencrypted. Use https:// for a remote address.', true));
     }
   }

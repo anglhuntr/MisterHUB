@@ -275,7 +275,13 @@ fn connect(address: &str) -> anyhow::Result<Conn> {
         }
         e => anyhow!("connecting to {address}: {e}"),
     })?;
-    if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+    // wss:// (OBS behind a TLS proxy) is encrypted with the system's own TLS.
+    let tcp = match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => Some(s),
+        MaybeTlsStream::NativeTls(s) => Some(s.get_ref()),
+        _ => None,
+    };
+    if let Some(s) = tcp {
         s.set_read_timeout(Some(Duration::from_secs(5)))?;
     }
     let hello = read_json(&mut ws)?.context("OBS didn't say hello")?;
@@ -400,6 +406,17 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs the internet: wss:// gets through TLS (to a server that isn't OBS).
+    #[test]
+    #[ignore]
+    fn wss_is_encrypted_with_the_systems_tls() {
+        let e = connect("wss://echo.websocket.org")
+            .err()
+            .expect("not OBS")
+            .to_string();
+        assert!(!e.contains("TLS") && !e.contains("isn't answering"), "{e}");
+    }
 
     #[test]
     fn base64_as_obs_expects() {

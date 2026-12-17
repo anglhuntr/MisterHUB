@@ -111,6 +111,10 @@ from a terminal, it prints its log there too.
 - The OBS password and the Home Assistant token are set in **Settings › Connections**. MisterHUB
   keeps them encrypted for your Windows account in `%LOCALAPPDATA%\MisterHUB\secrets.bin`,
   never in the config, so sharing a config or a profile never shares them.
+- Both work encrypted, with the system's own TLS: `https://` for Home Assistant, and `wss://` for
+  OBS behind a TLS proxy (OBS doesn't encrypt by itself). Settings warns when an address beyond
+  your home network is plain `http://` or `ws://`, since the token or password would cross the
+  internet readable.
 - MIDI: `{ midi = { note = 60 } }` plays middle C for a moment; `{ midi = { cc = 7, value = 100
   } }` sends a control change and `{ midi = { program = 5 } }` a program change. Add `channel`
   (1 to 16) and `device` (part of the output's name; the first output otherwise). To reach a
