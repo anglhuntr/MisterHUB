@@ -1274,6 +1274,7 @@ function profileMenu(anchor) {
     ['Profile settings…', () => select({ t: 'profile' })],
     S.doc.profiles.length > 1 ? [`Delete “${p.name}”…`, () => deleteProfile(), 'danger'] : null,
     '-',
+    ['Browse the gallery…', () => browseGallery()],
     ['Import profiles…', () => importProfiles('importProfiles')],
     S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
     [`Export “${p.name}”…`, () => exportProfiles([baked(p)], p.name)],
@@ -3580,44 +3581,142 @@ async function readyProfile() {
     body: (done) => h('div', { class: 'ready-list' }, list.map((r) => {
       const base = baseOfReady(r);
       return h('button', { class: 'ready', onclick: () => done(r) },
-        h('div', { class: 'ready-keys' }, Array.from({ length: 15 }, (_, i) => {
-          const k = (r.profile.keys || r.profile.pages?.[0]?.keys || []).find((x) => x.key === i) || (base?.keys || base?.pages?.[0]?.keys || []).find((x) => x.key === i);
-          const f = k && !k.show ? faceParts(k) : null;
-          const pad = r.profile.keypad || base?.keypad || {};
-          return h('div', {
-            class: `key mini${f ? f.cls : ''}`,
-            style: { backgroundColor: k?.color || pad.key_color || '#202124', color: k?.text_color || pad.text_color || '#fff' },
-          }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
-        })),
+        miniKeys(r.profile, base),
         h('div', { class: 'ready-text' }, h('div', { class: 'ready-title' }, profileIcon(r.profile, 'ready-icon'), h('strong', null, r.title)), h('p', null, r.about)));
     })),
   });
   fitLabels(document);
   const picked = await shown;
   if (!picked) return;
-  const taken = new Set(S.doc.profiles.flatMap((p) => (p.apps || []).map((a) => a.toLowerCase())));
   const base = baseOfReady(picked);
-  const addBase = base && !S.doc.profiles.some((p) => p.name === base.name);
+  addWithBases(picked.profile, base ? [base] : []);
+}
+
+/** The first page of a profile's keys as small pictures; keys it leaves empty come from `base`. */
+function miniKeys(profile, base) {
+  return h('div', { class: 'ready-keys' }, Array.from({ length: 15 }, (_, i) => {
+    const k = (profile.keys || profile.pages?.[0]?.keys || []).find((x) => x.key === i) || (base?.keys || base?.pages?.[0]?.keys || []).find((x) => x.key === i);
+    const f = k && !k.show ? faceParts(k) : null;
+    const pad = profile.keypad || base?.keypad || {};
+    return h('div', {
+      class: `key mini${f ? f.cls : ''}`,
+      style: { backgroundColor: k?.color || pad.key_color || '#202124', color: k?.text_color || pad.text_color || '#fff' },
+    }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
+  }));
+}
+
+/** Add a ready-made or gallery profile, with the profiles it's built on (nearest first) that
+ * aren't here yet, and pick it. */
+function addWithBases(profile, bases) {
+  const taken = new Set(S.doc.profiles.flatMap((p) => (p.apps || []).map((a) => a.toLowerCase())));
+  const have = (name) => S.doc.profiles.some((p) => p.name === name);
+  const bring = bases.filter((b) => !have(b.name));
   commit((d) => {
-    const made = clone(picked.profile);
+    const made = clone(profile);
     made.name = uniqueName(made.name);
     // Each app can follow only one profile: leave out the ones another already follows.
     if (made.apps) {
-      made.apps = made.apps.filter((a) => !taken.has(a.toLowerCase()));
+      made.apps = made.apps.filter((a) => !taken.has(String(a).toLowerCase()));
       if (!made.apps.length) delete made.apps;
     }
-    // Bring the profile it's built on, unless there's one by that name already.
-    if (addBase) d.profiles.push(clone(base));
-    else if (made.base && !base) delete made.base;
+    // Bring the profiles it's built on, unless there's one by that name already.
+    for (const b of [...bring].reverse()) d.profiles.push(clone(b));
+    if (made.base && !have(made.base) && !bases.some((b) => b.name === made.base)) delete made.base;
     d.profiles.push(made);
     S.p = d.profiles.length - 1;
   }, { panel: true });
   S.sel = { t: 'none' };
   renderAll();
   showPicked();
-  toast(addBase
-    ? `Added “${P().name}”, and “${base.name}” with the keys it shares. Change any key by clicking it.`
+  toast(bring.length
+    ? `Added “${P().name}”, and ${bring.map((b) => `“${b.name}”`).join(', ')} with the keys it shares. Change any key by clicking it.`
     : `Added “${P().name}”. Change any key by clicking it.`);
+}
+
+/* ------------------------------------------------------------------ the gallery */
+
+/** Profiles others shared, in the gallery on GitHub: pick one, see what it does, add it. */
+async function browseGallery() {
+  let list;
+  try {
+    list = await MH.call('galleryList');
+  } catch (e) {
+    await modal({ title: 'Couldn’t open the gallery', text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
+    return;
+  }
+  await iconList();
+  loadApps();
+  const groups = [...new Set(list.map((e) => e.group || 'More'))];
+  let q = '';
+  const picked = await modal({
+    title: 'Browse the gallery',
+    wide: true,
+    buttons: [{ label: 'Close', value: null }],
+    body: (done) => {
+      const box = h('div', { class: 'gallery-list' });
+      const card = (e) => h('button', { class: 'gallery-card', onclick: () => done(e) },
+        h('div', { class: 'ready-title' }, profileIcon({ apps: e.apps, icon: e.icon }, 'ready-icon'), h('strong', null, e.title),
+          e.tested ? null : h('span', { class: 'badge', title: 'Made from the app’s documentation; nobody has tried it with the app yet' }, 'Untested')),
+        h('p', null, e.about));
+      const draw = () => {
+        const words = q.trim().toLowerCase();
+        const hits = list.filter((e) => !words || `${e.title} ${e.about} ${(e.apps || []).join(' ')} ${e.group || ''}`.toLowerCase().includes(words));
+        const parts = groups.flatMap((g) => {
+          const these = hits.filter((e) => (e.group || 'More') === g);
+          return these.length ? [h('h3', { class: 'gallery-group' }, g, h('span', { class: 'n' }, these.length)), h('div', { class: 'gallery-grid' }, these.map(card))] : [];
+        });
+        box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'lib-none' }, list.length ? 'No profile has that name.' : 'The gallery is empty for now.')]));
+      };
+      draw();
+      return h('div', { class: 'gallery' },
+        h('div', { class: 'lib-find' }, icon('search'), h('input', {
+          type: 'search', class: 'lib-search', placeholder: `Search ${list.length} profiles`, 'aria-label': 'Search the gallery',
+          oninput: (ev) => { q = ev.target.value; draw(); },
+        })),
+        box);
+    },
+  });
+  if (picked) await galleryProfile(picked);
+}
+
+/** One gallery profile: its keys, what it does besides pressing keys, and Add. */
+async function galleryProfile(entry) {
+  let got;
+  try {
+    got = await MH.call('galleryGet', { id: entry.id });
+  } catch (e) {
+    await modal({ title: `Couldn’t get “${entry.title}”`, text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
+    return;
+  }
+  // Built on the ready-made Base: Settings has that one.
+  let bases = got.bases || [];
+  const last = bases.length ? bases[bases.length - 1] : got.profile;
+  if (last.base === 'Base' && !S.doc.profiles.some((p) => p.name === 'Base')) {
+    const ready = await MH.call('readyProfiles').catch(() => []);
+    const b = ready.find((r) => r.profile.name === 'Base')?.profile;
+    if (b) bases = [...bases, b];
+  }
+  const danger = got.review.filter((r) => r.level === 'danger');
+  const ok = await modal({
+    title: `Add “${got.title}”?`,
+    wide: true,
+    body: () => h('div', { class: 'gallery-review' },
+      h('div', { class: 'gallery-top' },
+        miniKeys(got.profile, bases[0] || S.doc.profiles.find((p) => p.name === got.profile.base)),
+        h('div', null,
+          h('p', null, got.about),
+          got.tested ? null : h('p', { class: 'hint' }, 'Nobody has tried this one with the app yet: its shortcuts come from the app’s own documentation.'),
+          got.source ? h('p', { class: 'hint' }, `Shortcuts from ${got.source}.`) : null)),
+      h('h3', null, 'What it does besides pressing keys'),
+      got.review.length
+        ? h('ul', { class: 'review' }, got.review.map((r) => h('li', { class: r.level }, r.level === 'danger' ? icon('warn') : null, h('span', null, r.text))))
+        : h('p', { class: 'hint' }, 'Nothing: it presses keys, controls media and shows readings.'),
+      danger.length ? h('p', { class: 'review-warn' }, `${danger.length === 1 ? 'One thing' : `${danger.length} things`} here could change your PC or run commands. Add it only if you trust whoever shared it.`) : null,
+      got.notes?.length ? h('ul', { class: 'notes' }, got.notes.map((n) => h('li', null, n))) : null),
+    buttons: [{ label: 'Cancel', value: false }, { label: danger.length ? 'Add anyway' : 'Add profile', value: true, kind: danger.length ? 'danger' : 'primary' }],
+  });
+  if (!ok) return;
+  addWithBases(got.profile, bases);
 }
 
 /** Short names for live readings on the small key pictures. */

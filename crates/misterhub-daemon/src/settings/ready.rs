@@ -5,6 +5,10 @@ use serde_json::{Value as Json, json};
 
 use super::doc;
 
+/// The ready-made profile the others are built on; Settings adds it with them, and gallery
+/// profiles can be built on it too.
+pub const BASE: &str = include_str!("ready/base.toml");
+
 struct Ready {
     id: &'static str,
     title: &'static str,
@@ -85,9 +89,6 @@ pub fn list() -> anyhow::Result<Json> {
 mod tests {
     use super::*;
     use crate::config::Config;
-
-    /// The ready-made profile the others are built on; Settings adds it with them.
-    const BASE: &str = include_str!("ready/base.toml");
 
     /// Run with MISTERHUB_READY_JSON=<file> to write the list as Settings gets it, for trying
     /// Settings in a browser.

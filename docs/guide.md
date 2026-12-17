@@ -128,6 +128,13 @@ from a terminal, it prints its log there too.
 - The hub and Settings show the same profile: picking, adding or importing one in Settings
   puts it on the hub (a new one once it's saved), and when the hub changes profile, Settings
   follows.
+- **Browse the gallery…** in the same menu lists profiles others shared in
+  [MisterHUB-profiles](https://github.com/anglhuntr/MisterHUB-profiles) on GitHub. Picking one
+  shows its keys and everything it would do besides pressing keys (programs it starts, text it
+  types), with anything risky in red, before **Add**. A profile it's built on comes too, if you
+  don't have one by that name. Pictures never come from the gallery. **Untested** means its
+  shortcuts come from the app's documentation and nobody has tried it with the app yet.
+  MISTERHUB_GALLERY set to a folder or URL browses another gallery instead.
 - **Export** in the same menu writes a profile, or all of them, to a `.misterhub` file with
   their pictures, which **Import profiles…** reads on another PC.
 - Settings keeps a copy of the config in `backups\` each day it saves a change (the newest

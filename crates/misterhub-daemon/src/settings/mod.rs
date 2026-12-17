@@ -10,6 +10,7 @@
 mod backups;
 mod bundle;
 pub(crate) mod doc;
+mod gallery;
 pub(crate) mod live;
 pub(crate) mod page;
 mod plugins;
@@ -246,6 +247,8 @@ impl State {
             }
             "icons" => Ok(icon_list(&self.config_dir())),
             "readyProfiles" => ready::list(),
+            "galleryList" => gallery::list(),
+            "galleryGet" => gallery::get(args["id"].as_str().unwrap_or("")),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
             "getLights" => Ok(json!(crate::state::lights().name())),
