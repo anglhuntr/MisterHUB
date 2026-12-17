@@ -220,7 +220,7 @@ fn call_tool(config: &Path, name: &str, args: &Json) -> Json {
 }
 
 const NOT_RUNNING: &str = "MisterHUB isn't running, or its local API is off: in MisterHUB \
-Settings > General, turn on \"Let scripts and AI assistants control MisterHUB\" and save.";
+Settings > Advanced, turn on \"Let scripts and AI assistants control MisterHUB\" and save.";
 
 /// One request to the local API: its JSON answer, or the error it gave.
 fn api_call(config: &Path, method: &str, path: &str, body: Option<&Json>) -> Result<Json, String> {

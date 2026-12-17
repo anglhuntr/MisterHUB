@@ -124,7 +124,7 @@ from a terminal, it prints its log there too.
 - **Export** in the same menu writes a profile, or all of them, to a `.misterhub` file with
   their pictures, which **Import profiles…** reads on another PC.
 - Settings keeps a copy of the config in `backups\` each day it saves a change (the newest
-  30), and General lists them to put one back.
+  30), and Settings › Advanced lists them to put one back.
 - A profile can follow apps: `apps = ["obs64", "chrome: YouTube"]` makes it take over while
   OBS, or a Chrome window with YouTube in its title, is in front, and hands back when it isn't.
   Program names are the exe's, with or without `.exe`; case doesn't matter, and a title rule
@@ -147,7 +147,7 @@ the right, and what's selected in a panel under the hub.
 - The panel shows the title, icon, background and action up front; hold and press twice,
   title position and size, pictures, toggle states, looks and plugins are under
   **More options**. Drag the panel's top edge to make it taller.
-- The gear opens Settings (This profile, Lighting, General, Plugins) over the hub; **Done**
+- The gear opens Settings (General, Profile, Lighting, Plugins, Advanced) over the hub; **Done**
   goes back. Colours are one click on a swatch, or any colour from the rainbow swatch.
 - Click the base strip or a module's light button for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
 MisterHUB starts in. Modules that aren't plugged in are dimmed but can still be set up.
@@ -164,7 +164,7 @@ pictures on the keys and the dial so they read upright on a standing hub. It's a
 than read from the hub, as in the vendor app: the base has a tilt sensor, but on the base tested
 it reported "flat" in every position.
 
-Settings is light or dark like Windows, or always one or the other (General › **This window**,
+Settings is light or dark like Windows, or always one or the other (General › **Appearance**,
 kept as `theme` in the config). Only the window changes: the picture of the hub stays black,
 like the hub.
 
@@ -185,7 +185,9 @@ where ours came from.
 - Lighting: for every profile or one, for all LED modules or one kind, with what each module
   ends up showing.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
-- General: start-up profile, press timing, font, and the switch for scripts and AI assistants,
+- General: start-up profile, appearance and font, screensaver, press timing, weather.
+- Lighting also has the status lights.
+- Advanced: the switch for scripts and AI assistants, backups and the config file,
   with the line to paste for Claude Code or Claude Desktop.
 - Changes save themselves a moment after you make them, and the service applies them within a
   second, so the hub follows along as you edit (**Save** or Ctrl+S saves at once). A change
@@ -198,7 +200,7 @@ while it is open. It uses the WebView2 runtime that comes with Windows 10 and 11
 
 ## Scripts and AI assistants
 
-With `[api] enabled = true` (Settings > General), MisterHUB answers HTTP on `127.0.0.1` only,
+With `[api] enabled = true` (Settings › Advanced), MisterHUB answers HTTP on `127.0.0.1` only,
 port 4746 unless `port` says otherwise. Every request needs `Authorization: Bearer <token>`;
 the token and port are in `api.json` beside the config, and the token stays the same across
 restarts. Requests addressed to any other host name are refused, so web pages can't reach it.
@@ -237,7 +239,7 @@ claude mcp add --scope user misterhub -- "C:\path\to\misterhubd.exe" --mcp
 
 For Claude Desktop and other apps, add to `mcpServers` in their config:
 `"misterhub": { "command": "C:\\path\\to\\misterhubd.exe", "args": ["--mcp"] }`. Add
-`"--config", "<file>"` when MisterHUB runs with one. Settings > General shows both with this
+`"--config", "<file>"` when MisterHUB runs with one. Settings › Advanced shows both with this
 PC's paths filled in. An assistant connected this way can do anything the settings window can,
 including binding keys to programs; the server asks it to check with you before changing the
 config or typing and starting things.

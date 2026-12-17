@@ -1639,7 +1639,7 @@ function panelHead(title, sub, extra) {
 /* ------------------------------------------------------------------ panels */
 
 /** What opens as a sheet over the hub, like a settings window, rather than under it. */
-const SHEETS = [['profile', 'This profile'], ['lighting', 'Lighting'], ['general', 'General'], ['plugins', 'Plugins']];
+const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['plugins', 'Plugins'], ['advanced', 'Advanced']];
 
 function renderPanel(reset = false) {
   const panel = $('#panel');
@@ -1656,6 +1656,7 @@ function renderPanel(reset = false) {
     case 'lighting': kids = lightingPanel(); break;
     case 'general': kids = generalPanel(); break;
     case 'plugins': kids = pluginsPanel(); break;
+    case 'advanced': kids = advancedPanel(); break;
     case 'profile': kids = profilePanel(); break;
     default: kids = emptyPanel();
   }
@@ -2101,7 +2102,7 @@ function liveField(value, set, zone, setZone) {
     now_playing: 'The cover of what is playing in any app that shows in Windows’ media controls, or its title.',
     mic: 'The default microphone’s level, dimmed with MIC OFF while it’s muted.',
     timer: 'The countdown a Timer action starts. It says DONE for a minute when the time is up.',
-    weather: 'The temperature and sky now at the place set under General, from Open-Meteo.',
+    weather: 'The temperature and sky now at the place set under Settings › General, from Open-Meteo.',
     cpu_temp: 'Needs LibreHardwareMonitor running with its web server on (Options > Remote Web Server > Run).',
     gpu_temp: 'From LibreHardwareMonitor\u2019s web server, or for an NVIDIA card from its own driver.',
   }[value] || '')];
@@ -2298,6 +2299,7 @@ function lightingPanel() {
         class: 'btn small danger', title: 'Remove every lighting setting so the modules run their own effect',
         onclick: () => commit((d) => { delete d.lighting; for (const pp of d.profiles) delete pp.lighting; }, { panel: true }),
       }, 'Use the modules’ own effect') : null),
+    statusSection(),
   ];
 }
 
@@ -2321,12 +2323,6 @@ function profilePanel() {
         ? hint('★ MisterHUB starts in this profile.')
         : h('button', { class: 'btn small', onclick: () => commit((d) => { d.profile = p.name; }, { panel: true }) }, 'Start MisterHUB in this profile')),
     appsSection(p),
-    section('In this profile', h('div', { class: 'layers' },
-      h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
-      h('div', null, h('b', null, 'Dial: '), describeAction(p.dial?.press), p.dial?.turn ? ' · turns' : ''),
-      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, `${KNOBS[k]}: `), p.knobs?.[k]?.turn || p.knobs?.[k]?.press ? 'set' : 'nothing')),
-      h('div', null, h('b', null, 'Lighting: '), p.lighting ? 'its own' : 'shared')),
-    hint('Click a key, knob, wheel or the dial on the left to set what it does.')),
     S.doc.profiles.length > 1 ? section('Keys',
       field('Copy every key from', h('select', {
         'aria-label': 'Copy every key from',
@@ -2334,6 +2330,11 @@ function profilePanel() {
       }, h('option', { value: '' }, 'Pick a profile…'),
       S.doc.profiles.filter((q) => q !== p).map((q) => h('option', { value: q.name }, q.name)))),
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
+    section('In this profile', h('div', { class: 'layers' },
+      h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
+      h('div', null, h('b', null, 'Dial: '), describeAction(p.dial?.press), p.dial?.turn ? ' · turns' : ''),
+      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, `${KNOBS[k]}: `), p.knobs?.[k]?.turn || p.knobs?.[k]?.press ? 'set' : 'nothing')),
+      h('div', null, h('b', null, 'Lighting: '), p.lighting ? 'its own' : 'shared'))),
     h('div', { class: 'row' },
       h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),
@@ -2397,8 +2398,19 @@ function generalPanel() {
   return [
     panelHead('General', `MisterHUB ${S.version}`),
     section('Start-up', field('Profile when MisterHUB starts', h('select', {
+      'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
-    }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, p.name))))),
+    }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, p.name)))),
+    hint('Start with Windows is in the tray icon’s menu.')),
+    section('Appearance', field('This window', seg(
+      [['system', 'Like Windows'], ['light', 'Light'], ['dark', 'Dark']], theme(),
+      (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
+    hint('Settings only: the hub keeps its own colours.'),
+    imageField({
+      label: 'Font for key titles', value: S.doc.font, what: 'font',
+      set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
+    }), hint('A .ttf or .otf file. Without one, MisterHUB uses a Windows font.')),
+    screensaverSection(),
     section('Presses', ...Object.entries({ hold: 'Hold after', double: 'Second press within' }).map(([k, label]) => {
       const [def, min, max] = TIMING[k];
       const v = S.doc.timing?.[`${k}_ms`];
@@ -2421,21 +2433,18 @@ function generalPanel() {
           if (v) { d.weather ||= {}; d.weather.place = v; } else delete d.weather;
         }, { panel: false, tag: 'weather:place' }),
       })),
-      S.doc.weather?.place ? field('Units', seg([['celsius', '\u00b0C'], ['fahrenheit', '\u00b0F']], S.doc.weather.units || 'celsius',
+      S.doc.weather?.place ? field('Units', seg([['celsius', '°C'], ['fahrenheit', '°F']], S.doc.weather.units || 'celsius',
         (u) => commit((d) => { setOrDel(d.weather, 'units', u === 'fahrenheit' ? u : undefined); }, { panel: true }))) : null,
       hint('For Weather tiles. The place goes to Open-Meteo (open-meteo.com, no account needed), which finds it and sends back the weather every ten minutes while a tile shows it.')),
-    screensaverSection(),
-    section('This window', field('Colours', seg(
-      [['system', 'Like Windows'], ['light', 'Light'], ['dark', 'Dark']], theme(),
-      (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
-      hint('Settings only: the hub keeps its own colours.')),
-    section('Key labels', imageField({
-      label: 'Font', value: S.doc.font, what: 'font',
-      set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
-    }), hint('A .ttf or .otf file. Without one, MisterHUB uses a Windows font.')),
-    statusSection(),
-    backupSection(),
+  ];
+}
+
+/** What most people never need: scripts and AI assistants, backups, the config file. */
+function advancedPanel() {
+  return [
+    panelHead('Advanced', 'Scripts and AI assistants, backups and the config file'),
     apiSection(),
+    backupSection(),
     section('Config file', h('div', { class: 'image-field' }, h('div', { class: 'path' }, S.path)),
       h('div', { class: 'row', style: { marginTop: '10px' } },
         h('button', { class: 'btn small', onclick: () => MH.call('openConfig') }, 'Open in Notepad'),
@@ -2443,7 +2452,6 @@ function generalPanel() {
       hint('Saving keeps the comments in the file. The previous version is kept as config.toml.bak.')),
   ];
 }
-
 /** What the keypad and dial screens do when the hub is left alone. */
 function screensaverSection() {
   const s = S.doc.screensaver;
@@ -3114,7 +3122,7 @@ async function load() {
   const want = r.startProfile ?? S.doc.profile;
   const i = S.doc.profiles.findIndex((p) => p.name === want);
   S.p = i >= 0 ? i : 0;
-  if (['key', 'dial', 'knob', 'wheel', 'general', 'lighting'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
+  if (['key', 'dial', 'knob', 'wheel', 'general', 'profile', 'lighting', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   if (!r.problem) MH.call('notice').then((t) => { if (t) banner(t, 'info'); }).catch(() => {});
