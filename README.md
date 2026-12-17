@@ -19,6 +19,9 @@ This is an independent interoperability implementation written from the protocol
 | Hub handed back to its firmware after a crash | tested on hardware |
 | Hub goes dark when Windows sleeps, shuts down or signs out | built; not yet tested on hardware |
 | Settings window: keys, knobs, dial, wheels, lighting, profiles | tested on hardware |
+| Mic mute and level, switching audio devices, monitor and hub brightness | tested on hardware |
+| Toggle keys, game hotkeys, seeking, album art | tested on hardware |
+| Timer, weather, temperature and time-zone tiles; status lights | tested on hardware |
 | Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
 | Firmware update | will not be implemented |
