@@ -179,6 +179,9 @@ const ACCENT: Rgb<u8> = Rgb([30, 136, 229]);
 const ARC_FILL: Rgb<u8> = Rgb([176, 92, 240]);
 const ARC_TRACK: Rgb<u8> = Rgb([42, 42, 48]);
 const ARC_CAPTION: Color = Color([164, 164, 174]);
+/// The arc's outer edge and thickness, on a screen 76 units from middle to edge (Settings' 152 px).
+const ARC_OUTER: f32 = 71.0;
+const ARC_WIDTH: f32 = 9.0;
 const GREY: Color = Color([150, 154, 162]);
 
 impl Renderer {
@@ -359,14 +362,14 @@ impl Renderer {
                         *level,
                         if *dim { Rgb([120, 124, 132]) } else { ARC_FILL },
                     );
-                    self.draw_text_in(&mut img, value, cx, cy - 7.5 * s, 80.0 * s, 26.0 * s, fg);
+                    self.draw_text_in(&mut img, value, cx, cy - 9.0 * s, 100.0 * s, 46.0 * s, fg);
                     self.draw_text_in(
                         &mut img,
                         caption,
                         cx,
-                        cy + 15.0 * s,
-                        80.0 * s,
-                        11.0 * s,
+                        cy + 25.0 * s,
+                        100.0 * s,
+                        14.0 * s,
                         ARC_CAPTION,
                     );
                 } else {
@@ -734,10 +737,9 @@ fn pause_bars(img: &mut RgbImage, cx: f32, cy: f32, size: f32) {
 fn ring(img: &mut RgbImage, level: u8, fill: Rgb<u8>) {
     let (w, h) = img.dimensions();
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    // In Settings the arc is 54 px out and 8 px thick on a screen 76 px from middle to edge.
     let screen = w.min(h) as f32 / 2.0;
-    let outer = screen * 54.0 / 76.0;
-    let inner = outer - screen * 8.2 / 76.0;
+    let outer = screen * ARC_OUTER / 76.0;
+    let inner = outer - screen * ARC_WIDTH / 76.0;
     let filled = 270.0 * level.min(100) as f32 / 100.0;
     for (x, y, p) in img.enumerate_pixels_mut() {
         let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
@@ -951,7 +953,7 @@ mod tests {
         let img = r.volume_screen((240, 240), 40, false);
         // 40 % of the arc from the lower left reaches past 9 o'clock but not to 12; the bottom
         // stays open.
-        let ring_mid = 120.0 * (54.0 - 4.1) / 76.0;
+        let ring_mid = 120.0 * (ARC_OUTER - ARC_WIDTH / 2.0) / 76.0;
         let left = img.get_pixel((120.0 - ring_mid) as u32, 120);
         let top = img.get_pixel(120, (120.0 - ring_mid) as u32);
         let bottom = img.get_pixel(120, (120.0 + ring_mid) as u32);

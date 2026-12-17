@@ -464,12 +464,13 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
   display: grid; place-items: center; overflow: hidden; color: var(--text-2); font-size: 12px; text-align: center;
   box-shadow: inset 0 0 0 4px #0c0c0e;
 }
-.vol { font-size: 26px; font-weight: 700; color: #fff; line-height: 1; }
-.vol small { display: block; font-size: 11px; color: var(--text-2); font-weight: 500; margin-top: 4px; }
-.vol-arc { position: absolute; inset: 22px; border-radius: 50%;
+.vol { font-size: 46px; font-weight: 700; color: #fff; line-height: 1; }
+.vol small { display: block; font-size: 14px; color: var(--text-2); font-weight: 500; margin-top: 4px; }
+/* Kept in step with the hub's dial (render.rs ARC_OUTER and ARC_WIDTH: 71 and 9 of 76). */
+.vol-arc { position: absolute; inset: 5px; border-radius: 50%;
   --fill: calc(var(--lvl, 63) * 2.7deg);
   background: conic-gradient(from 225deg, var(--accent) 0 var(--fill), #2a2a30 var(--fill) 270deg, transparent 270deg);
-  -webkit-mask: radial-gradient(circle, transparent 60%, #000 61%); mask: radial-gradient(circle, transparent 60%, #000 61%); }
+  -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% - 9px), #000 calc(100% - 8.5px)); mask: radial-gradient(circle closest-side, transparent calc(100% - 9px), #000 calc(100% - 8.5px)); }
 
 /* knobs */
 .knob {
