@@ -146,6 +146,26 @@ impl Runner {
                 let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
                 game_chord(&keys)?;
             }
+            Action::AppKeys(k) => {
+                let keys = parse_combo(&k.keys).map_err(|e| anyhow!(e))?;
+                let rule = crate::config::AppRule::parse(&k.app).map_err(|e| anyhow!(e))?;
+                let in_front =
+                    foreground::current().is_some_and(|w| rule.matches(&w.exe, &w.title));
+                if in_front {
+                    self.chord(&keys)?;
+                } else {
+                    let Some(borrowed) = foreground::borrow(&rule) else {
+                        log!("{}: no window of it to send {} to", k.app, k.keys);
+                        return Ok(Effect::None);
+                    };
+                    // Give the window a moment to take the keyboard, and the app to act.
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    let pressed = self.chord(&keys);
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    borrowed.give_back();
+                    pressed?;
+                }
+            }
             Action::Seek(secs) => crate::live::seek(*secs)?,
             // The service switches toggle keys and runs the timer itself.
             Action::Toggle(_) | Action::Timer(_) => {}

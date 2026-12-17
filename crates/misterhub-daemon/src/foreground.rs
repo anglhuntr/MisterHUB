@@ -3,12 +3,14 @@
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, SW_MINIMIZE, SW_RESTORE,
+    SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -63,6 +65,85 @@ pub fn current() -> Option<Window> {
         return None;
     }
     Some(describe(hwnd))
+}
+
+/// An app's window, brought to the front for a moment by [`borrow`].
+pub struct Borrowed {
+    previous: HWND,
+    target: HWND,
+    was_minimized: bool,
+}
+
+impl Borrowed {
+    /// Put things back: the borrowed window down again if it was minimized, and the window
+    /// that was in front back in front.
+    pub fn give_back(self) {
+        unsafe {
+            if self.was_minimized {
+                let _ = ShowWindow(self.target, SW_MINIMIZE);
+            }
+        }
+        if !self.previous.is_invalid() && self.previous != self.target {
+            focus(self.previous);
+        }
+    }
+}
+
+/// Bring the window of the app `rule` names to the front: of its windows, the one in front
+/// most recently. `None` when it has no window open or Windows won't let it come forward.
+pub fn borrow(rule: &crate::config::AppRule) -> Option<Borrowed> {
+    let mut found: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut found as *mut Vec<HWND> as isize));
+    }
+    // EnumWindows lists windows from the front backwards.
+    let target = found.into_iter().filter(|&h| is_app_window(h)).find(|&h| {
+        let w = describe(h);
+        rule.matches(&w.exe, &w.title)
+    })?;
+    let previous = unsafe { GetForegroundWindow() };
+    let was_minimized = unsafe { IsIconic(target).as_bool() };
+    if was_minimized {
+        unsafe {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
+    }
+    if focus(target) {
+        Some(Borrowed {
+            previous,
+            target,
+            was_minimized,
+        })
+    } else {
+        Borrowed {
+            previous,
+            target,
+            was_minimized,
+        }
+        .give_back();
+        None
+    }
+}
+
+/// Make `h` the window in front. Windows lets a program in the background do that only while
+/// it shares the input of the program in front, so join it for the moment.
+fn focus(h: HWND) -> bool {
+    unsafe {
+        // A thread has an input queue only once it has looked for messages.
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        let front = GetForegroundWindow();
+        let theirs = GetWindowThreadProcessId(front, None);
+        let mine = GetCurrentThreadId();
+        let joined =
+            theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, true).as_bool();
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        if joined {
+            let _ = AttachThreadInput(mine, theirs, false);
+        }
+        GetForegroundWindow() == h
+    }
 }
 
 /// Visible app windows, for suggestions in the settings window.

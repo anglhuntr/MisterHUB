@@ -248,7 +248,7 @@ const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
-  ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'],
+  ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
   ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
@@ -768,6 +768,7 @@ function profileIcon(p, cls = 'pp-icon') {
 function describeAction(a) {
   if (!a) return 'Nothing';
   if (a.keys !== undefined) return a.keys || 'Shortcut';
+  if (a.app_keys) return a.app_keys.keys ? `${a.app_keys.keys} in ${a.app_keys.app || '?'}` : 'Shortcut in another app';
   if (a.text !== undefined) return `Type “${a.text}”`;
   if (a.media) return (MEDIA.find((m) => m[0] === a.media) || [, a.media])[1];
   if (a.volume !== undefined) return `Volume ${a.volume > 0 ? '+' : ''}${a.volume} %`;
@@ -1904,6 +1905,7 @@ function defaultAction(t) {
     case 'output': return { output: 'next' };
     case 'input': return { input: 'next' };
     case 'game_keys': return { game_keys: '' };
+    case 'app_keys': return { app_keys: { app: (P().apps || []).map(normalApp).find(Boolean) || '', keys: '' } };
     case 'seek': return { seek: 10 };
     case 'timer': return { timer: 25 };
     case 'brightness': return { brightness: 10 };
@@ -1958,6 +1960,27 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
         class: 'chip', onclick: () => set({ keys: c }, true),
       }, c)))));
     if (t === 'game_keys') kids.push(hint('Pressed the way games read the keyboard, by each key’s place, and held a moment. Use it when a game ignores a keyboard shortcut.'));
+  } else if (t === 'app_keys') {
+    const v = a.app_keys || {};
+    const problem = h('div', { class: 'hint bad' }, v.keys ? comboProblem(v.keys) : '');
+    const store = (keys, app) => set({ app_keys: { app, keys } }, false, tag);
+    const appInput = h('input', {
+      type: 'text', value: v.app || '', placeholder: 'zoom', spellcheck: 'false', 'aria-label': 'App', list: 'open-apps-keys',
+      oninput: (e) => store(keysInput.value.trim(), e.target.value.trim()),
+    });
+    const keysInput = h('input', {
+      type: 'text', class: 'mono', value: v.keys || '', placeholder: 'alt+a', spellcheck: 'false', 'aria-label': 'Shortcut',
+      oninput: (e) => { problem.textContent = e.target.value ? (comboProblem(e.target.value) || '') : ''; store(e.target.value.trim(), appInput.value.trim()); },
+    });
+    const rec = h('button', {
+      class: 'btn small', onclick: () => startRecording(keysInput, (combo) => {
+        if (combo) set({ app_keys: { app: appInput.value.trim(), keys: combo } }, true);
+      }),
+    }, 'Record');
+    kids.push(h('div', { class: 'field' }, appInput,
+      h('datalist', { id: 'open-apps-keys' }, (S.openApps || []).map((w) => h('option', { value: w.exe }, w.title)))),
+    h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, keysInput), rec), problem),
+    hint('Pressed in this app even while you’re in another: MisterHUB brings its window forward for a moment, presses the keys, and puts your window back. Name the program as in a profile’s apps (zoom, ms-teams).'));
   } else if (t === 'seek') {
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('input', {
@@ -3203,7 +3226,10 @@ function appsSection(p) {
       .map((a) => h('option', { value: a.exe }, a.title))),
     hint(apps.length
       ? 'While one of these is in front, this profile takes over; leaving it goes back to the profile you picked. Add “: words” to match only windows whose title has them.'
-      : 'Add a program, and this profile takes over while it is in front. Suggestions come from the windows open now.'));
+      : 'Add a program, and this profile takes over while it is in front. Suggestions come from the windows open now.'),
+    apps.length ? field('During a call', seg([['follow', 'Follow the app in front'], ['stay', 'Stay on the hub']], P().stay_in_calls ? 'stay' : 'follow',
+      (v) => commit((d) => setOrDel(d.profiles[S.p], 'stay_in_calls', v === 'stay' ? true : undefined), { panel: true }))) : null,
+    apps.length && P().stay_in_calls ? hint('While one of these apps uses the microphone or camera, this profile stays on the hub whatever app you’re in, and comes back by itself when a call starts. Its keys can reach the call with “Shortcut in another app”.') : null);
 }
 
 function generalPanel() {

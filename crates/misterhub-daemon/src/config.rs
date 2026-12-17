@@ -425,6 +425,10 @@ pub struct Profile {
     /// Settings shows that app's own icon). Not passed on to profiles built on it.
     #[allow(dead_code)]
     pub icon: Option<IconName>,
+    /// Stay on the hub while one of its `apps` uses the microphone or camera (a call), even
+    /// when another app comes to the front.
+    #[serde(default)]
+    pub stay_in_calls: bool,
 }
 
 /// One page of a profile's keys.
@@ -946,6 +950,19 @@ pub enum Action {
     /// The lights switch over every profile: `lights = "off"`, `"dim"`, `"on"`, `"toggle"`
     /// (off, or back on) or `"cycle"` (on, dim, off).
     Lights(SwitchTo),
+    /// Press keys in one app even while another is in front: `app_keys = { app = "zoom", keys
+    /// = "alt+a" }`. MisterHUB brings the app's window forward, presses them, and puts the
+    /// window you were in back.
+    AppKeys(AppKeys),
+}
+
+/// Keys for one app, wherever it is: see [`Action::AppKeys`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppKeys {
+    /// Named as in a profile's `apps` (`"zoom"`, `"chrome: Meet"`).
+    pub app: String,
+    pub keys: String,
 }
 
 /// The lights switch over every profile's lighting: the LEDs show the profile's colours and
@@ -1483,6 +1500,17 @@ impl Config {
         find(true).or_else(|| find(false))
     }
 
+    /// The first profile that stays on in calls with an app among `in_call` (as
+    /// [`crate::in_use::apps`] names them).
+    pub fn profile_for_call(&self, in_call: &[String]) -> Option<usize> {
+        self.profiles.iter().position(|p| {
+            p.stay_in_calls
+                && p.apps
+                    .iter()
+                    .any(|r| in_call.iter().any(|a| crate::in_use::same_app(&r.exe, a)))
+        })
+    }
+
     /// LED settings for `module` under profile `p`: the profile's lighting first, then the
     /// top-level lighting; within each, the module's own section before the shared fields.
     pub fn light(&self, p: &Profile, module: LedModule) -> Light {
@@ -1531,6 +1559,10 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         }
         Action::GameKeys(combo) => {
             crate::actions::parse_combo(combo)?;
+        }
+        Action::AppKeys(k) => {
+            AppRule::parse(&k.app)?;
+            crate::actions::parse_combo(&k.keys)?;
         }
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
@@ -1804,6 +1836,42 @@ mod tests {
         assert!(bad("icon = 'no-such-icon'"));
         assert!(bad("label_size = 80"));
         assert!(bad("[[profiles.keys.looks]]\nwhen = 'always'\nlabel = 'x'"));
+    }
+
+    #[test]
+    fn call_profiles_stay_and_send_keys_to_their_app() {
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "Desk"
+
+            [[profiles]]
+            name = "Teams"
+            apps = ["ms-teams", "teams"]
+            stay_in_calls = true
+
+            [[profiles.keys]]
+            key = 0
+            action = { app_keys = { app = "ms-teams", keys = "ctrl+shift+m" } }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.profile_for_call(&["msteams_8wekyb3d8bbwe".into()]),
+            Some(1)
+        );
+        assert_eq!(cfg.profile_for_call(&["zoom".into()]), None);
+        let Some(Action::AppKeys(k)) = &cfg.profiles[1].key(0).unwrap().action else {
+            panic!("not app_keys");
+        };
+        assert_eq!(
+            (k.app.as_str(), k.keys.as_str()),
+            ("ms-teams", "ctrl+shift+m")
+        );
+        let bad = Config::parse(
+            "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ app_keys = { app = 'zoom', keys = 'alt+nope' } }",
+        );
+        assert!(bad.is_err());
     }
 
     #[test]

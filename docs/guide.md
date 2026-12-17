@@ -145,6 +145,14 @@ from a terminal, it prints its log there too.
   beats a plain one. Picking a profile by hand (tray, a key, settings) makes it the one to go
   back to, and it stays put until you change to another program. Each app belongs to one
   profile.
+- A profile for a call app can stay on the hub for the whole call: `stay_in_calls = true` (in
+  Settings, the profile's **During a call** switch) keeps it on while one of its apps uses the
+  microphone or camera, as Windows' "in use" icon shows, whatever app you're in. It comes back
+  by itself when a call starts, and the profiles follow the app in front again when it ends.
+- `app_keys = { app = "zoom", keys = "alt+a" }` (**Shortcut in another app**) presses keys in one
+  app while you're in another: MisterHUB brings its window forward for a moment, presses them,
+  and puts your window back. With `stay_in_calls`, a call profile's mute and camera keys work
+  from anywhere.
 - `misterhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 

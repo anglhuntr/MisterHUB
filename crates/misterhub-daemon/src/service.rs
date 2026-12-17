@@ -371,6 +371,8 @@ pub struct Service {
     held_for: Option<String>,
     /// The program whose profile took over.
     app: Option<String>,
+    /// A profile that stays on during calls, while one of its apps is in a call.
+    in_call: Option<usize>,
     gestures: Gestures,
     /// Macro steps still to run, and when the current wait ends.
     steps: VecDeque<Action>,
@@ -440,6 +442,7 @@ impl Service {
             follow: true,
             last_window: None,
             held_for: None,
+            in_call: None,
             app: None,
             gestures: Gestures::default(),
             steps: VecDeque::new(),
@@ -500,6 +503,7 @@ impl Service {
         let mut last_volume_poll = Instant::now();
         let mut last_config_check = Instant::now();
         let mut last_window_check = Instant::now();
+        let mut last_call_check = Instant::now();
         while !ctl.stop.load(Ordering::SeqCst)
             && ctl.exit_after.is_none_or(|d| started.elapsed() < d)
         {
@@ -541,6 +545,10 @@ impl Service {
                     log!("config file changed");
                     self.reload(&ctl.status);
                 }
+            }
+            if last_call_check.elapsed() >= Duration::from_secs(1) {
+                last_call_check = Instant::now();
+                self.check_calls();
             }
             if last_window_check.elapsed() >= Duration::from_millis(250) {
                 last_window_check = Instant::now();
@@ -675,6 +683,7 @@ impl Service {
                 self.home = cfg.index_of(&home).unwrap_or_else(|| cfg.start_profile());
                 // Look at the window in front again: the app rules may have changed.
                 self.last_window = None;
+                self.in_call = None;
                 self.cfg = cfg;
                 self.gestures.reset();
                 self.renderer = renderer;
@@ -2191,6 +2200,32 @@ impl Service {
         }
     }
 
+    /// Whether an app with a profile that stays on in calls is in one: using the microphone or
+    /// camera, as Windows records. A call starting puts its profile on the hub; once it ends,
+    /// the profile follows the app in front again.
+    fn check_calls(&mut self) {
+        if !self.follow || !self.cfg.profiles.iter().any(|p| p.stay_in_calls) {
+            return;
+        }
+        let now = self.cfg.profile_for_call(&crate::in_use::apps());
+        if now == self.in_call {
+            return;
+        }
+        match now {
+            Some(i) => log!(
+                "in a call: keeping {} on the hub",
+                self.cfg.profiles[i].name
+            ),
+            None => log!("the call ended"),
+        }
+        self.in_call = now;
+        if now.is_some() {
+            self.held_for = None;
+        }
+        self.last_window = None;
+        self.follow_app();
+    }
+
     /// Switch to the profile of the app in front, or back home when it has none.
     fn follow_app(&mut self) {
         if !self.follow {
@@ -2215,6 +2250,12 @@ impl Service {
             self.held_for = None;
         }
         if self.held_for.is_some() {
+            return;
+        }
+        // In a call, its profile stays whatever comes to the front.
+        if let Some(i) = self.in_call {
+            self.app = None;
+            self.show(i);
             return;
         }
         let target = self.cfg.profile_for_app(&w.exe, &w.title);
