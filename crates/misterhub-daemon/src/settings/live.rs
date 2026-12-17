@@ -35,6 +35,13 @@ pub(super) fn start(proxy: &EventLoopProxy<UserEvent>) {
         .spawn(move || presses(p));
 }
 
+/// The cover of what's playing, as a JPEG, for the page's `/cover`.
+static COVER: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+pub(super) fn cover() -> Option<Vec<u8>> {
+    COVER.lock().ok()?.clone()
+}
+
 /// Twice a second, every reading, as the service would show it.
 fn readings(proxy: EventLoopProxy<UserEvent>) {
     let sampler = Sampler::start();
@@ -42,6 +49,7 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
     let volume = Volume::new().ok();
     // The app in front before the settings window came forward.
     let mut front: Option<String> = None;
+    let mut cover_of: Option<u64> = None;
     loop {
         if let Some(w) = foreground::current()
             && !w.is_passing()
@@ -50,6 +58,30 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
             front = Some(w.exe);
         }
         let s = sampler.get();
+        // A new track: keep its cover for the page to fetch.
+        let track = s
+            .media
+            .as_ref()
+            .filter(|m| m.cover.is_some())
+            .map(|m| m.track);
+        if track != cover_of {
+            cover_of = track;
+            let jpeg = s
+                .media
+                .as_ref()
+                .and_then(|m| m.cover.as_ref())
+                .and_then(|c| {
+                    misterhub_device::imaging::to_jpeg(
+                        &image::DynamicImage::ImageRgb8((**c).clone()),
+                        (144, 144),
+                        85,
+                    )
+                    .ok()
+                });
+            if let Ok(mut slot) = COVER.lock() {
+                *slot = jpeg;
+            }
+        }
         let level = |v: Option<(u8, bool)>| match v {
             Some((level, muted)) => json!({ "level": level, "muted": muted }),
             None => Json::Null,
@@ -77,6 +109,7 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
             "gpu": s.gpu,
             "now_playing": s.media.as_ref().map(|m| json!({
                 "title": m.title, "artist": m.artist, "playing": m.playing,
+                "cover": cover_of.filter(|&t| t == m.track),
             })),
         });
         if proxy.send_event(UserEvent::Live(msg)).is_err() {

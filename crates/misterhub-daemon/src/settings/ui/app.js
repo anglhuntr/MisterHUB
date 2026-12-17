@@ -207,7 +207,8 @@ const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
-  ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['macro', 'Several steps'],
+  ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'],
+  ['seek', 'Seek in media'], ['macro', 'Several steps'],
 ];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
 const LIVE = [
@@ -241,7 +242,10 @@ function liveNow(name, dial) {
     case 'now_playing': {
       const m = L.now_playing;
       if (!m) return none('Nothing playing');
-      return { value: m.playing ? '▶' : '❚❚', caption: m.title || m.artist || 'Playing', level: null, dim: !m.playing };
+      return {
+        value: m.playing ? '▶' : '❚❚', caption: m.title || m.artist || 'Playing', level: null, dim: !m.playing,
+        cover: m.cover != null ? `/cover?t=${m.cover}` : null,
+      };
     }
     default: return pct(L[name], name.toUpperCase());
   }
@@ -250,12 +254,14 @@ function liveNow(name, dial) {
 /** A key's face for a live reading. */
 function liveKeyKids(name) {
   const v = liveNow(name, false);
+  if (v.cover) return [h('img', { class: 'cover', src: v.cover, alt: v.caption })];
   return [h('b', null, v.value), h('small', null, v.caption)];
 }
 
 /** The round screen for a live reading. */
 function liveDialKids(name) {
   const v = liveNow(name, true);
+  if (v.cover) return [h('img', { class: 'cover', src: v.cover, alt: v.caption })];
   return [LEVELS.has(name) ? h('div', { class: 'vol-arc', style: { '--lvl': v.level ?? 0 } }) : null,
     h('div', { class: `vol${v.dim ? ' dim' : ''}` }, v.value, h('small', null, v.caption))];
 }
@@ -491,6 +497,8 @@ function describeAction(a) {
     return `${b.monitor ? `Monitor ${b.monitor}` : 'Monitors'} ${b.step > 0 ? '+' : ''}${b.step} %`;
   }
   if (a.hub_brightness !== undefined) return `Hub screens ${a.hub_brightness > 0 ? '+' : ''}${a.hub_brightness} %`;
+  if (a.game_keys !== undefined) return a.game_keys ? `Game: ${a.game_keys}` : 'Game hotkey';
+  if (a.seek !== undefined) return `Seek ${a.seek > 0 ? '+' : ''}${a.seek} s`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   return '…';
 }
@@ -955,6 +963,8 @@ function defaultAction(t) {
     case 'mic': return { mic: 'mute' };
     case 'output': return { output: 'next' };
     case 'input': return { input: 'next' };
+    case 'game_keys': return { game_keys: '' };
+    case 'seek': return { seek: 10 };
     case 'brightness': return { brightness: 10 };
     case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
@@ -986,22 +996,30 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   }, (step ? STEP_ACTIONS : ACTIONS).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
   kids.push(h('div', { class: 'field' }, typeSel));
 
-  if (t === 'keys') {
-    const problem = h('div', { class: 'hint bad' }, a.keys ? comboProblem(a.keys) : '');
+  if (t === 'keys' || t === 'game_keys') {
+    const problem = h('div', { class: 'hint bad' }, a[t] ? comboProblem(a[t]) : '');
     const input = h('input', {
-      type: 'text', class: 'mono', value: a.keys, placeholder: 'ctrl+shift+m', spellcheck: 'false',
-      'aria-label': 'Shortcut',
-      oninput: (e) => { problem.textContent = e.target.value ? (comboProblem(e.target.value) || '') : ''; set({ keys: e.target.value.trim() }, false, tag); },
+      type: 'text', class: 'mono', value: a[t], placeholder: t === 'keys' ? 'ctrl+shift+m' : 'shift+f5', spellcheck: 'false',
+      'aria-label': t === 'keys' ? 'Shortcut' : 'Game hotkey',
+      oninput: (e) => { problem.textContent = e.target.value ? (comboProblem(e.target.value) || '') : ''; set({ [t]: e.target.value.trim() }, false, tag); },
     });
     const rec = h('button', {
       class: 'btn small', onclick: () => startRecording(input, (combo) => {
-        if (combo) set({ keys: combo }, true);
+        if (combo) set({ [t]: combo }, true);
       }),
     }, 'Record');
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, input), rec), problem,
-      step ? null : h('div', { class: 'chips' }, ['ctrl+c', 'ctrl+v', 'win+d', 'alt+tab', 'ctrl+shift+esc', 'win+shift+s', 'f13'].map((c) => h('button', {
+      step || t !== 'keys' ? null : h('div', { class: 'chips' }, ['ctrl+c', 'ctrl+v', 'win+d', 'alt+tab', 'ctrl+shift+esc', 'win+shift+s', 'f13'].map((c) => h('button', {
         class: 'chip', onclick: () => set({ keys: c }, true),
       }, c)))));
+    if (t === 'game_keys') kids.push(hint('Pressed the way games read the keyboard, by each key’s place, and held a moment. Use it when a game ignores a keyboard shortcut.'));
+  } else if (t === 'seek') {
+    kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+      h('div', { class: 'grow' }, h('input', {
+        type: 'number', step: 1, value: a.seek, 'aria-label': 'Seconds to seek',
+        oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) set({ seek: n }, false, tag); },
+      })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'seconds'))),
+    hint(`${turning ? 'Each notch jumps' : 'Jumps'} this far ahead in what’s playing (negative: back)${turning ? '; turning back jumps back' : ''}. Works with apps that show in Windows’ media controls and allow it.`));
   } else if (t === 'text') {
     kids.push(h('div', { class: 'field' }, h('textarea', {
       rows: 2, value: a.text, placeholder: 'Text to type', 'aria-label': 'Text',
@@ -1202,6 +1220,7 @@ function flip(a) {
   if (a.volume !== undefined) return { volume: -a.volume };
   if (a.scroll !== undefined) return { scroll: -a.scroll };
   if (typeof a.mic === 'number') return { mic: -a.mic };
+  if (a.seek !== undefined) return { seek: -a.seek };
   if (a.hub_brightness !== undefined) return { hub_brightness: -a.hub_brightness };
   if (a.brightness !== undefined) {
     return typeof a.brightness === 'object' ? { brightness: { ...a.brightness, step: -a.brightness.step } } : { brightness: -a.brightness };
@@ -1341,10 +1360,41 @@ function keyPanel(i) {
       }),
       k.show ? null : imageField({ label: 'Picture', value: k.image, set: (v) => edit((kk) => setOrDel(kk, 'image', v)) }),
     ),
+    k.plugin || k.show ? null : toggleSection(i, k, bg, fg, edit),
     keyOf(p, i) ? h('button', {
       class: 'btn danger', onclick: () => commit(() => { const pp = P(); pp.keys = (pp.keys || []).filter((x) => x.key !== i); }, { panel: true }),
     }, 'Clear this key') : null,
   ];
+}
+
+/** A key's second state, which makes it a toggle key. */
+function toggleSection(i, k, bg, fg, edit) {
+  const t = k.toggle;
+  const editT = (fn, structural = true, tag = null) => edit((kk) => { kk.toggle ||= {}; fn(kk.toggle); }, structural, tag);
+  return section('Toggle',
+    field(null, seg([['off', 'One state'], ['on', 'Two states']], t ? 'on' : 'off',
+      (m) => edit((kk) => setOrDel(kk, 'toggle', m === 'on' ? { color: '#C62828' } : undefined)))),
+    t ? [
+      hint('Each press runs the action of the state the key is in, then switches to the other state, which the key then looks like. Hold and press twice stay the same in both.'),
+      field('Label', h('textarea', {
+        rows: 2, value: t.label || '', placeholder: k.label || 'Text on the key', 'aria-label': 'Label in the second state',
+        oninput: (e) => editT((tt) => setOrDel(tt, 'label', e.target.value), false, `key${i}:toggle:label`),
+      })),
+      colorField({
+        label: 'Background', value: t.color, inherit: bg, tag: `key${i}:toggle:color`,
+        set: (v, structural, tag) => editT((tt) => setOrDel(tt, 'color', v), structural, tag),
+      }),
+      colorField({
+        label: 'Text colour', value: t.text_color, inherit: fg, tag: `key${i}:toggle:text`,
+        set: (v, structural, tag) => editT((tt) => setOrDel(tt, 'text_color', v), structural, tag),
+      }),
+      imageField({ label: 'Picture', value: t.image, set: (v) => editT((tt) => setOrDel(tt, 'image', v)) }),
+      actionEditor({
+        caption: 'When pressed in this state', captionIcon: 'press', tag: `key${i}:toggle:action`,
+        get: () => keyOf(P(), i)?.toggle?.action, set: (a, s, tg) => editT((tt) => setOrDel(tt, 'action', a), s, tg),
+      }),
+      hint('Left at Nothing, a press does the key’s own action in this state too.'),
+    ] : null);
 }
 
 /* ------------------------------------------------------------------ copying keys */
@@ -2070,6 +2120,7 @@ function problems() {
     for (const [k, v] of Object.entries(p.wheels || {})) checkTurn(v.turn, WHEELS[k] || k);
     walk(p, (o) => {
       if (typeof o.keys === 'string' && o.keys && comboProblem(o.keys)) out.push(`${p.name}: ${comboProblem(o.keys)}`);
+      if (typeof o.game_keys === 'string' && o.game_keys && comboProblem(o.game_keys)) out.push(`${p.name}: ${comboProblem(o.game_keys)}`);
       if (o.app_volume && typeof o.app_volume === 'object' && o.app_volume.app && !normalApp(o.app_volume.app)) {
         out.push(`${p.name}: “${o.app_volume.app}” is not a program name; use one like spotify.`);
       }

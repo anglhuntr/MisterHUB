@@ -413,6 +413,10 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
             },
             None => return status(400),
         },
+        "/cover" => match live::cover() {
+            Some(jpeg) => (jpeg.into(), "image/jpeg"),
+            None => return status(404),
+        },
         _ => return status(404),
     };
     Response::builder()

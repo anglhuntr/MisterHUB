@@ -288,6 +288,24 @@ pub struct KeyBinding {
     pub show: Option<Live>,
     /// A Stream Deck plugin's action, which then gets the presses and draws the key.
     pub plugin: Option<PluginAction>,
+    /// A second state: each short press runs the action of the state the key is in, then
+    /// switches to the other one, which the key then looks like.
+    pub toggle: Option<KeyToggle>,
+}
+
+/// A key's second state. What it leaves out is as in the first state.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyToggle {
+    pub label: Option<String>,
+    pub image: Option<PathBuf>,
+    pub color: Option<Color>,
+    pub text_color: Option<Color>,
+    /// What a press does in this state; the key's own action when left out.
+    pub action: Option<Action>,
+    /// The press action the service sees: a switch of state, filled in on loading.
+    #[serde(skip)]
+    pub(crate) flip: Option<Action>,
 }
 
 /// One use of a plugin's action: which action (its UUID in the plugin's manifest) and an id of
@@ -510,6 +528,14 @@ pub enum Action {
     Output(String),
     /// The same for recording devices (`input = "USB mic"`, `input = "next"`).
     Input(String),
+    /// Press keys as a game reads them: by their place on the keyboard (scan codes), each held
+    /// a moment, e.g. `game_keys = "shift+f5"`.
+    GameKeys(String),
+    /// Seek in what's playing by this many seconds (negated anticlockwise).
+    Seek(i32),
+    /// Switch the state of a toggle key (made on loading, not written in a config).
+    #[serde(skip)]
+    Toggle(u8),
     /// Make the monitors brighter by this many percent, over DDC/CI (negated anticlockwise):
     /// every monitor (`brightness = 10`) or one (`brightness = { monitor = 2, step = 10 }`).
     Brightness(Brightness),
@@ -633,6 +659,7 @@ impl Turn {
                 (Action::Mic(Mic::Step(n)), false) => Action::Mic(Mic::Step(-n)),
                 (Action::Brightness(b), false) => Action::Brightness(b.reversed()),
                 (Action::HubBrightness(n), false) => Action::HubBrightness(-n),
+                (Action::Seek(n), false) => Action::Seek(-n),
                 _ => a.clone(),
             },
         }
@@ -656,8 +683,15 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> anyhow::Result<Self> {
-        let cfg: Config = toml::from_str(text)?;
+        let mut cfg: Config = toml::from_str(text)?;
         cfg.validate()?;
+        for p in &mut cfg.profiles {
+            for k in &mut p.keys {
+                if let Some(t) = &mut k.toggle {
+                    t.flip = Some(Action::Toggle(k.key));
+                }
+            }
+        }
         Ok(cfg)
     }
 
@@ -679,6 +713,9 @@ impl Config {
             }
             for k in &mut p.keys {
                 if let Some(i) = &mut k.image {
+                    fix(i);
+                }
+                if let Some(i) = k.toggle.as_mut().and_then(|t| t.image.as_mut()) {
                     fix(i);
                 }
             }
@@ -848,6 +885,10 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         Action::Brightness(Brightness::One { monitor: 0, .. }) => {
             return Err("monitors are counted from 1".into());
         }
+        Action::GameKeys(combo) => {
+            crate::actions::parse_combo(combo)?;
+        }
+        Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
         _ => {}
     }
     Ok(())
@@ -871,6 +912,7 @@ impl Profile {
         }
         for k in &self.keys {
             v.extend([&k.action, &k.hold, &k.double].into_iter().flatten());
+            v.extend(k.toggle.as_ref().and_then(|t| t.action.as_ref()));
         }
         turn_actions(&self.dial.turn, &mut v);
         v.extend(
@@ -964,6 +1006,44 @@ mod tests {
         );
         let blank = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ input = ' ' }";
         assert!(Config::parse(blank).is_err());
+    }
+
+    #[test]
+    fn toggles_and_game_keys() {
+        let cfg = Config::parse(
+            r##"
+            [[profiles]]
+            name = "a"
+            [[profiles.keys]]
+            key = 3
+            label = "Live"
+            action = { keys = "ctrl+f9" }
+            [profiles.keys.toggle]
+            label = "Off air"
+            color = "#C62828"
+            action = { keys = "ctrl+f10" }
+            [[profiles.keys]]
+            key = 4
+            action = { game_keys = "shift+f5" }
+            hold = { seek = 10 }
+            "##,
+        )
+        .unwrap();
+        let p = &cfg.profiles[0];
+        let t = p.key(3).unwrap().toggle.as_ref().unwrap();
+        assert_eq!(t.label.as_deref(), Some("Off air"));
+        assert_eq!(t.flip, Some(Action::Toggle(3)));
+        assert_eq!(p.key(4).unwrap().hold, Some(Action::Seek(10)));
+        let bad =
+            "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ game_keys = 'ctrl+nope' }";
+        assert!(Config::parse(bad).is_err());
+        // A toggle can't be written as an action of its own.
+        assert!(
+            Config::parse(
+                "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ toggle = 0 }"
+            )
+            .is_err()
+        );
     }
 
     #[test]

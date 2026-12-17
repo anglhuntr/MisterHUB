@@ -28,6 +28,19 @@
 #   { brightness = 10 }            monitors 10 % brighter (DDC/CI); one of them with
 #                                  { brightness = { monitor = 2, step = 10 } }
 #   { hub_brightness = -10 }       the keypad and dial screens 10 % darker, until MisterHUB stops
+#   { game_keys = "shift+f5" }     keys as games read them (scan codes), held a moment
+#   { seek = 10 }                  10 seconds on in what's playing (on a turn: back anticlockwise)
+#
+# A key with a [keys.toggle] table has two states: each press runs the action of the state it
+# is in and switches. The table takes label, color, text_color, image and action (the key's own
+# action when left out), e.g.
+#   [[profiles.keys]]
+#   key = 9
+#   label = "Mic on"
+#   action = { mic = "mute" }
+#   [profiles.keys.toggle]
+#   label = "Mic off"
+#   color = "#C62828"
 #
 # Live readings: a key with `show = "..."` draws a reading instead of its label and picture,
 # and the dial can show one as its `screen`. They are: clock, volume, app_volume (the app in

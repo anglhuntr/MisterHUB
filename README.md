@@ -96,6 +96,13 @@ from a terminal, it prints its log there too.
   setting (DDC/CI, which most desktop monitors take and most laptop screens don't), and
   `{ brightness = { monitor = 2, step = 10 } }` one of them. `{ hub_brightness = -10 }` dims
   the keypad and dial screens until MisterHUB stops. On a turn both follow the direction.
+- Games: `{ game_keys = "shift+f5" }` presses keys by their place on the keyboard (scan codes)
+  and holds them a moment, for games that ignore ordinary shortcuts. `{ seek = 10 }` jumps
+  ten seconds on in what's playing (on a turn, back when turned back), where the player lets
+  others seek.
+- Toggle keys: a `[keys.toggle]` table gives a key a second state with its own label, colours,
+  picture and action. Each short press runs the action of the state the key is in and
+  switches; the key shows which state it is in. The state lasts until MisterHUB stops.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active. On Quit the LEDs go back to their own effect, as the screens go back to

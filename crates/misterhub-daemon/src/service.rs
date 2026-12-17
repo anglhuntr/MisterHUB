@@ -207,6 +207,8 @@ pub struct Service {
     asleep: bool,
     /// The keypad's and dial's brightness as set from the hub, over what profiles say.
     screen_level: Option<u8>,
+    /// Toggle keys in their second state: profile name and key.
+    toggled: std::collections::HashSet<(String, u8)>,
     mods: Vec<Attached>,
 }
 
@@ -244,6 +246,7 @@ impl Service {
             watchers: None,
             asleep: false,
             screen_level: None,
+            toggled: Default::default(),
             mods: Vec::new(),
         })
     }
@@ -700,7 +703,7 @@ impl Service {
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false)),
             None => {
-                let face = key_face(&self.renderer, p, key)?;
+                let face = key_face(&self.renderer, p, key, self.is_toggled(key))?;
                 self.send_key(a, key, &face)
             }
         }
@@ -1084,6 +1087,9 @@ impl Service {
     }
 
     fn try_act(&mut self, action: &Action) -> anyhow::Result<()> {
+        if let Action::Toggle(key) = action {
+            return self.toggle(*key);
+        }
         match self.runner.run(action)? {
             Effect::None => {}
             Effect::VolumeChanged => self.refresh_live(false),
@@ -1110,6 +1116,32 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    /// A toggle key was pressed: run the action of the state it's in, and switch state.
+    fn toggle(&mut self, key: u8) -> anyhow::Result<()> {
+        let p = self.profile();
+        let Some(k) = p.key(key) else { return Ok(()) };
+        let id = (p.name.clone(), key);
+        let second = self.toggled.contains(&id);
+        let action = match (second, &k.toggle) {
+            (true, Some(t)) => t.action.clone().or_else(|| k.action.clone()),
+            _ => k.action.clone(),
+        };
+        if second {
+            self.toggled.remove(&id);
+        } else {
+            self.toggled.insert(id);
+        }
+        self.redraw_key(key);
+        match action {
+            Some(a) => self.try_act(&a),
+            None => Ok(()),
+        }
+    }
+
+    fn is_toggled(&self, key: u8) -> bool {
+        self.toggled.contains(&(self.profile().name.clone(), key))
     }
 
     /// A profile picked by hand (tray, a key, the settings window): it becomes home, and stays
@@ -1240,9 +1272,19 @@ fn sample_view(kind: Live, dial: bool) -> View {
 
 /// The face of `key` under profile `p`. Live keys get made-up readings (for `--preview`; the
 /// service draws the real ones).
-pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<DynamicImage> {
+pub fn key_face(
+    renderer: &Renderer,
+    p: &Profile,
+    key: u8,
+    toggled: bool,
+) -> anyhow::Result<DynamicImage> {
     let b = p.key(key);
+    let second = b.and_then(|b| b.toggle.as_ref()).filter(|_| toggled);
     let (bg, fg) = key_colors(p, key);
+    let (bg, fg) = (
+        second.and_then(|t| t.color).unwrap_or(bg),
+        second.and_then(|t| t.text_color).unwrap_or(fg),
+    );
     if b.is_some_and(|b| b.plugin.is_some()) {
         return Ok(DynamicImage::ImageRgb8(renderer.key_face(
             imaging::KEY,
@@ -1260,13 +1302,18 @@ pub fn key_face(renderer: &Renderer, p: &Profile, key: u8) -> anyhow::Result<Dyn
             &sample_view(kind, false),
         )));
     }
-    let image = match b.and_then(|b| b.image.as_ref()) {
+    let image = match second
+        .and_then(|t| t.image.as_ref())
+        .or(b.and_then(|b| b.image.as_ref()))
+    {
         Some(path) => {
             Some(imaging::load(path).with_context(|| format!("loading {}", path.display()))?)
         }
         None => None,
     };
-    let label = b.and_then(|b| b.label.as_deref());
+    let label = second
+        .and_then(|t| t.label.as_deref())
+        .or(b.and_then(|b| b.label.as_deref()));
     Ok(DynamicImage::ImageRgb8(renderer.key_face(
         imaging::KEY,
         bg,
@@ -1377,7 +1424,7 @@ pub fn preview(cfg: &Config, dir: &Path) -> anyhow::Result<()> {
             image::Rgb([90, 90, 90]),
         );
         for key in 0..15u8 {
-            let face = key_face(&renderer, p, key)?.to_rgb8();
+            let face = key_face(&renderer, p, key, false)?.to_rgb8();
             let (col, row) = (key as u32 % 5, key as u32 / 5);
             image::imageops::overlay(
                 &mut sheet,

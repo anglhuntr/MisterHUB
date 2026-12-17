@@ -30,7 +30,12 @@ impl<'a> Binding<'a> {
     pub fn of(p: &'a Profile, c: Control) -> Self {
         match c {
             Control::Key(i) => p.key(i).map_or_else(Self::default, |k| Self {
-                press: k.action.as_ref(),
+                // A toggle key's press switches its state, which then runs an action.
+                press: k
+                    .toggle
+                    .as_ref()
+                    .and_then(|t| t.flip.as_ref())
+                    .or(k.action.as_ref()),
                 hold: k.hold.as_ref(),
                 double: k.double.as_ref(),
             }),

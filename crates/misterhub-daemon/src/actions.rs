@@ -138,6 +138,13 @@ impl Runner {
                 return Ok(Effect::VolumeChanged);
             }
             Action::Brightness(b) => crate::brightness::change(b.monitor(), b.step()),
+            Action::GameKeys(combo) => {
+                let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
+                game_chord(&keys)?;
+            }
+            Action::Seek(secs) => crate::live::seek(*secs)?,
+            // The service switches toggle keys itself.
+            Action::Toggle(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
             Action::Output(want) | Action::Input(want) => {
                 let input = matches!(action, Action::Input(_));
@@ -175,6 +182,124 @@ impl Runner {
         }
         result
     }
+}
+
+/// Press `keys` the way a game reads the keyboard: by scan code (the key's place on the
+/// keyboard), one after another, holding them all a moment before letting go in reverse. Many
+/// games only look at scan codes, and only check the keyboard once a frame.
+fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, SendInput,
+        VIRTUAL_KEY,
+    };
+    let mut codes: Vec<u16> = Vec::new();
+    for &k in keys {
+        let (vk, with) = virtual_key(k).ok_or_else(|| anyhow!("{k:?} has no key of its own"))?;
+        for m in with {
+            if !codes.contains(&m) {
+                codes.push(m);
+            }
+        }
+        codes.push(vk);
+    }
+    let send = |vk: u16, up: bool| -> anyhow::Result<()> {
+        let sc = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
+        if sc == 0 {
+            return Err(anyhow!(
+                "key {vk:#04x} has no scan code on this keyboard layout"
+            ));
+        }
+        let mut flags = KEYEVENTF_SCANCODE;
+        if sc & 0xFF00 == 0xE000 {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: (sc & 0xFF) as u16,
+                    dwFlags: KEYBD_EVENT_FLAGS(flags.0),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        if sent == 1 {
+            Ok(())
+        } else {
+            Err(anyhow!("Windows didn't take the key press"))
+        }
+    };
+    let mut down: Vec<u16> = Vec::new();
+    let mut result = Ok(());
+    for &vk in &codes {
+        if let Err(e) = send(vk, false) {
+            result = Err(e);
+            break;
+        }
+        down.push(vk);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    for &vk in down.iter().rev() {
+        let _ = send(vk, true);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    result
+}
+
+/// A key's Windows virtual-key code, and the modifiers a character needs on this keyboard
+/// layout (`+` is shift and `=` on many).
+fn virtual_key(k: Key) -> Option<(u16, Vec<u16>)> {
+    const SHIFT: u16 = 0x10;
+    const CTRL: u16 = 0x11;
+    const ALT: u16 = 0x12;
+    let vk = match k {
+        Key::Control => CTRL,
+        Key::Shift => SHIFT,
+        Key::Alt => ALT,
+        Key::Meta => 0x5B,
+        Key::Return => 0x0D,
+        Key::Escape => 0x1B,
+        Key::Tab => 0x09,
+        Key::Space => 0x20,
+        Key::Backspace => 0x08,
+        Key::Delete => 0x2E,
+        Key::Insert => 0x2D,
+        Key::Home => 0x24,
+        Key::End => 0x23,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::UpArrow => 0x26,
+        Key::DownArrow => 0x28,
+        Key::LeftArrow => 0x25,
+        Key::RightArrow => 0x27,
+        Key::Other(vk) => u16::try_from(vk).ok()?,
+        Key::Unicode(c) => {
+            let mut buf = [0u16; 2];
+            let unit = *c.encode_utf16(&mut buf).first()?;
+            let r = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW(unit) };
+            if r == -1 {
+                return None;
+            }
+            let (vk, shifts) = ((r & 0xFF) as u16, (r >> 8) & 0xFF);
+            let mut with = Vec::new();
+            for (bit, m) in [(1, SHIFT), (2, CTRL), (4, ALT)] {
+                if shifts & bit != 0 {
+                    with.push(m);
+                }
+            }
+            return Some((vk, with));
+        }
+        _ => return None,
+    };
+    Some((vk, Vec::new()))
 }
 
 /// Parse `"ctrl+shift+m"` into keys. Errors name the part that was not understood.

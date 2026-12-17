@@ -24,7 +24,8 @@ volume_down), {\"volume\": 5}, {\"app_volume\": -5}, {\"app_volume\": {\"app\": 
 \"step\": 5}}, {\"mic\": 5}, {\"mic\": \"mute\"} (turns the microphone off or on), \
 {\"output\": \"headphones\"} or {\"output\": \"next\"} (the default playback device; \"input\" \
 for recording), {\"brightness\": 10} or {\"brightness\": {\"monitor\": 2, \"step\": 10}} \
-(monitor brightness over DDC/CI), {\"hub_brightness\": -10} (the hub's screens), \
+(monitor brightness over DDC/CI), {\"hub_brightness\": -10} (the hub's screens), {\"game_keys\": \"shift+f5\"} (scan codes, for \
+games), {\"seek\": 10} (seconds, in what's playing), \
 {\"scroll\": 3}, {\"run\": \"notepad.exe\"} or {\"run\": [\"program\", \"arg\"]}, \
 {\"profile\": \"name\"}, {\"macro\": [{\"keys\": \"ctrl+a\"}, {\"wait\": 100}, {\"keys\": \
 \"ctrl+c\"}]}. To change bindings, read get_config, change it and send the whole of it back \

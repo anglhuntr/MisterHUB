@@ -128,6 +128,19 @@ fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicB
     }
 }
 
+/// Jump `secs` seconds forward (or back) in what's playing in the app that Windows' media
+/// controls show.
+pub fn seek(secs: i32) -> anyhow::Result<()> {
+    unsafe {
+        // Fine if this thread has joined an apartment already.
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
+    }
+    win::seek(secs)
+}
+
 mod win {
     use std::sync::Arc;
 
@@ -366,6 +379,41 @@ mod win {
             self.last = Some(p.clone());
             Some(p)
         }
+    }
+
+    pub fn seek(secs: i32) -> anyhow::Result<()> {
+        use anyhow::Context;
+        let session = SessionManager::RequestAsync()
+            .and_then(|op| op.join())
+            .and_then(|m| m.GetCurrentSession())
+            .ok()
+            .context("nothing is playing")?;
+        let info = session.GetPlaybackInfo()?;
+        if !info
+            .Controls()
+            .and_then(|c| c.IsPlaybackPositionEnabled())
+            .unwrap_or(false)
+        {
+            anyhow::bail!("the app that's playing doesn't let others seek");
+        }
+        let line = session.GetTimelineProperties()?;
+        let mut at = line.Position()?.duration;
+        // The position is as of the last time the app said; it has played on since.
+        if info.PlaybackStatus()? == Status::Playing {
+            let then = line.LastUpdatedTime()?.universal_time;
+            let now =
+                unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+            let now = ((u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime)) as i64;
+            if now > then {
+                at += now - then;
+            }
+        }
+        let (start, end) = (line.StartTime()?.duration, line.EndTime()?.duration);
+        let to = (at + i64::from(secs) * 10_000_000).clamp(start, end.max(start));
+        if !session.TryChangePlaybackPositionAsync(to)?.join()? {
+            anyhow::bail!("the app that's playing didn't seek");
+        }
+        Ok(())
     }
 
     fn cover(
