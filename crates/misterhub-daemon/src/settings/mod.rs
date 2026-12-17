@@ -1065,8 +1065,14 @@ fn taken(args: &Json) -> Vec<String> {
         .collect()
 }
 
+/// Imported profiles, with what they'd do besides pressing keys: a file from someone else is
+/// reviewed as a gallery profile is.
 fn imported_json(i: crate::mhz::Imported) -> Json {
-    json!({ "profiles": i.profiles, "notes": i.notes })
+    let mut review = Vec::new();
+    for p in &i.profiles {
+        gallery::review(p, &mut review);
+    }
+    json!({ "profiles": i.profiles, "notes": i.notes, "review": review })
 }
 
 /// The time now in each of `zones` (Windows time zone names), as clocks show it.

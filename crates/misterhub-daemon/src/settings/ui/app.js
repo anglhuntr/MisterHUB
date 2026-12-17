@@ -4468,6 +4468,19 @@ async function importProfiles(call) {
   }
   if (!r) return;
   const added = r.profiles || [];
+  // A file can come from anyone: what could change the PC or run commands is shown first.
+  const danger = (r.review || []).filter((x) => x.level === 'danger');
+  if (added.length && danger.length) {
+    const ok = await modal({
+      title: 'What it does besides pressing keys',
+      wide: true,
+      body: () => h('div', { class: 'gallery-review' },
+        h('ul', { class: 'review' }, r.review.map((x) => h('li', { class: x.level }, x.level === 'danger' ? icon('warn') : null, h('span', null, x.text)))),
+        h('p', { class: 'review-warn' }, `${danger.length === 1 ? 'One thing' : `${danger.length} things`} here could change your PC or run commands. Add it only if you trust whoever shared it.`)),
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Add anyway', value: true, kind: 'danger' }],
+    });
+    if (!ok) return;
+  }
   if (added.length) {
     commit((d) => {
       d.profiles.push(...added);
