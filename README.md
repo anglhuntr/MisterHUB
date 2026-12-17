@@ -33,13 +33,16 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 
 1. Quit Cooler Master's MasterHUB app, including its tray icon, and turn it off in
    Task Manager › Startup apps. Otherwise it takes the screens back.
-2. Build it (Rust stable and the MSVC build tools are needed), then run it:
+2. Download MisterHUB from [Releases](https://github.com/anglhuntr/MisterHUB/releases):
+   - **MisterHUB-Setup-<version>.exe** installs it for your Windows account (no admin
+     needed), with a Start menu entry and an uninstaller. It tells you when there's a newer
+     version and can update itself.
+   - **MisterHUB-<version>-portable.zip**: unpack it anywhere and run `MisterHUB.exe`. It
+     keeps its settings in a `data` folder beside it, so it can live on a USB stick.
 
-   ```powershell
-   cargo build --release
-   target\release\misterhubd.exe
-   ```
-
+   Neither is code-signed yet, so Windows may say *Windows protected your PC*: click
+   **More info › Run anyway**. Or build it yourself (Rust stable and the MSVC build tools):
+   `cargo build --release`, then run `target\release\MisterHUB.exe`.
 3. Click the tray icon to open Settings. The tray menu also has the profiles,
    **Start with Windows**, the log and **Quit**.
 
@@ -54,9 +57,10 @@ Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module and scroll
 | Works | Not yet |
 |---|---|
 | Keys, dial, knobs, wheels, LEDs, hot-plug | Sliders: no module to test with |
-| Settings, profiles, import and export | Installer |
+| Settings, profiles, import and export | Code signing |
 | Live tiles, GIFs, icons, screensaver | macOS and Linux (planned) |
-| Sleep, shutdown and monitors-off handling | Translations (planned) |
+| Sleep, shutdown and monitors-off handling | Native checks of the translations |
+| Installer, portable zip, update check | |
 | Stream Deck plugins (Node.js and native) | Firmware updates: won't be done (bricking risk) |
 
 **Known quirk:** at some angles the base keeps reporting that it's moving, with or without
@@ -69,8 +73,9 @@ Settings and the tray.
 ```powershell
 cargo test --workspace
 cargo run -p misterhub-cli -- list          # modules, ports and slots
+MisterHUB --quit                           # ask the running copy to quit (the installer uses it)
 cargo run -p misterhub-cli -- watch --raw   # input reports as they come
-misterhubd --config <file> --preview <dir>  # render every key and screen to PNGs
+MisterHUB --config <file> --preview <dir>  # render every key and screen to PNGs
 ```
 
 | Crate | What it is |
@@ -78,7 +83,7 @@ misterhubd --config <file> --preview <dir>  # render every key and screen to PNG
 | [`misterhub-proto`](crates/misterhub-proto) | Device table, packet encoders and decoders. Pure and unit-tested. |
 | [`misterhub-device`](crates/misterhub-device) | HID I/O and image preparation. |
 | [`misterhub-cli`](crates/misterhub-cli) | The `misterhub` command-line tool for poking at the hardware. |
-| [`misterhub-daemon`](crates/misterhub-daemon) | `misterhubd`: the service, tray icon and Settings window (WebView2). |
+| [`misterhub-daemon`](crates/misterhub-daemon) | `MisterHUB.exe`: the service, tray icon and Settings window (WebView2). |
 
 Protocol notes are in [`docs/protocol.md`](docs/protocol.md). Only safe commands are used:
 nothing that writes firmware or the modules' flash.

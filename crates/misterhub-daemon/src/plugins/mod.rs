@@ -51,7 +51,7 @@ pub fn settings_path(config: &Path) -> PathBuf {
 
 /// Logs of what plugins print.
 pub fn log_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("MisterHUB").join("plugins"))
+    crate::dirs::local().map(|d| d.join("plugins"))
 }
 
 /// The device plugins are told about: a 5 × 3 keypad with encoders, like a Stream Deck +.

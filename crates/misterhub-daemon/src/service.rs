@@ -511,6 +511,7 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 impl Service {
     pub fn new(cfg: Config, config_path: PathBuf) -> anyhow::Result<Self> {
         crate::i18n::set(cfg.language.as_deref());
+        crate::update::set_enabled(cfg.update_check);
         let renderer = renderer_for(&cfg, &config_path)?;
         let active = cfg.start_profile();
         let deck = Deck::new(&config_path);
@@ -774,6 +775,7 @@ impl Service {
                 self.in_call = None;
                 self.runner.connect(&cfg);
                 crate::i18n::set(cfg.language.as_deref());
+                crate::update::set_enabled(cfg.update_check);
                 self.cfg = cfg;
                 self.gestures.reset();
                 self.renderer = renderer;

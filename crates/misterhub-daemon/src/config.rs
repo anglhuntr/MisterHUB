@@ -57,6 +57,9 @@ pub struct Config {
     /// an angle). Off for a hub that stays on a stand: nothing can stop the reports there.
     #[serde(default = "yes")]
     pub tilt_warning: bool,
+    /// Whether to look once a day for a newer MisterHUB (see [`crate::update`]).
+    #[serde(default = "yes")]
+    pub update_check: bool,
     /// What the Settings window's Actions and Apps lists hold besides their own.
     #[serde(default)]
     #[allow(dead_code)]
@@ -283,7 +286,7 @@ impl Theme {
     }
 }
 
-/// `[api]`: HTTP on 127.0.0.1 only, with a token, for scripts and `misterhubd --mcp`.
+/// `[api]`: HTTP on 127.0.0.1 only, with a token, for scripts and `MisterHUB --mcp`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Api {
@@ -1354,9 +1357,10 @@ impl Turn {
 }
 
 impl Config {
-    /// Where the config lives when `--config` is not given: `%APPDATA%\MisterHUB\config.toml`.
+    /// Where the config lives when `--config` is not given: `%APPDATA%\MisterHUB\config.toml`,
+    /// or beside a portable copy (see [`crate::dirs`]).
     pub fn default_path() -> Option<PathBuf> {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("MisterHUB").join("config.toml"))
+        crate::dirs::roaming().map(|d| d.join("config.toml"))
     }
 
     pub fn load(path: &Path) -> anyhow::Result<Self> {
@@ -2508,6 +2512,14 @@ mod tests {
         assert!(on.tilt_warning);
         let off = Config::parse("tilt_warning = false\n[[profiles]]\nname = \"a\"\n").unwrap();
         assert!(!off.tilt_warning);
+    }
+
+    #[test]
+    fn the_update_check_is_on_unless_turned_off() {
+        let on = Config::parse("[[profiles]]\nname = \"a\"\n").unwrap();
+        assert!(on.update_check);
+        let off = Config::parse("update_check = false\n[[profiles]]\nname = \"a\"\n").unwrap();
+        assert!(!off.update_check);
     }
 
     #[test]

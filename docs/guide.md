@@ -6,7 +6,7 @@ documented in [`examples/config.toml`](../examples/config.toml).
 
 ## Tray menu
 
-`misterhubd` runs in the notification area. Left-click its icon to open the settings window.
+`MisterHUB.exe` runs in the notification area. Left-click its icon to open the settings window.
 The right-click menu shows how many modules are connected and has:
 
 - **Settings…**: the settings window (below).
@@ -19,7 +19,34 @@ The right-click menu shows how many modules are connected and has:
 - **Open log**: `%LOCALAPPDATA%\MisterHUB\misterhubd.log` (or `--log <file>`).
 - **Start with Windows**: adds or removes `MisterHUB` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from.
+- **Update to MisterHUB <version>…**: shown when a newer version is out (see Updates).
 - **Quit**: the screens go back to their stored logo and the LEDs to their own effect.
+
+Starting `MisterHUB.exe` again while it runs (from the Start menu, say) opens Settings.
+`MisterHUB --quit` asks the running copy to quit, as **Quit** does, and waits until it has.
+
+## Installing, updating and portable copies
+
+The setup (`MisterHUB-Setup-<version>.exe` from Releases) installs for the current Windows
+account into `%LOCALAPPDATA%\Programs\MisterHUB`, without an admin prompt. It quits a running
+MisterHUB first, can turn on **Start with Windows**, and starts MisterHUB when it's done.
+Uninstalling (Windows Settings › Apps) asks whether to remove your settings and profiles too;
+the answer No keeps them for next time.
+
+**Updates.** Once a day MisterHUB asks GitHub's public list of releases whether there's a
+newer version. Nothing about you or the PC is sent (only what any web request carries, such
+as its address). When there is one, the tray menu and Settings say so. **Update now**
+downloads the new setup from GitHub, checks it against the SHA-256 GitHub lists for it, and
+runs it quietly; MisterHUB restarts by itself. Turn the check off in Settings › General ›
+Updates, or with `update_check = false` in the config. The last answer is kept in
+`%LOCALAPPDATA%\MisterHUB\update.json`.
+
+**Portable.** The portable zip has a `portable.txt` beside `MisterHUB.exe`. While that
+file is there, everything MisterHUB keeps (config, profiles, pictures, log, plugins) goes in a
+`data` folder beside the exe instead of `%APPDATA%` and `%LOCALAPPDATA%`. Saved passwords
+and tokens are encrypted for one Windows account, so on another PC enter them again. To update
+a portable copy, quit it and unpack the new zip over its folder; **Update now** opens the
+release page instead of running a setup.
 
 ## The config file
 
@@ -185,7 +212,7 @@ from a terminal, it prints its log there too.
   app while you're in another: MisterHUB brings its window forward for a moment, presses them,
   and puts your window back. With `stay_in_calls`, a call profile's mute and camera keys work
   from anywhere.
-- `misterhubd --config <file> --preview <folder>` renders every profile's key faces and screens to
+- `MisterHUB --config <file> --preview <folder>` renders every profile's key faces and screens to
   PNG files without touching the hardware.
 
 ## Settings window
@@ -216,7 +243,7 @@ MisterHUB starts in. Modules that aren't plugged in are dimmed but can still be 
 
 The board is laid out the way your modules sit on the base, turned the way they are turned, and
 it follows along when you move one. Each connector on the base is a port of a USB hub inside it,
-so the chain of hub ports down to a module says which connector it is on (`misterhub list`
+so the chain of hub ports down to a module says which connector it is on (`misterhub-cli list`
 shows it as `slot=`). A module may hang over the base's edge, and is drawn that way. A module
 that isn't plugged in takes its usual spot if that is free, or waits below the base.
 
@@ -298,7 +325,7 @@ where ours came from.
   the version before the first save is kept as `config.toml.bak`. Undo and redo with Ctrl+Z /
   Ctrl+Y; they save too.
 
-It is the same exe (`misterhubd --settings`) in a window of its own, so the hub keeps working
+It is the same exe (`MisterHUB --settings`) in a window of its own, so the hub keeps working
 while it is open. It uses the WebView2 runtime that comes with Windows 10 and 11.
 
 ## Scripts and AI assistants
@@ -331,17 +358,17 @@ Invoke-RestMethod -Method Post "http://127.0.0.1:$($api.port)/api/message" `
   -Body '{"key": 0, "text": "Hello", "seconds": 5}'
 ```
 
-`misterhubd --mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout that
+`MisterHUB --mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout that
 passes its tools (`get_status`, `switch_profile`, `follow_apps`, `press`, `run_action`,
 `show_message`, `get_config`, `set_config`) to the running MisterHUB through this API. To
 connect Claude Code:
 
 ```powershell
-claude mcp add --scope user misterhub -- "C:\path\to\misterhubd.exe" --mcp
+claude mcp add --scope user misterhub -- "C:\path\to\MisterHUB.exe" --mcp
 ```
 
 For Claude Desktop and other apps, add to `mcpServers` in their config:
-`"misterhub": { "command": "C:\\path\\to\\misterhubd.exe", "args": ["--mcp"] }`. Add
+`"misterhub": { "command": "C:\\path\\to\\MisterHUB.exe", "args": ["--mcp"] }`. Add
 `"--config", "<file>"` when MisterHUB runs with one. Settings › Advanced shows both with this
 PC's paths filled in. An assistant connected this way can do anything the settings window can,
 including binding keys to programs; the server asks it to check with you before changing the

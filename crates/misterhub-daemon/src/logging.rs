@@ -1,6 +1,6 @@
 //! A small logger: every line goes to stdout (when there is one) and to a log file.
 //!
-//! misterhubd is a tray app without a console window, so the file is where messages end up.
+//! MisterHUB is a tray app without a console window, so the file is where messages end up.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -19,8 +19,7 @@ pub fn quiet() {
 
 /// Log file used when `--log` is not given: `%LOCALAPPDATA%\MisterHUB\misterhubd.log`.
 pub fn default_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|d| PathBuf::from(d).join("MisterHUB").join("misterhubd.log"))
+    crate::dirs::local().map(|d| d.join("misterhubd.log"))
 }
 
 /// Start appending to `path`. Logs over 1 MiB are moved to `<name>.old` first.

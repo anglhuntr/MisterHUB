@@ -250,7 +250,7 @@ mod tests {
         assert!(out.contains("label = \"Back\""));
         assert!(out.contains("# Purple LEDs while editing"));
         assert!(out.contains("color = \"#00FF00\""));
-        assert!(out.starts_with("# misterhubd example configuration."));
+        assert!(out.starts_with("# MisterHUB example configuration."));
     }
 
     #[test]

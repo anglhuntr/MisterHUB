@@ -64,6 +64,10 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
         None,
     );
     let quit = MenuItem::new("Quit", true, None);
+    // Shown under the status line once a newer MisterHUB is out.
+    let update = MenuItem::new("", true, None);
+    let mut update_shown = false;
+    let mut update_seen = usize::MAX;
     menu.append(&title)?;
     menu.append(&state)?;
     menu.append(&PredefinedMenuItem::separator())?;
@@ -80,7 +84,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     menu.append(&quit)?;
 
     let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu.clone()))
         .with_tooltip("MisterHUB")
         .with_icon(icon())
         // Left click opens the settings window; right click shows the menu.
@@ -96,6 +100,22 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     while !ctl.stop.load(Ordering::SeqCst) {
         pump_messages();
 
+        if crate::update::changes() != update_seen || crate::i18n::changes() != language {
+            update_seen = crate::update::changes();
+            if let Some(r) = crate::update::found() {
+                if crate::update::downloading() {
+                    update.set_text(trf("Downloading MisterHUB {0}…", &[&r.version]));
+                    update.set_enabled(false);
+                } else {
+                    update.set_text(trf("Update to MisterHUB {0}…", &[&r.version]));
+                    update.set_enabled(true);
+                }
+                if !update_shown {
+                    menu.insert(&update, 2)?;
+                    update_shown = true;
+                }
+            }
+        }
         if crate::i18n::changes() != language {
             language = crate::i18n::changes();
             settings.set_text(tr("Settings…"));
@@ -125,7 +145,16 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
 
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             let id = ev.id();
-            if id == quit.id() {
+            if id == update.id() {
+                if let Some(r) = crate::update::found() {
+                    std::thread::spawn(move || {
+                        if let Err(e) = crate::update::install(&r) {
+                            log!("updating: {e:#}");
+                            crate::update::open_page(&r);
+                        }
+                    });
+                }
+            } else if id == quit.id() {
                 log!("quit from the tray");
                 ctl.stop.store(true, Ordering::SeqCst);
             } else if id == settings.id() {
@@ -312,6 +341,54 @@ fn light_word(s: LightSwitch) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    /// The program's icon (`assets/misterhub.ico`, built into the exe by build.rs and used by
+    /// the installer): the tray icon at the sizes Windows asks for, each stored as a PNG.
+    fn app_icon() -> Vec<u8> {
+        const SIZES: [u32; 7] = [16, 20, 24, 32, 48, 64, 256];
+        let pngs: Vec<Vec<u8>> = SIZES
+            .iter()
+            .map(|&s| {
+                let mut out = std::io::Cursor::new(Vec::new());
+                image::RgbaImage::from_raw(s, s, super::icon_rgba(s))
+                    .unwrap()
+                    .write_to(&mut out, image::ImageFormat::Png)
+                    .unwrap();
+                out.into_inner()
+            })
+            .collect();
+        let mut ico = vec![0, 0, 1, 0];
+        ico.extend((SIZES.len() as u16).to_le_bytes());
+        let mut offset = 6 + 16 * SIZES.len() as u32;
+        for (s, png) in SIZES.iter().zip(&pngs) {
+            let side = if *s >= 256 { 0 } else { *s as u8 }; // 0 means 256
+            ico.extend([side, side, 0, 0]);
+            ico.extend(1u16.to_le_bytes()); // colour planes
+            ico.extend(32u16.to_le_bytes()); // bits per pixel
+            ico.extend((png.len() as u32).to_le_bytes());
+            ico.extend(offset.to_le_bytes());
+            offset += png.len() as u32;
+        }
+        for png in pngs {
+            ico.extend(png);
+        }
+        ico
+    }
+
+    #[test]
+    fn the_app_icon_matches_the_tray_icon() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/misterhub.ico");
+        let made = app_icon();
+        // MISTERHUB_WRITE_ICON=1 cargo test the_app_icon writes it after the drawing changes.
+        if std::env::var_os("MISTERHUB_WRITE_ICON").is_some() {
+            std::fs::write(path, &made).unwrap();
+        }
+        let kept = std::fs::read(path).expect("assets/misterhub.ico is missing");
+        assert!(
+            kept == made,
+            "assets/misterhub.ico is out of date: see this test"
+        );
+    }
+
     #[test]
     fn icon_is_a_rounded_tile() {
         let size = 32;

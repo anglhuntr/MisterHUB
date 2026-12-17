@@ -1,0 +1,104 @@
+name: Release
+
+# Pushing a tag like v0.2.0 builds MisterHUB, tests it, and makes a draft release with:
+#   MisterHUB-Setup-<version>.exe     the installer (Inno Setup)
+#   MisterHUB-<version>-portable.zip  unpack anywhere; keeps its settings beside the exe
+#   SHA256SUMS.txt
+# Publish the draft on GitHub when its notes read well: only published releases reach the
+# update check in MisterHUB. Run by hand (Actions > Release > Run workflow) it builds the same
+# files without making a release, to try them.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build the setup and the portable zip
+    runs-on: windows-latest
+    permissions:
+      contents: write # to make the draft release
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      # Plain rustup, no third-party actions or caches in a job that can write releases.
+      - name: Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          $v = ($meta.packages | Where-Object name -eq 'misterhubd').version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "The tag $env:GITHUB_REF_NAME doesn't match misterhubd's version $v (crates/misterhub-daemon/Cargo.toml)."
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --locked --workspace
+
+      - name: Build
+        run: cargo build --release --locked -p misterhubd -p misterhub-cli
+
+      - name: Third-party notices
+        shell: pwsh
+        run: ./tools/third-party-notices.ps1 -Out target/release/THIRD-PARTY-NOTICES.txt
+
+      - name: Setup
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles}\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+                    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @("${env:ProgramFiles}\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+                      "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup is missing' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $iscc /Qp "/DAppVersion=${{ steps.version.outputs.version }}" "/DBin=..\target\release" "/DOutDir=..\dist" installer\misterhub.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $dir = "dist\MisterHUB-$v-portable"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target\release\MisterHUB.exe, target\release\misterhub-cli.exe, target\release\THIRD-PARTY-NOTICES.txt, README.md, LICENSE-MIT, LICENSE-APACHE $dir
+          Copy-Item installer\portable.txt $dir
+          Compress-Archive -Path "$dir\*" -DestinationPath "dist\MisterHUB-$v-portable.zip"
+          Remove-Item -Recurse $dir
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: misterhub-${{ steps.version.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME --draft --verify-tag --generate-notes `
+            --title "MisterHUB ${{ steps.version.outputs.version }}" (Get-ChildItem dist -File).FullName

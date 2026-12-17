@@ -23,7 +23,7 @@ pub const HOME_ASSISTANT: &str = "home_assistant";
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("MisterHUB").join("secrets.bin"))
+    crate::dirs::local().map(|d| d.join("secrets.bin"))
 }
 
 fn all() -> BTreeMap<String, String> {

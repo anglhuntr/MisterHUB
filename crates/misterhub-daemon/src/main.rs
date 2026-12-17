@@ -1,4 +1,4 @@
-//! misterhubd: the MisterHUB background service.
+//! MisterHUB.exe: the MisterHUB service, tray icon and Settings window.
 //!
 //! Owns the MasterHUB modules: puts screen modules under host control when they appear, draws
 //! the active profile's key faces and screens, turns presses and turns into actions, and hands
@@ -13,6 +13,7 @@ mod api;
 mod autostart;
 mod brightness;
 mod config;
+mod dirs;
 mod foreground;
 mod gestures;
 mod guard;
@@ -32,6 +33,7 @@ mod module_info;
 mod obs;
 mod plugins;
 mod power;
+mod quit;
 mod render;
 mod secrets;
 mod service;
@@ -40,6 +42,7 @@ mod state;
 mod streamdeck;
 mod temps;
 mod tray;
+mod update;
 mod volume;
 mod weather;
 
@@ -90,6 +93,9 @@ struct Args {
     /// Serve MCP on stdin/stdout for AI assistants, passing calls to the running MisterHUB.
     #[arg(long, conflicts_with_all = ["settings", "preview"])]
     mcp: bool,
+    /// Ask the running MisterHUB to quit, and wait until it has (as the installer does).
+    #[arg(long, conflicts_with_all = ["settings", "preview", "mcp"])]
+    quit: bool,
 }
 
 /// Whether a console is attached, i.e. whether errors can be printed instead of shown in a box.
@@ -149,6 +155,11 @@ fn main() {
 }
 
 fn run(args: Args) -> anyhow::Result<()> {
+    if args.quit {
+        // The exit code is the answer (for the installer): no message box either way.
+        let gone = quit::ask(Duration::from_secs(20));
+        std::process::exit(if gone { 0 } else { 1 });
+    }
     if args.mcp {
         let path = match &args.config {
             Some(p) => std::path::absolute(p)?,
@@ -211,10 +222,25 @@ fn run(args: Args) -> anyhow::Result<()> {
         Ok(false) => {}
         Err(e) => log!("moving the old Start with Windows entry: {e:#}"),
     }
-    let _instance = single_instance()?;
+    match autostart::follow_rename(&autostart_command) {
+        Ok(true) => log!("Start with Windows now starts {autostart_command}"),
+        Ok(false) => {}
+        Err(e) => log!("updating the Start with Windows entry: {e:#}"),
+    }
+    let _instance = match single_instance()? {
+        Some(i) => i,
+        // Started again from the Start menu or a shortcut: show Settings instead.
+        None if !HAS_CONSOLE.load(Ordering::SeqCst) => {
+            let mut settings = std::process::Command::new(std::env::current_exe()?);
+            settings.arg("--settings").arg("--config").arg(&path);
+            settings.spawn().context("opening Settings")?;
+            return Ok(());
+        }
+        None => bail!("MisterHUB is already running: look for its icon in the notification area"),
+    };
     guard::start();
     log!(
-        "misterhubd {} starting; config {}",
+        "MisterHUB {} starting; config {}",
         env!("CARGO_PKG_VERSION"),
         path.display()
     );
@@ -225,6 +251,10 @@ fn run(args: Args) -> anyhow::Result<()> {
         // Only reachable with a console attached; harmless otherwise.
         let _ = ctrlc::set_handler(move || stop.store(true, Ordering::SeqCst));
     }
+    if let Err(e) = quit::listen(stop.clone()) {
+        log!("MisterHUB --quit won't reach this copy: {e:#}");
+    }
+    update::watch(stop.clone());
     let (cmd_tx, cmd_rx) = mpsc::channel::<service::Command>();
     let api_commands = cmd_tx.clone();
     power::watch(cmd_tx.clone());
@@ -303,13 +333,17 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Held for the life of the process; a second misterhubd finds it and gives up.
+/// Held for the life of the process; a second MisterHUB finds it and gives up.
 struct Instance(#[allow(dead_code)] [HANDLE; 2]);
 
-fn single_instance() -> anyhow::Result<Instance> {
+/// None when MisterHUB is running already.
+fn single_instance() -> anyhow::Result<Option<Instance>> {
     let h = unsafe { CreateMutexW(None, true, w!(r"Local\misterhubd-single-instance")) }?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        bail!("MisterHUB is already running: look for its icon in the notification area");
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+        return Ok(None);
     }
     // The same name the service used before the rename, so an old copy and this one never
     // both drive the screens.
@@ -320,7 +354,7 @@ fn single_instance() -> anyhow::Result<Instance> {
              then start MisterHUB again"
         );
     }
-    Ok(Instance([h, legacy]))
+    Ok(Some(Instance([h, legacy])))
 }
 
 /// Settings from before the rename lived in `%APPDATA%\modhub`. Move that folder to the new

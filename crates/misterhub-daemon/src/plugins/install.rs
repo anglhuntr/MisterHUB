@@ -134,12 +134,7 @@ impl Package {
 
 /// Where MisterHUB keeps a Node.js of its own.
 pub fn own_node() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| {
-        PathBuf::from(d)
-            .join("MisterHUB")
-            .join("node")
-            .join("node.exe")
-    })
+    crate::dirs::local().map(|d| d.join("node").join("node.exe"))
 }
 
 /// The oldest Node.js plugins are made for.

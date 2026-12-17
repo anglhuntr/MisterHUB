@@ -14,7 +14,7 @@ struct State {
 }
 
 fn path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("MisterHUB").join("state.toml"))
+    crate::dirs::local().map(|d| d.join("state.toml"))
 }
 
 fn read(text: &str) -> LightSwitch {

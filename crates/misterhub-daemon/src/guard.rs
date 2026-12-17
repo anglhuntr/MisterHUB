@@ -1,4 +1,4 @@
-//! The guard: a small copy of MisterHUB (`misterhubd --guard`) that watches the service and, if
+//! The guard: a small copy of MisterHUB (`MisterHUB --guard`) that watches the service and, if
 //! the service ends without saying so (it crashed, or something killed it), hands the hub back
 //! to its own firmware, as a clean stop does. Without it the screens would stay frozen on
 //! MisterHUB's last pictures until the hub is unplugged.

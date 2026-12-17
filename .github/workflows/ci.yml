@@ -41,8 +41,8 @@ jobs:
         with:
           name: misterhub-windows-x64
           path: |
-            target/release/misterhubd.exe
-            target/release/misterhub.exe
+            target/release/MisterHUB.exe
+            target/release/misterhub-cli.exe
             README.md
             LICENSE-MIT
             LICENSE-APACHE

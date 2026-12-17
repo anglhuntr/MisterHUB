@@ -197,7 +197,7 @@ left knob** (only LED 0 lit → left knob lit).
 
 Knob turns: `1` = clockwise, `0` = anticlockwise. Knob input indexes are **not left to right**:
 0 = left, 2 = middle, 1 = right (all confirmed). Scroll wheels: index 0 = right wheel,
-1 = left; `01` = rolled toward the user (confirmed with misterhubd).
+1 = left; `01` = rolled toward the user (confirmed with MisterHUB).
 Knob LEDs use the same numbering as knob input: 0 = left, 1 = right, 2 = middle (confirmed:
 red/green/blue on 0/1/2 → left red, right green, middle blue).
 
@@ -226,7 +226,7 @@ M0 LEDs, confirmed by eye on the knob module and the base:
 
 - `misterhub-proto`: model table, packet encoders, input decoders, HID descriptor parser (no I/O)
 - `misterhub-device`: `hidapi` (windows-native backend), `image` for resize + JFIF encoding
-- `misterhubd`: background service (TOML profiles, actions, key labels, live volume dial,
+- `MisterHUB.exe`: background service (TOML profiles, actions, key labels, live volume dial,
   tray icon, config reload, start with Windows)
 - `misterhub-cli`: `list`, `info`, `watch` (survives unplug/replug), `dump`, `probe`, `pattern`,
   `host-mode`, `backlight`, `key-image`, `key-color`, `screen-image`, `led-color`,

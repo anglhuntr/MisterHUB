@@ -1,4 +1,4 @@
-//! `misterhubd --mcp`: an MCP server on stdin/stdout for AI assistants (Claude Desktop, Claude
+//! `MisterHUB --mcp`: an MCP server on stdin/stdout for AI assistants (Claude Desktop, Claude
 //! Code and others), which passes each tool call to the running MisterHUB's local API.
 //!
 //! It holds no hub of its own: MisterHUB must be running with the API turned on. The port and

@@ -1,6 +1,6 @@
 //! The settings window: a WebView2 page, embedded in the exe, that edits `config.toml`.
 //!
-//! It runs as its own process (`misterhubd --settings`), started from the tray, so the hub
+//! It runs as its own process (`MisterHUB --settings`), started from the tray, so the hub
 //! keeps working while it is open and a problem in the window can't take the service down. It
 //! only ever writes the config file; the running service notices the change and applies it.
 //!
@@ -18,6 +18,7 @@ mod ready;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
 use serde_json::{Value as Json, json};
@@ -87,8 +88,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .context("creating the settings window")?;
     tint_title_bar(&window);
 
-    let data_dir = std::env::var_os("LOCALAPPDATA")
-        .map(|d| PathBuf::from(d).join("MisterHUB").join("WebView2"));
+    let data_dir = crate::dirs::local().map(|d| d.join("WebView2"));
     let mut context = WebContext::new(data_dir);
     let config_dir = opts
         .config
@@ -384,6 +384,38 @@ impl State {
                 open_in_notepad(&self.opts.config);
                 Ok(Json::Null)
             }
+            // force: ask GitHub now rather than use today's answer.
+            "updateCheck" => {
+                let age = if args["force"].as_bool() == Some(true) {
+                    Duration::ZERO
+                } else {
+                    crate::update::DAY
+                };
+                crate::update::latest(age).map(|r| update_json(r.as_ref()))
+            }
+            "updatePage" => {
+                if let Some(r) = crate::update::cached() {
+                    crate::update::open_page(&r);
+                }
+                Ok(Json::Null)
+            }
+            "updateInstall" => match crate::update::cached().filter(|r| r.is_newer()) {
+                Some(r) => {
+                    // The setup replaces this exe too, so this window closes once it starts.
+                    std::thread::spawn(move || match crate::update::install(&r) {
+                        Ok(()) => {
+                            std::thread::sleep(Duration::from_secs(1));
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            log!("updating: {e:#}");
+                            crate::update::open_page(&r);
+                        }
+                    });
+                    Ok(Json::Null)
+                }
+                None => Err(anyhow::anyhow!("there's no newer MisterHUB to install")),
+            },
             other => Err(anyhow::anyhow!("unknown command {other:?}")),
         };
         let (ok, value) = match result {
@@ -415,6 +447,10 @@ impl State {
             "problem": problem,
             "startProfile": self.opts.profile.take(),
             "version": env!("CARGO_PKG_VERSION"),
+            // A newer MisterHUB found earlier, without asking GitHub now.
+            "update": update_json(crate::update::cached().as_ref())["newer"],
+            // A portable copy is updated by hand, from the release's zip.
+            "portable": crate::dirs::portable().is_some(),
             // What "Like Windows" means for the language, and the languages there are.
             "systemLanguage": crate::i18n::system(),
             "languages": crate::i18n::LANGUAGES.iter().map(|(c, n, _)| json!([c, n])).collect::<Vec<_>>(),
@@ -761,6 +797,14 @@ fn image_file(config_dir: &Path, p: &str) -> Option<(Vec<u8>, &'static str)> {
     std::fs::read(&path).ok().map(|b| (b, mime))
 }
 
+/// What Settings is told about the newest release: `newer` is it when it's newer than this copy.
+fn update_json(r: Option<&crate::update::Release>) -> Json {
+    json!({
+        "current": crate::update::CURRENT,
+        "latest": r.map(|r| r.version.clone()),
+        "newer": r.filter(|r| r.is_newer()).map(|r| json!({ "version": r.version, "page": r.page })),
+    })
+}
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());

@@ -9,3 +9,4 @@
 *.log
 # Packed plugins (examples/plugins/pack.ps1 makes them)
 *.streamDeckPlugin
+/dist

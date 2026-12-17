@@ -110,7 +110,7 @@ pub enum Launch {
     Node(PathBuf),
     /// A program of its own.
     Exe(PathBuf),
-    /// A web page, run in a hidden browser window (`misterhubd --plugin-page`).
+    /// A web page, run in a hidden browser window (`MisterHUB --plugin-page`).
     Page(PathBuf),
     /// Can't run here, and why.
     No(String),

@@ -116,3 +116,59 @@ pub fn migrate_legacy(command: &str) -> anyhow::Result<bool> {
     write(LEGACY_VALUE, None)?;
     Ok(true)
 }
+
+/// The program was misterhubd.exe before it was renamed MisterHUB.exe. If "Start with Windows"
+/// points at the old name in this program's own folder, or at a program that is gone, point it
+/// at `command` instead. Returns whether it did.
+pub fn follow_rename(command: &str) -> anyhow::Result<bool> {
+    let Some(old) = registered() else {
+        return Ok(false);
+    };
+    let Some(old_exe) = exe_of(&old) else {
+        return Ok(false);
+    };
+    let Some(new_exe) = exe_of(command) else {
+        return Ok(false);
+    };
+    if old_exe.eq_ignore_ascii_case(&new_exe) {
+        return Ok(false);
+    }
+    let old_path = std::path::Path::new(&old_exe);
+    let renamed = old_path
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("misterhubd.exe"))
+        && old_path.parent() == std::path::Path::new(&new_exe).parent();
+    if !renamed && old_path.exists() {
+        return Ok(false);
+    }
+    set(Some(command))?;
+    Ok(true)
+}
+
+/// The program a command line starts: the quoted part at its start, or up to the first space.
+fn exe_of(command: &str) -> Option<String> {
+    let c = command.trim();
+    let exe = match c.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => c.split(' ').next()?,
+    };
+    (!exe.is_empty()).then(|| exe.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exe_of;
+
+    #[test]
+    fn the_program_is_read_from_a_command_line() {
+        assert_eq!(
+            exe_of(r#""C:\Program Files\MisterHUB\MisterHUB.exe" --config "C:\x.toml""#).as_deref(),
+            Some(r"C:\Program Files\MisterHUB\MisterHUB.exe")
+        );
+        assert_eq!(
+            exe_of(r"C:\m\misterhubd.exe --x").as_deref(),
+            Some(r"C:\m\misterhubd.exe")
+        );
+        assert_eq!(exe_of("  "), None);
+    }
+}

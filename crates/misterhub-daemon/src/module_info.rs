@@ -18,8 +18,7 @@ const DIAL_FIRMWARE_OK: [u8; 4] = [1, 0, 4, 0];
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|d| PathBuf::from(d).join("MisterHUB").join("modules.json"))
+    crate::dirs::local().map(|d| d.join("modules.json"))
 }
 
 /// What's known of each module, by serial.

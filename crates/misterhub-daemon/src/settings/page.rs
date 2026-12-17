@@ -1,7 +1,7 @@
 //! Plugins that run as a web page: older Stream Deck plugins whose `CodePath` is an `.html`
 //! file. Stream Deck loads the page in a browser it never shows and calls the page's
 //! `connectElgatoStreamDeckSocket`; this does the same, in a copy of MisterHUB started by the
-//! plugin host (`misterhubd --plugin-page <plugin folder> <page> -port … -pluginUUID …`).
+//! plugin host (`MisterHUB --plugin-page <plugin folder> <page> -port … -pluginUUID …`).
 //!
 //! The page sees only its own plugin's files, from an origin of its own, and nothing of
 //! MisterHUB but the plugin socket every plugin gets.
@@ -66,12 +66,7 @@ pub fn run(args: &[OsString]) -> anyhow::Result<()> {
         .with_visible(false)
         .build(&event_loop)
         .context("creating the page's window")?;
-    let data_dir = std::env::var_os("LOCALAPPDATA").map(|d| {
-        PathBuf::from(d)
-            .join("MisterHUB")
-            .join("PluginPages")
-            .join(&folder)
-    });
+    let data_dir = crate::dirs::local().map(|d| d.join("PluginPages").join(&folder));
     let mut context = WebContext::new(data_dir);
     let dir = s.dir.clone();
     let _webview = WebViewBuilder::new_with_web_context(&mut context)

@@ -1,5 +1,5 @@
 // MisterHUB settings page. Edits the config as JSON (the same shape as config.toml) and
-// hands it to misterhubd to write; see settings/mod.rs for the other side.
+// hands it to MisterHUB to write; see settings/mod.rs for the other side.
 'use strict';
 
 /* ------------------------------------------------------------------ bridge */
@@ -3495,6 +3495,66 @@ function appsSection(p) {
     apps.length && P().stay_in_calls ? hint('While one of these apps uses the microphone or camera, this profile stays on the hub whatever app you’re in, and comes back by itself when a call starts. Its keys can reach the call with “Shortcut in another app”.') : null);
 }
 
+/** General › Updates: the daily check, and what it found. */
+function updatesSection() {
+  const u = S.updateCheck;
+  const found = S.update;
+  let status;
+  if (u === 'checking') status = hint('Checking…');
+  else if (found) {
+    status = h('div', null, hint(`MisterHUB ${found.version} is out.`), h('div', { class: 'row' },
+      S.portable ? null : h('button', { class: 'btn small primary', onclick: () => installUpdate() }, 'Update now'),
+      h('button', { class: `btn small${S.portable ? ' primary' : ''}`, onclick: () => MH.call('updatePage') }, S.portable ? 'Download' : 'What’s new')),
+    S.portable ? hint('This copy is portable: quit MisterHUB, then unpack the new zip over this folder. Your settings in its data folder stay.') : null);
+  } else if (u && u.error) status = hint(`Couldn’t check: ${u.error}`, true);
+  else if (u) status = hint('You have the newest version.');
+  return section('Updates',
+    field('Look for a newer MisterHUB once a day', seg(
+      [['on', 'On'], ['off', 'Off']], S.doc.update_check === false ? 'off' : 'on',
+      (v) => commit((d) => setOrDel(d, 'update_check', v === 'off' ? false : undefined), { panel: true }))),
+    hint('MisterHUB asks GitHub for its newest release. Nothing about you or this PC is sent.'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn small', disabled: u === 'checking', onclick: () => checkUpdate() }, 'Check now'),
+      h('span', { class: 'hint', style: { marginTop: 0 } }, `MisterHUB ${S.version}`)),
+    status);
+}
+
+async function checkUpdate() {
+  S.updateCheck = 'checking';
+  renderPanel();
+  try {
+    const r = await MH.call('updateCheck', { force: true });
+    S.update = r.newer;
+    S.updateCheck = { latest: r.latest };
+  } catch (e) {
+    S.updateCheck = { error: e.message };
+  }
+  renderPanel();
+}
+
+async function installUpdate() {
+  const v = S.update?.version;
+  if (!v) return;
+  try {
+    await MH.call('updateInstall');
+    banner(null);
+    toast(`Downloading MisterHUB ${v}… Settings closes when the setup starts.`);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+/** The banner saying a newer MisterHUB is out. */
+function updateBanner() {
+  if (!S.update) return;
+  banner(`MisterHUB ${S.update.version} is out.`, 'info', S.portable
+    ? [{ label: tr('Download'), onclick: () => MH.call('updatePage') }]
+    : [
+      { label: tr('Update now'), onclick: () => installUpdate() },
+      { label: tr('What’s new'), onclick: () => MH.call('updatePage') },
+    ]);
+}
+
 function generalPanel() {
   return [
     panelHead('General', `MisterHUB ${S.version}`),
@@ -3504,6 +3564,7 @@ function generalPanel() {
     }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, raw(p.name))))),
     hint('Start with Windows is in the tray icon’s menu.'),
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
+    updatesSection(),
     section('Appearance', field('This window', seg(
       [['system', 'Like Windows'], ['light', 'Light'], ['dark', 'Dark']], theme(),
       (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
@@ -4480,7 +4541,7 @@ async function load() {
   }
   S.path = r.path;
   S.version = r.version;
-  S.exe = r.exe || 'misterhubd.exe';
+  S.exe = r.exe || 'MisterHUB.exe';
   S.defaultConfig = r.defaultConfig !== false;
   S.systemLanguage = r.systemLanguage || 'en';
   S.languages = r.languages || [];
@@ -4497,7 +4558,9 @@ async function load() {
   if (['key', 'dial', 'knob', 'wheel', 'general', 'profile', 'lighting', 'connections', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
-  if (!r.problem) MH.call('notice').then((t) => { if (t) tiltBanner(t); }).catch(() => {});
+  S.update = r.update || null;
+  S.portable = !!r.portable;
+  if (!r.problem) MH.call('notice').then((t) => { if (t) tiltBanner(t); else updateBanner(); }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   loadApps();
   await syncLanguage();

@@ -1,4 +1,4 @@
-//! The local API: HTTP on 127.0.0.1, for scripts and for the MCP server (`misterhubd --mcp`).
+//! The local API: HTTP on 127.0.0.1, for scripts and for the MCP server (`MisterHUB --mcp`).
 //!
 //! Off unless `[api] enabled = true`. Every request needs `Authorization: Bearer <token>`; the
 //! token and port are in `api.json` beside the config, which only the user can read. Requests

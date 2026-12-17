@@ -1,0 +1,12 @@
+This file makes this copy of MisterHUB portable.
+
+While it is here, MisterHUB keeps everything in the "data" folder beside MisterHUB.exe
+(settings, profiles, pictures, the log), so this whole folder can live on a USB stick or
+move to another PC. Saved passwords and tokens (OBS, Home Assistant) are locked to one
+Windows account, so they have to be entered again on another PC.
+
+To update: quit MisterHUB from its icon in the notification area, then unpack the new
+portable zip over this folder. The data folder is left as it is.
+
+Delete this file to make MisterHUB use the usual places instead
+(%APPDATA%\MisterHUB and %LOCALAPPDATA%\MisterHUB).

@@ -1,4 +1,4 @@
-# misterhubd example configuration.
+# MisterHUB example configuration.
 #
 # Copy to %APPDATA%\MisterHUB\config.toml (or pass --config <file>). Image paths are relative to
 # this file. Keys are numbered 0..14 row by row from the top-left:
@@ -158,7 +158,7 @@
 #                         the lights on the base, knobs and sliders follow
 # The touch that wakes the hub does nothing else.
 #
-# [api] lets scripts and AI assistants (misterhubd --mcp) control MisterHUB, from this PC only
+# [api] lets scripts and AI assistants (MisterHUB --mcp) control MisterHUB, from this PC only
 # and with the token MisterHUB writes to api.json beside this file. Off unless turned on:
 #   [api]
 #   enabled = true
@@ -172,6 +172,10 @@ profile = "media"
 # Standing at an angle, the base keeps the PC awake with its tilt reports, and MisterHUB says so.
 # Turn that off for a hub that stays on a stand:
 # tilt_warning = false
+
+# Once a day MisterHUB asks GitHub whether there's a newer version, and says so in the tray
+# and Settings. Nothing about you or the PC is sent. To stop it:
+# update_check = false
 # The Settings window's colours: "system" (light or dark like Windows, the default), "light"
 # or "dark".
 # theme = "light"
