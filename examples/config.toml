@@ -46,9 +46,10 @@
 #
 # Live readings: a key with `show = "..."` draws a reading instead of its label and picture,
 # and the dial can show one as its `screen`. They are: clock, volume, app_volume (the app in
-# front), mic, timer, weather, cpu_temp, gpu_temp (LibreHardwareMonitor's web server, or
-# nvidia-smi for an NVIDIA card), cpu, ram, gpu, now_playing (the cover, or title, of what plays in any app that shows
-# in Windows' media controls).
+# front), mic, timer, weather (at the [weather] place), cpu_temp and gpu_temp
+# (LibreHardwareMonitor's web server, or nvidia-smi for an NVIDIA card), cpu, ram, gpu,
+# now_playing (the cover, or title, of what plays in any app that shows in Windows' media
+# controls). A clock can take zone = "Tokyo Standard Time".
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
