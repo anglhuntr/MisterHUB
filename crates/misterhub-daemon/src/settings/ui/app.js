@@ -199,7 +199,10 @@ function icon(name) {
  * the key and dial pictures to read upright to match. */
 const orientation = () => (S.doc?.orientation === 'vertical' ? 'vertical' : 'horizontal');
 
-/** The Settings window's colours, from the config: 'system' (like Windows), 'light' or 'dark'. */
+/** Following the computer's own choice, as its system is called. */
+const likeSystem = () => (S.os === 'windows' ? 'Like Windows' : S.os === 'macos' ? 'Like macOS' : 'Like the system');
+
+/** The Settings window's colours, from the config: 'system' (like the computer), 'light' or 'dark'. */
 const theme = () => (['light', 'dark'].includes(S.doc?.theme) ? S.doc.theme : 'system');
 
 /** Have the window take the theme the config asks for (after a change, an undo or a reload).
@@ -1692,7 +1695,7 @@ function card(kind, name, box, body, foot = []) {
 
 function footButton(name, title, sel) {
   const on = S.sel.t === sel.t && (sel.m === undefined || S.sel.m === sel.m);
-  return h('button', { class: `icon-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': sel.m || sel.t, onclick: () => select(sel) }, icon(name));
+  return h('button', { class: `icon-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': sel.m || sel.t, onclick: () => pick(sel) }, icon(name));
 }
 
 const isSel = (t, k, v) => S.sel.t === t && (k === undefined || S.sel[k] === v);
@@ -1719,7 +1722,7 @@ function renderStage() {
       'data-from': keyHas(k) ? inheritedFrom(k) || null : null,
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null, ...(face?.style || {}), ...scene },
       title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`,
-      onclick: () => select({ t: 'key', i }),
+      onclick: () => pick({ t: 'key', i }),
       oncontextmenu: (e) => { e.preventDefault(); select({ t: 'key', i }); keyMenu(i, { left: e.clientX, bottom: e.clientY }); },
       draggable: 'true',
       ondragstart: (e) => { S.drag = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', `key ${i + 1}`); },
@@ -1762,7 +1765,7 @@ function renderStage() {
   const dialCard = at.dial && card('dial', 'Dial', at.dial,
     h('div', {
       class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}${S.down.has('dial') ? ' pressed' : ''}`, 'data-ctl': 'dial',
-      title: 'Dial', onclick: () => select({ t: 'dial' }),
+      title: 'Dial', onclick: () => pick({ t: 'dial' }),
     }, h('div', {
       class: 'dial-screen',
       style: { backgroundImage: dial.screen && !dialLive && !dial.plugin ? cssUrl(dial.screen) : null },
@@ -1778,7 +1781,7 @@ function renderStage() {
         class: `knob ${look.cls}${isSel('knob', 'pos', pos) ? ' sel-ring' : ''}${S.down.has(`knob:${pos}`) ? ' pressed' : ''}`,
         'data-ctl': `knob:${pos}`,
         style: { left: `${x}px`, top: `${y}px`, background: 'var(--led)', ...look.style },
-        title: KNOBS[pos], onclick: () => select({ t: 'knob', pos }),
+        title: KNOBS[pos], onclick: () => pick({ t: 'knob', pos }),
       }),
       h('div', { class: 'knob-name', title: KNOBS[pos], style: { left: `${x - 6}px`, top: `${y + 80}px` } },
         turnLabel(p.knobs?.[pos]) || pos[0].toUpperCase() + pos.slice(1)),
@@ -1790,7 +1793,7 @@ function renderStage() {
   const wheels = [['left', 22, 246], ['right', 270, 494]].map(([side, a, b]) => h('div', {
     class: `wheel${isSel('wheel', 'side', side) ? ' sel-ring' : ''}`, 'data-ctl': `wheel:${side}`,
     style: { left: `${a}px`, width: `${b - a}px` },
-    title: WHEELS[side], onclick: () => select({ t: 'wheel', side }),
+    title: WHEELS[side], onclick: () => pick({ t: 'wheel', side }),
   }, h('span', null, turnLabel(p.wheels?.[side]) || (side === 'left' ? 'Left' : 'Right'))));
   const rollerCard = at.roller && card('roller', 'Scroll wheels', at.roller, wheels);
 
@@ -1809,7 +1812,7 @@ function renderStage() {
   const baseCard = card('base', 'Base', plate,
     [sockets, h('div', {
       class: `strip base-strip hit ${baseLook.cls}${isSel('lighting', 'm', 'base') ? ' sel-ring' : ''}`,
-      style: baseLook.style, title: 'Base lighting', onclick: () => select({ t: 'lighting', m: 'base' }),
+      style: baseLook.style, title: 'Base lighting', onclick: () => pick({ t: 'lighting', m: 'base' }),
     })],
     footButton('light', 'Base lighting', { t: 'lighting', m: 'base' }));
   baseCard.classList.add('plate');
@@ -1824,7 +1827,7 @@ function renderStage() {
           // Not a data-ctl: actions aren't dropped on a fader, it sets a level.
           class: `fader${isSel('fader', 'n', n) ? ' sel-ring' : ''}`, 'data-fader': n,
           style: { left: `${sw / 2 - 40 + (i - 2) * 88}px` },
-          title: faderTitle(n), onclick: () => select({ t: 'fader', n }),
+          title: faderTitle(n), onclick: () => pick({ t: 'fader', n }),
         },
         h('div', { class: `track ${look.cls}`, style: { ...look.style, '--down': faderDown(i) } }),
         h('div', { class: 'fader-name' }, faderLabel(p.faders?.[n]) || String(n)));
@@ -2048,12 +2051,24 @@ function fitBoard() {
   if (!board) return;
   const bw = parseFloat(board.style.width) || 820;
   const bh = parseFloat(board.style.height) || 608;
-  const s = Math.min((stage.clientWidth - 48) / bw, (stage.clientHeight - 70) / bh, 1.35);
-  board.style.transform = `translate(-50%, calc(-50% - 12px)) scale(${Math.max(s, 0.3)})`;
+  // Between the buttons along the top and the hint along the bottom, clear of both.
+  const top = Math.max(0, ...[...stage.querySelectorAll('.board-turn, .page-tabs')].map((el) => el.offsetTop + el.offsetHeight)) + 12;
+  const tip = stage.querySelector('.stage-hint');
+  const bottom = (tip ? stage.clientHeight - tip.offsetTop : 0) + 10;
+  const room = Math.max(stage.clientHeight - top - bottom, 1);
+  const s = Math.min((stage.clientWidth - 48) / bw, room / bh, 1.35);
+  board.style.top = `${top + room / 2}px`;
+  board.style.transform = `translate(-50%, -50%) scale(${Math.max(s, 0.15)})`;
 }
 window.addEventListener('resize', fitBoard);
 // The stage also changes size when a message appears or goes, or the panel is dragged.
 new ResizeObserver(() => fitBoard()).observe($('#stage'));
+
+/** Select a control on the hub; clicked again, it lets go. */
+function pick(sel) {
+  const same = Object.keys({ ...S.sel, ...sel }).every((k) => S.sel[k] === sel[k]);
+  select(same ? { t: 'none' } : sel);
+}
 
 function select(sel) {
   if (sel.t === 'lighting' && sel.m) S.lightModule = sel.m;
@@ -3740,25 +3755,25 @@ function generalPanel() {
       'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
     }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, raw(p.name))))),
-    hint('Start with Windows is in the tray icon’s menu.'),
+    hint(S.os === 'windows' ? 'Start with Windows is in the tray icon’s menu.' : 'Start at sign-in is in the tray icon’s menu.'),
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
     updatesSection(),
     section('Appearance', field('This window', seg(
-      [['system', 'Like Windows'], ['light', 'Light'], ['dark', 'Dark']], theme(),
+      [['system', likeSystem()], ['light', 'Light'], ['dark', 'Dark']], theme(),
       (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
     hint('Settings only: the hub keeps its own colours.'),
     field('Language', h('select', {
       'aria-label': 'Language',
       onchange: (e) => commit((d) => setOrDel(d, 'language', e.target.value === 'system' ? undefined : e.target.value), { panel: true }),
     }, [['system', null], ['en', 'English'], ...S.languages].map(([v, name]) => h('option', { value: v, selected: v === (S.doc.language || 'system') },
-      v === 'system' ? 'Like Windows' : raw(name))))),
+      v === 'system' ? likeSystem() : raw(name))))),
     hint(T.machine
       ? 'Machine-translated for now: a native speaker hasn’t checked it yet. Corrections are welcome on GitHub.'
       : 'For Settings, the tray menu and the words MisterHUB draws on the hub. Your own names and labels stay as you wrote them.'),
     imageField({
       label: 'Font for key titles', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
-    }), hint('A .ttf or .otf file. Without one, MisterHUB uses a Windows font.')),
+    }), hint(S.os === 'windows' ? 'A .ttf or .otf file. Without one, MisterHUB uses a Windows font.' : 'A .ttf or .otf file. Without one, MisterHUB uses a system font.')),
     screensaverSection(),
     section('Presses', ...Object.entries({ hold: 'Hold after', double: 'Second press within' }).map(([k, label]) => {
       const [def, min, max] = TIMING[k];
@@ -4748,6 +4763,7 @@ async function load() {
   S.path = r.path;
   S.version = r.version;
   S.donate = !!r.donate;
+  S.os = r.os || 'windows';
   S.notices = !!r.notices;
   S.exe = r.exe || 'MisterHUB.exe';
   S.defaultConfig = r.defaultConfig !== false;

@@ -6,7 +6,9 @@ documented in [`examples/config.toml`](../examples/config.toml).
 
 ## Tray menu
 
-`MisterHUB.exe` runs in the notification area. Left-click its icon to open the settings window.
+`MisterHUB.exe` runs in the notification area. Started by hand it opens the settings window too;
+at sign-in and after an update it starts with `--background` and stays in the tray. Left-click
+its icon to open the settings window, which opens where it was last, at the same size.
 The right-click menu shows how many modules are connected and has:
 
 - **Settings…**: the settings window (below).
@@ -18,7 +20,8 @@ The right-click menu shows how many modules are connected and has:
   with the reason in the log.
 - **Open log**: `%LOCALAPPDATA%\MisterHUB\misterhubd.log` (or `--log <file>`).
 - **Start with Windows**: adds or removes `MisterHUB` under
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from.
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from
+  (with `--background`).
 - **Update to MisterHUB <version>…**: shown when a newer version is out (see Updates).
 - **Quit**: the screens go back to their stored logo and the LEDs to their own effect.
 

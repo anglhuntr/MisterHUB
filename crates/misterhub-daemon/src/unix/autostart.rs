@@ -61,11 +61,12 @@ pub fn set(command: Option<&str>) -> anyhow::Result<()> {
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
 }
 
-/// The command line this process would register: its own executable, plus `--config` when
-/// the config is not in the default place.
+/// The command line this process would register: its own executable started with
+/// `--background` (so Settings doesn't open at every sign-in), plus `--config` when the config
+/// is not in the default place.
 pub fn command_for(config: Option<&std::path::Path>) -> anyhow::Result<String> {
     let exe = std::env::current_exe()?;
-    let mut cmd = format!("\"{}\"", exe.display());
+    let mut cmd = format!("\"{}\" --background", exe.display());
     if let Some(c) = config {
         cmd.push_str(&format!(" --config \"{}\"", c.display()));
     }
@@ -80,6 +81,21 @@ pub fn migrate_legacy(_command: &str) -> anyhow::Result<bool> {
 /// Only Windows had the program under its old name.
 pub fn follow_rename(_command: &str) -> anyhow::Result<bool> {
     Ok(false)
+}
+
+/// Entries made before `--background` start MisterHUB as if by hand, which now opens Settings.
+/// If the entry starts this program without it, register `command` instead. Returns whether it
+/// did.
+pub fn add_background(command: &str) -> anyhow::Result<bool> {
+    let Some(old) = registered() else {
+        return Ok(false);
+    };
+    let old = split(&old);
+    if old.first() != split(command).first() || old.iter().any(|a| a == "--background") {
+        return Ok(false);
+    }
+    set(Some(command))?;
+    Ok(true)
 }
 
 /// The arguments of a command line: double-quoted parts kept whole, the rest split at spaces.

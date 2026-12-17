@@ -204,7 +204,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* ---------- layout ---------- */
 /* The hub, with what's selected on it in a panel underneath; the list of actions on the right.
-   Settings (General, Lighting, Plugins, the profile) cover the hub, as a sheet, while open. */
+   Settings (General, Lighting, Plugins, the profile) cover both, as a sheet, while open. */
 .main { flex: 1; display: flex; min-height: 0; }
 .work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .stage {
@@ -222,7 +222,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .panel > .p-head, .panel > .from-base, .panel > .more-opts, .panel > .sheet-tabs, .panel > .empty-panel, .panel > .row, .panel > .btn { grid-column: 1 / -1; }
 .grip { height: 7px; margin-bottom: -4px; flex: none; position: relative; z-index: 4; cursor: ns-resize; }
 .grip:hover { background: var(--accent-soft); }
-body.sheet .stage, body.sheet .grip { display: none; }
+body.sheet .stage, body.sheet .grip, body.sheet .library { display: none; }
 body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .sheet-tabs {
   position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 4px;
@@ -421,8 +421,13 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
   color: var(--text-2); font-size: 12.5px; font-weight: 600;
 }
 .card-foot .name { flex: 1; }
-.card-foot .icon-btn { width: 28px; height: 28px; }
-.card-foot .icon-btn.on { color: var(--accent); background: var(--accent-soft); }
+/* A module's own settings: a button that reads as one against the dark card. */
+.card-foot .icon-btn {
+  width: 30px; height: 30px; color: #e8e8ee;
+  background: rgba(255, 255, 255, 0.09); border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.card-foot .icon-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.card-foot .icon-btn.on { color: #fff; background: var(--accent); border-color: var(--accent); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
 .dot.on { background: var(--good); box-shadow: 0 0 8px rgba(47, 212, 154, 0.7); }
 .away-note { color: var(--text-3); font-weight: 500; }

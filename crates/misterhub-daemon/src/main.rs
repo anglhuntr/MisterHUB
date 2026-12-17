@@ -103,6 +103,9 @@ struct Args {
     /// Run without the tray icon (stop with Ctrl+C).
     #[arg(long)]
     no_tray: bool,
+    /// Start without opening Settings, as at sign-in and after an update.
+    #[arg(long)]
+    background: bool,
     /// Render every profile's key faces and screens as PNG files into this folder, then exit.
     #[arg(long, value_name = "DIR")]
     preview: Option<PathBuf>,
@@ -280,13 +283,16 @@ fn run(args: Args) -> anyhow::Result<()> {
         Ok(false) => {}
         Err(e) => log!("updating the Start with Windows entry: {e:#}"),
     }
+    match autostart::add_background(&autostart_command) {
+        Ok(true) => log!("Start with Windows now starts {autostart_command}"),
+        Ok(false) => {}
+        Err(e) => log!("updating the Start with Windows entry: {e:#}"),
+    }
     let _instance = match single_instance()? {
         Some(i) => i,
         // Started again from the Start menu or a shortcut: show Settings instead.
         None if !HAS_CONSOLE.load(Ordering::SeqCst) => {
-            let mut settings = std::process::Command::new(std::env::current_exe()?);
-            settings.arg("--settings").arg("--config").arg(&path);
-            settings.spawn().context("opening Settings")?;
+            open_settings(&path)?;
             return Ok(());
         }
         None => bail!("MisterHUB is already running: look for its icon in the notification area"),
@@ -356,6 +362,13 @@ fn run(args: Args) -> anyhow::Result<()> {
     let tray_result = if args.no_tray {
         Ok(())
     } else {
+        // Started by hand, MisterHUB shows Settings; at sign-in it stays in the tray.
+        if !args.background
+            && args.exit_after.is_none()
+            && let Err(e) = open_settings(&path)
+        {
+            log!("{e:#}");
+        }
         let r = tray::run(tray::TrayCtl {
             stop: stop.clone(),
             status: status_rx,
@@ -375,6 +388,17 @@ fn run(args: Args) -> anyhow::Result<()> {
     guard::tell("done");
     log!("stopped");
     service_result.and(tray_result)
+}
+
+/// Open the Settings window in its own process (or bring the open one to the front).
+fn open_settings(config: &std::path::Path) -> anyhow::Result<()> {
+    std::process::Command::new(std::env::current_exe()?)
+        .arg("--settings")
+        .arg("--config")
+        .arg(config)
+        .spawn()
+        .context("opening Settings")?;
+    Ok(())
 }
 
 /// Sets the flag when dropped, also while unwinding from a panic.

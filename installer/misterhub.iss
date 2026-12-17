@@ -1,4 +1,4 @@
-﻿; MisterHUB's setup, built with Inno Setup 7 (6 works too):
+; MisterHUB's setup, built with Inno Setup 7 (6 works too):
 ;
 ;   ISCC /DAppVersion=0.2.0 /DBin=..\target\release /DNotices=..\target\release\THIRD-PARTY-NOTICES.txt installer\misterhub.iss
 ;
@@ -123,8 +123,8 @@ Name: "{autodesktop}\MisterHUB"; Filename: "{app}\MisterHUB.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\MisterHUB.exe"; Description: "{cm:LaunchProgram,MisterHUB}"; Flags: nowait postinstall skipifsilent
-; An update started from MisterHUB runs silently: start it again by itself.
-Filename: "{app}\MisterHUB.exe"; Flags: nowait; Check: WizardSilent
+; An update started from MisterHUB runs silently: start it again by itself, in the tray.
+Filename: "{app}\MisterHUB.exe"; Parameters: "--background"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\MisterHUB\updates"
@@ -172,7 +172,7 @@ begin
   if (CurStep = ssPostInstall) and not WizardSilent then
   begin
     if WizardIsTaskSelected('startup') then
-      RegWriteStringValue(HKCU, RunKey, RunValue, '"' + ExpandConstant('{app}\MisterHUB.exe') + '"')
+      RegWriteStringValue(HKCU, RunKey, RunValue, '"' + ExpandConstant('{app}\MisterHUB.exe') + '" --background')
     else
       RegDeleteValue(HKCU, RunKey, RunValue);
   end;

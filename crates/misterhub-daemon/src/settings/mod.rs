@@ -13,6 +13,7 @@ pub(crate) mod doc;
 mod gallery;
 pub(crate) mod live;
 pub(crate) mod page;
+mod place;
 mod plugins;
 mod ready;
 
@@ -127,14 +128,17 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .map(|t| ThemeChoice::in_text(&t))
         .unwrap_or_default();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title(TITLE)
         .with_inner_size(LogicalSize::new(1240.0, 800.0))
         .with_min_inner_size(LogicalSize::new(980.0, 640.0))
         .with_theme(window_theme(choice))
-        .with_window_icon(Icon::from_rgba(crate::tray::icon_rgba(64), 64, 64).ok())
+        .with_window_icon(Icon::from_rgba(crate::tray::icon_rgba(64), 64, 64).ok());
+    let window = place::restore(builder, &event_loop)
         .build(&event_loop)
         .context("creating the settings window")?;
+    // Where the window was before it was maximized, to go back there next time.
+    let mut last_place = place::normal(&window);
     tint_title_bar(&window);
     #[cfg(target_os = "macos")]
     let _menu = mac_menu();
@@ -194,7 +198,16 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
             } => {
                 // The page asks about unsaved changes, then sends `close`.
                 if webview.evaluate_script("MH.requestClose()").is_err() {
+                    place::save(&window, last_place);
                     *flow = ControlFlow::Exit;
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Moved(_) | WindowEvent::Resized(_),
+                ..
+            } => {
+                if let Some(p) = place::normal(&window) {
+                    last_place = Some(p);
                 }
             }
             Event::WindowEvent {
@@ -222,6 +235,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 let close = state.handle(&body, &window, &webview);
                 if close {
+                    place::save(&window, last_place);
                     log!("settings: closed");
                     *flow = ControlFlow::Exit;
                 }
@@ -526,6 +540,7 @@ impl State {
             "startProfile": self.opts.profile.take(),
             "version": env!("CARGO_PKG_VERSION"),
             "donate": DONATE.is_some(),
+            "os": std::env::consts::OS,
             "notices": notices().is_some(),
             // A newer MisterHUB found earlier, without asking GitHub now.
             "update": update_json(crate::update::cached().as_ref())["newer"],

@@ -95,11 +95,12 @@ fn write(name: PCWSTR, command: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The command line this process would register: its own executable, plus `--config` when
-/// the config is not in the default place.
+/// The command line this process would register: its own executable started with
+/// `--background` (so Settings doesn't open at every sign-in), plus `--config` when the config
+/// is not in the default place.
 pub fn command_for(config: Option<&std::path::Path>) -> anyhow::Result<String> {
     let exe = std::env::current_exe()?;
-    let mut cmd = format!("\"{}\"", exe.display());
+    let mut cmd = format!("\"{}\" --background", exe.display());
     if let Some(c) = config {
         cmd.push_str(&format!(" --config \"{}\"", c.display()));
     }
@@ -139,6 +140,23 @@ pub fn follow_rename(command: &str) -> anyhow::Result<bool> {
         .is_some_and(|n| n.eq_ignore_ascii_case("misterhubd.exe"))
         && old_path.parent() == std::path::Path::new(&new_exe).parent();
     if !renamed && old_path.exists() {
+        return Ok(false);
+    }
+    set(Some(command))?;
+    Ok(true)
+}
+
+/// Entries made before `--background` start MisterHUB as if by hand, which now opens Settings.
+/// If the entry starts this program without it, register `command` instead. Returns whether it
+/// did.
+pub fn add_background(command: &str) -> anyhow::Result<bool> {
+    let Some(old) = registered() else {
+        return Ok(false);
+    };
+    let same = exe_of(&old)
+        .zip(exe_of(command))
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
+    if !same || old.contains("--background") {
         return Ok(false);
     }
     set(Some(command))?;
