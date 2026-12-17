@@ -328,8 +328,9 @@ where ours came from.
   knobs, wheels and the dial stay the same on every page. A profile built on one with pages
   fills each page from the base's page of the same number. Keypad pages imported from
   MasterHUB come over as pages; its folders still become profiles of their own.
-- The **Profile** menu picks the profile to edit, which the hub shows too; **Manage** next to it
-  adds, copies, renames, deletes, imports and exports them.
+- The **Profile** menu picks the profile to edit, which the hub shows too. The **⋯** button next
+  to it renames, copies, exports or deletes that profile; **Add** makes a new one, picks a
+  ready-made one or one from the gallery, or imports them from a file or from MasterHUB.
 - General: start-up profile, appearance and font, screensaver, press timing, weather.
 - Lighting also has the status lights.
 - Advanced: the switch for scripts and AI assistants, backups and the config file,

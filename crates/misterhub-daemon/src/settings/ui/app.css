@@ -253,6 +253,8 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .profile-pick b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .profile-pick .star { color: var(--accent); font-size: 11px; }
 .profile-pick svg { width: 16px; height: 16px; color: var(--text-2); flex: none; }
+.profile-pick.profile-more { width: 34px; padding: 0; justify-content: center; }
+.profile-pick.profile-add { gap: 6px; padding-left: 9px; }
 #menu button.current { font-weight: 600; }
 #menu button.danger { color: var(--bad); }
 

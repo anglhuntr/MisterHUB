@@ -1013,7 +1013,7 @@ function letterTile(name, cls) {
   const s = String(name || '?').trim();
   let hash = 0;
   for (const c of s) hash = (hash * 31 + c.codePointAt(0)) % 360;
-  return h('span', { class: `${cls} letter-tile`, style: { '--hue': String(hash) }, 'aria-hidden': 'true' }, raw([...s][0]?.toUpperCase() || '?'));
+  return h('span', { class: `letter-tile ${cls}`, style: { '--hue': String(hash) }, 'aria-hidden': 'true' }, raw([...s][0]?.toUpperCase() || '?'));
 }
 
 function describeAction(a) {
@@ -1511,9 +1511,13 @@ function renderTop() {
   }, h('span', { class: 'pp-label' }, 'Profile'), profileIcon(p), h('b', null, p.name ? raw(p.name) : '(no name)'),
   startProfileName() === p.name ? h('span', { class: 'star', title: 'MisterHUB starts in this profile' }, '★') : null, icon('chevron')),
   h('button', {
-    class: 'profile-pick profile-manage', title: 'Add, rename, delete, import and export profiles', 'aria-haspopup': 'menu',
-    onclick: (e) => profileMenu(e.currentTarget),
-  }, 'Manage', icon('chevron')));
+    class: 'profile-pick profile-more', title: 'Rename, duplicate, export or delete this profile', 'aria-haspopup': 'menu',
+    'aria-label': 'Rename, duplicate, export or delete this profile', onclick: (e) => profileMenu(e.currentTarget),
+  }, icon('more')),
+  h('button', {
+    class: 'profile-pick profile-add', title: 'Add a profile: new, ready-made, from the gallery or a file', 'aria-haspopup': 'menu',
+    onclick: (e) => addProfileMenu(e.currentTarget),
+  }, icon('plus'), 'Add', icon('chevron')));
   const d = dirty();
   const waiting = d && problems().length > 0;
   const st = $('#status');
@@ -1533,22 +1537,31 @@ function pickProfileMenu(anchor) {
   [q.name ? raw(q.name) : '(no name)', startProfileName() === q.name ? '  ★' : '', pageCount(q) > 1 ? `  ·  ${pageCount(q)} pages` : '']]));
 }
 
-/** Add, rename, delete, import and export profiles. */
+/** What can be done to the profile being edited: rename, copy, export, delete. */
 function profileMenu(anchor) {
   const p = P();
+  const more = S.doc.profiles.length > 1;
+  showMenu(anchor, [
+    [`Rename “${p.name}”…`, () => renameAsk()],
+    [`Duplicate “${p.name}”`, () => newProfile(true)],
+    ['Profile settings…', () => select({ t: 'profile' })],
+    '-',
+    [`Export “${p.name}”…`, () => exportProfiles([baked(p)], p.name)],
+    more ? ['Export all profiles…', () => exportProfiles(S.doc.profiles, 'MisterHUB profiles')] : null,
+    more ? '-' : null,
+    more ? [`Delete “${p.name}”…`, () => deleteProfile(), 'danger'] : null,
+  ].filter(Boolean));
+}
+
+/** Ways to add a profile: a blank one, a ready-made one, the gallery's, or from a file. */
+function addProfileMenu(anchor) {
   showMenu(anchor, [
     ['New profile…', () => newProfile(false)],
     ['Ready-made profile…', () => readyProfile()],
-    [`Duplicate “${p.name}”`, () => newProfile(true)],
-    [`Rename “${p.name}”…`, () => renameAsk()],
-    ['Profile settings…', () => select({ t: 'profile' })],
-    S.doc.profiles.length > 1 ? [`Delete “${p.name}”…`, () => deleteProfile(), 'danger'] : null,
-    '-',
     ['Browse the gallery…', () => browseGallery()],
+    '-',
     ['Import profiles…', () => importProfiles('importProfiles')],
     S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
-    [`Export “${p.name}”…`, () => exportProfiles([baked(p)], p.name)],
-    S.doc.profiles.length > 1 ? ['Export all profiles…', () => exportProfiles(S.doc.profiles, 'MisterHUB profiles')] : null,
   ].filter(Boolean));
 }
 
@@ -4907,7 +4920,7 @@ const TOUR = [
   { at: () => $('#library'), title: 'Actions and apps', text: 'Drag an action or an app onto a key, a knob or the dial. Search finds them by name; the pencil hides the ones you don’t use.' },
   { at: () => $('#panel'), title: 'The selected control', text: 'What the selected key, knob or dial does, and how a key looks, is set here. Drag the bar above it to make it taller.' },
   { at: () => $('[data-foot="keypad"]') || $('[data-foot="dial"]'), title: 'Module settings', text: 'Each module has its own gear: the keypad’s holds its screen picture and key colours, the dial’s its screen. The bulbs set the lighting.' },
-  { at: () => $('#profiles'), title: 'Profiles', text: 'A profile is a whole set of keys. One can take over by itself while its app is in front. Manage adds ready-made profiles and the gallery’s.' },
+  { at: () => $('#profiles'), title: 'Profiles', text: 'A profile is a whole set of keys. One can take over by itself while its app is in front. Add brings in ready-made profiles and the gallery’s.' },
   { at: () => $('#prefs'), title: 'Settings', text: 'Start-up, language, the screensaver, connections to other apps and more. Changes save themselves as you go; Ctrl+Z undoes them.' },
 ];
 
