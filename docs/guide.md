@@ -236,8 +236,9 @@ the right, and what's selected in a panel under the hub.
 - The panel shows the title, icon, background and action up front; hold and press twice,
   title position and size, pictures, toggle states, looks and plugins are under
   **More options**. Drag the panel's top edge to make it taller.
-- The gear opens Settings (General, Profile, Lighting, Plugins, Advanced) over the hub; **Done**
-  goes back. Colours are one click on a swatch, or any colour from the rainbow swatch.
+- The gear opens Settings (General, Profile, Lighting, Connections, Plugins, Advanced, About)
+  over the hub; **Done** goes back. Colours are one click on a swatch, or any colour from the
+  rainbow swatch.
 - **Language** (General › Appearance) sets the language of Settings, the tray menu and the words
   MisterHUB draws on the hub: like Windows, English, Español, Français, Deutsch, 日本語 or 简体中文
   (`language` in the config). The translations are machine-written until native speakers have
@@ -330,6 +331,7 @@ where ours came from.
 - Lighting also has the status lights.
 - Advanced: the switch for scripts and AI assistants, backups and the config file,
   with the line to paste for Claude Code or Claude Desktop.
+- About: the version, where to report a problem, the licence and thanks.
 - Changes save themselves a moment after you make them, and the service applies them within a
   second, so the hub follows along as you edit (**Save** or Ctrl+S saves at once). A change
   that isn't valid yet waits, marked, until it is. Comments and layout in the file are kept, and

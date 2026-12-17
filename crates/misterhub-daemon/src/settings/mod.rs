@@ -36,10 +36,10 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DwmSetWindowAttribute};
 use windows::Win32::System::Threading::CreateMutexW;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
 };
 #[cfg(windows)]
-use windows::core::{HSTRING, w};
+use windows::core::w;
 use wry::http::{Request, Response, header};
 use wry::{WebContext, WebView, WebViewBuilder};
 #[cfg(windows)]
@@ -48,7 +48,30 @@ use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 use crate::config::{Config, Theme as ThemeChoice};
 use crate::log;
 
-const TITLE: &str = "MisterHUB Settings";
+const TITLE: &str = "MisterHUB";
+
+/// Where the Donate button on the About page goes; no button while there's none.
+const DONATE: Option<&str> = None;
+
+/// The pages the About page may open, by name. The page can't open any other address.
+fn link(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "project" => "https://github.com/anglhuntr/MisterHUB",
+        "issues" => "https://github.com/anglhuntr/MisterHUB/issues",
+        "license" => "https://github.com/anglhuntr/MisterHUB#licence",
+        "donate" => DONATE?,
+        _ => return None,
+    })
+}
+
+/// The licences of the code MisterHUB is built from, beside the program in a release.
+fn notices() -> Option<PathBuf> {
+    let file = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("THIRD-PARTY-NOTICES.txt");
+    file.is_file().then_some(file)
+}
 
 /// Where the page is served from. WebView2 (Windows) serves a custom protocol `x` as
 /// `http://x.localhost`; WebKit (macOS, Linux) as `x://localhost`.
@@ -425,6 +448,20 @@ impl State {
                 open_in_notepad(&self.opts.config);
                 Ok(Json::Null)
             }
+            "openLink" => match link(args["name"].as_str().unwrap_or("")) {
+                Some(url) => {
+                    crate::desktop::open(url);
+                    Ok(Json::Null)
+                }
+                None => Err(anyhow::anyhow!("no link called {}", args["name"])),
+            },
+            "openNotices" => match notices() {
+                Some(file) => {
+                    open_in_notepad(&file);
+                    Ok(Json::Null)
+                }
+                None => Err(anyhow::anyhow!("this copy has no third-party notices")),
+            },
             // force: ask GitHub now rather than use today's answer.
             "updateCheck" => {
                 let age = if args["force"].as_bool() == Some(true) {
@@ -488,6 +525,8 @@ impl State {
             "problem": problem,
             "startProfile": self.opts.profile.take(),
             "version": env!("CARGO_PKG_VERSION"),
+            "donate": DONATE.is_some(),
+            "notices": notices().is_some(),
             // A newer MisterHUB found earlier, without asking GitHub now.
             "update": update_json(crate::update::cached().as_ref())["newer"],
             // A portable copy is updated by hand, from the release's zip.
@@ -1106,8 +1145,14 @@ fn first_instance() -> anyhow::Result<bool> {
 
 #[cfg(windows)]
 fn focus_existing() {
+    // Only a window of this program: another may share the title, such as a folder called
+    // MisterHUB open in File Explorer, or the service's hidden window.
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "MisterHUB.exe".into());
     unsafe {
-        if let Ok(hwnd) = FindWindowW(None, &HSTRING::from(TITLE)) {
+        if let Some(hwnd) = crate::foreground::find(&exe, TITLE) {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }

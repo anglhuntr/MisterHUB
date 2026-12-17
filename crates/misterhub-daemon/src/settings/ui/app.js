@@ -2651,7 +2651,7 @@ function panelHead(title, sub, extra) {
 /* ------------------------------------------------------------------ panels */
 
 /** What opens as a sheet over the hub, like a settings window, rather than under it. */
-const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['connections', 'Connections'], ['plugins', 'Plugins'], ['advanced', 'Advanced']];
+const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['connections', 'Connections'], ['plugins', 'Plugins'], ['advanced', 'Advanced'], ['about', 'About']];
 
 function renderPanel(reset = false) {
   const panel = $('#panel');
@@ -2671,6 +2671,7 @@ function renderPanel(reset = false) {
     case 'connections': kids = connectionsPanel(); break;
     case 'plugins': kids = pluginsPanel(); break;
     case 'advanced': kids = advancedPanel(); break;
+    case 'about': kids = aboutPanel(); break;
     case 'profile': kids = profilePanel(); break;
     default: kids = emptyPanel();
   }
@@ -3903,6 +3904,34 @@ function advancedPanel() {
       hint('Saving keeps the comments in the file. The previous version is kept as config.toml.bak.')),
   ];
 }
+/** Who makes MisterHUB, its licence, where to ask for help, and a way to give when there is one. */
+function aboutPanel() {
+  const link = (name, label, primary) => h('button', {
+    class: `btn small${primary ? ' primary' : ''}`, onclick: () => MH.call('openLink', { name }).catch((e) => toast(e.message)),
+  }, label);
+  return [
+    panelHead('About', `MisterHUB ${S.version}`),
+    h('div', { class: 'about-head' },
+      h('span', { class: 'logo big', 'aria-hidden': 'true' }),
+      h('div', null,
+        h('div', { class: 'about-name' }, 'MisterHUB'),
+        h('div', { class: 'hint', style: { marginTop: '2px' } }, 'Open-source software for the Cooler Master MasterHUB. No account, and nothing about you is sent anywhere.'))),
+    S.donate ? section('Support MisterHUB',
+      hint('MisterHUB is free and made in spare time. If it’s useful to you, a donation helps keep it going.'),
+      h('div', { class: 'row', style: { marginTop: '10px' } }, link('donate', 'Donate', true))) : null,
+    section('Help and ideas',
+      hint('Questions, problems and ideas are welcome on GitHub.'),
+      h('div', { class: 'row', style: { marginTop: '10px' } }, link('issues', 'Report a problem'), link('project', 'Project page'))),
+    section('Licence',
+      hint('Free and open source: use, change and share it under the MIT licence or the Apache License 2.0, whichever you prefer.'),
+      h('div', { class: 'row', style: { marginTop: '10px' } }, link('license', 'Licence'),
+        S.notices ? h('button', { class: 'btn small', onclick: () => MH.call('openNotices').catch((e) => toast(e.message)) }, 'Third-party notices') : null)),
+    section('Thanks',
+      hint('HubDeck checked the module slots on real hardware and inspired many features. Icons are Tabler Icons.')),
+    h('div', { class: 'hint about-foot' }, 'MisterHUB is not made, endorsed or supported by Cooler Master.'),
+  ];
+}
+
 /** What the keypad and dial screens do when the hub is left alone. */
 function screensaverSection() {
   const s = S.doc.screensaver;
@@ -4718,6 +4747,8 @@ async function load() {
   }
   S.path = r.path;
   S.version = r.version;
+  S.donate = !!r.donate;
+  S.notices = !!r.notices;
   S.exe = r.exe || 'MisterHUB.exe';
   S.defaultConfig = r.defaultConfig !== false;
   S.systemLanguage = r.systemLanguage || 'en';
@@ -4732,7 +4763,7 @@ async function load() {
   const want = r.startProfile ?? S.doc.profile;
   const i = S.doc.profiles.findIndex((p) => p.name === want);
   S.p = i >= 0 ? i : 0;
-  if (['key', 'dial', 'knob', 'wheel', 'fader', 'general', 'profile', 'lighting', 'connections', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
+  if (['key', 'dial', 'knob', 'wheel', 'fader', 'general', 'profile', 'lighting', 'connections', 'plugins', 'advanced', 'about'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   S.update = r.update || null;

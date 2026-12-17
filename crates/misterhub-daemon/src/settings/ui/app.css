@@ -232,6 +232,10 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .sheet-tabs button:not(.btn):hover { color: var(--text); background: var(--hover-soft); }
 .sheet-tabs button.on { background: var(--accent-soft); color: var(--text); }
 .sheet-tabs .sheet-done { margin-left: auto; }
+.about-head { display: flex; align-items: center; gap: 22px; margin: 4px 0 24px; }
+.panel > .about-head, .panel > .about-foot { grid-column: 1 / -1; }
+.logo.big { flex: none; transform: scale(2); margin: 11px; }
+.about-name { font-size: 20px; font-weight: 650; letter-spacing: 0.2px; }
 .empty-panel { text-align: center; color: var(--text-3); padding: 34px 20px; }
 .empty-panel .big { color: var(--text-2); font-size: 15px; margin-bottom: 6px; }
 .more-opts { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 2px; }

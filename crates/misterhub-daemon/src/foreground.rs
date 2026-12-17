@@ -146,6 +146,23 @@ fn focus(h: HWND) -> bool {
     }
 }
 
+/// An app window (see [`is_app_window`]) titled `title` of a program with file name `exe`,
+/// front-most first. Hidden windows don't count: the service's own is titled MisterHUB too.
+pub fn find(exe: &str, title: &str) -> Option<HWND> {
+    let mut found: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut found as *mut Vec<HWND> as isize));
+    }
+    found.into_iter().find(|&h| {
+        if text(h) != title || !is_app_window(h) {
+            return false;
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        exe_name(pid).is_some_and(|e| e.eq_ignore_ascii_case(exe))
+    })
+}
+
 /// Visible app windows, for suggestions in the settings window.
 pub fn open_windows() -> Vec<Window> {
     let mut found: Vec<HWND> = Vec::new();
