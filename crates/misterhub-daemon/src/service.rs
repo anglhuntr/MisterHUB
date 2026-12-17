@@ -1525,7 +1525,7 @@ impl Service {
             match a.module.read_events(5) {
                 Ok(Some((_, events))) => {
                     for e in events {
-                        touched = true;
+                        touched |= is_touch(&e);
                         if let Some(w) = &self.watchers {
                             w.tell(&e);
                         }
@@ -1988,6 +1988,23 @@ enum Input {
     Plugin(Place, bool),
     /// A dial or knob with a plugin action turned this many notches (positive clockwise).
     PluginTurn(Place, i32),
+}
+
+/// Whether `e` is someone using the hub: a press or a turn. Modules also report on their own
+/// (the base's tilt, a knob report carrying every knob), so those don't count.
+fn is_touch(e: &Event) -> bool {
+    match e {
+        Event::Keys(held) => held.iter().any(|&h| h),
+        Event::DialPress
+        | Event::DialTurn(_)
+        | Event::KnobPress { .. }
+        | Event::KnobTurn { .. }
+        | Event::Wheel { .. } => true,
+        Event::DialRelease
+        | Event::KnobRelease { .. }
+        | Event::Sliders(_)
+        | Event::Orientation { .. } => false,
+    }
 }
 
 fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
