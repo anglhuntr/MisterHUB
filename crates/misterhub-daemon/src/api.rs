@@ -92,10 +92,22 @@ pub fn read_info(config: &Path) -> anyhow::Result<(u16, String)> {
 /// The token in `api.json`, or a new one: kept across restarts so a script set up once keeps
 /// working.
 fn token_for(config: &Path) -> anyhow::Result<String> {
-    if let Ok((_, t)) = read_info(config) {
-        return Ok(t);
+    let kept = std::fs::read_to_string(info_path(config))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Json>(&t).ok())
+        .and_then(|j| j["token"].as_str().map(str::to_owned))
+        .filter(|t| t.len() >= 32 && t.bytes().all(|b| b.is_ascii_hexdigit()));
+    match kept {
+        Some(t) => Ok(t),
+        None => random_hex(24),
     }
-    random_hex(24)
+}
+
+/// While the API is off, `api.json` names no port: then a script (or `misterhub-cli mcp`) says
+/// MisterHUB isn't running, instead of handing the token to whatever else took the port.
+fn forget_port(config: &Path, token: &str) {
+    let info = info_path(config);
+    let _ = crate::desktop::write_private(&info, json!({ "token": token }).to_string().as_bytes());
 }
 
 /// `n` random bytes from the system's generator, as hex.
@@ -130,6 +142,8 @@ pub struct Server {
     http: Arc<tiny_http::Server>,
     thread: Option<JoinHandle<()>>,
     pub port: u16,
+    config: PathBuf,
+    token: String,
 }
 
 impl Drop for Server {
@@ -138,6 +152,7 @@ impl Drop for Server {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        forget_port(&self.config, &self.token);
     }
 }
 
@@ -155,7 +170,7 @@ pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Res
     let http = Arc::new(http);
     let ctx = Ctx {
         port,
-        token,
+        token: token.clone(),
         config: config.to_owned(),
         commands,
         backed_up: false,
@@ -170,6 +185,8 @@ pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Res
         http,
         thread: Some(thread),
         port,
+        config: config.to_owned(),
+        token,
     })
 }
 

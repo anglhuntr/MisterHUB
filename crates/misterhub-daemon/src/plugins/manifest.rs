@@ -139,6 +139,16 @@ impl Plugin {
             .clone()
             .filter(|u| !u.trim().is_empty())
             .unwrap_or_else(|| folder.trim_end_matches(".sdPlugin").to_owned());
+        // It names files (the plugin's log) and settings: reverse-DNS characters only.
+        if uuid.is_empty()
+            || uuid.len() > 200
+            || uuid.starts_with('.')
+            || !uuid
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            anyhow::bail!("its UUID {uuid:?} has characters a plugin UUID can't have");
+        }
         Ok(Self {
             dir: dir.to_owned(),
             uuid,
@@ -277,6 +287,14 @@ pub fn installed(dir: &Path) -> (Vec<Plugin>, Vec<(PathBuf, String)>) {
     dirs.sort();
     for d in dirs {
         match Plugin::load(&d) {
+            // Two with one UUID would share settings and each other's controls: the first wins.
+            Ok(p)
+                if ok
+                    .iter()
+                    .any(|o: &Plugin| o.uuid.eq_ignore_ascii_case(&p.uuid)) =>
+            {
+                bad.push((d, format!("another plugin already has the UUID {}", p.uuid)));
+            }
             Ok(p) => ok.push(p),
             Err(e) => bad.push((d, format!("{e:#}"))),
         }

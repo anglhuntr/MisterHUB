@@ -244,8 +244,9 @@ fn api_call(config: &Path, method: &str, path: &str, body: Option<&Json>) -> Res
     let io = |e: std::io::Error| format!("talking to MisterHUB: {e}");
     s.write_all(head.as_bytes()).map_err(io)?;
     s.write_all(body.as_bytes()).map_err(io)?;
+    // The API's answers are small; past this, it isn't the API.
     let mut raw = Vec::new();
-    s.read_to_end(&mut raw).map_err(io)?;
+    (&mut s).take(4 << 20).read_to_end(&mut raw).map_err(io)?;
     let (status, answer) = parse_response(&raw)?;
     if (200..300).contains(&status) {
         Ok(answer)

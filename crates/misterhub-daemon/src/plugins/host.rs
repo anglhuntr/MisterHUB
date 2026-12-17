@@ -6,7 +6,7 @@
 //! the secret the settings window read from `plugin-host.json`. Browser pages from elsewhere
 //! are turned away by their `Origin`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::net::{TcpListener, TcpStream};
 #[cfg(windows)]
@@ -70,7 +70,17 @@ struct Conns {
     senders: HashMap<ConnId, Sender<String>>,
     /// Launch token → plugin UUID.
     tokens: HashMap<String, String>,
+    /// Launch tokens with a connection open: a second one with the same token is refused, so
+    /// nothing else can take a running plugin's place.
+    open: HashSet<String>,
+    /// Connections being served, registered or not.
+    serving: usize,
 }
+
+/// Connections served at once, at most: far more than plugins and settings pages need.
+const MAX_CONNS: usize = 64;
+/// The largest message taken from a plugin: pictures are well under this.
+const MAX_MESSAGE: usize = 16 << 20;
 
 struct Proc {
     child: Child,
@@ -161,10 +171,23 @@ impl Host {
                 .name("plugin socket".into())
                 .spawn(move || {
                     for stream in listener.incoming().flatten() {
-                        let (conns, secret, tx) = (conns.clone(), secret.clone(), tx.clone());
-                        let _ = std::thread::Builder::new()
+                        {
+                            let mut c = conns.lock().unwrap_or_else(|e| e.into_inner());
+                            if c.serving >= MAX_CONNS {
+                                continue;
+                            }
+                            c.serving += 1;
+                        }
+                        let (each, secret, tx) = (conns.clone(), secret.clone(), tx.clone());
+                        let spawned = std::thread::Builder::new()
                             .name("plugin conn".into())
-                            .spawn(move || serve(stream, &conns, &secret, &tx));
+                            .spawn(move || {
+                                serve(stream, &each, &secret, &tx);
+                                each.lock().unwrap_or_else(|e| e.into_inner()).serving -= 1;
+                            });
+                        if spawned.is_err() {
+                            conns.lock().unwrap_or_else(|e| e.into_inner()).serving -= 1;
+                        }
                     }
                 })?;
         }
@@ -484,20 +507,30 @@ fn serve(stream: TcpStream, conns: &Mutex<Conns>, secret: &str, tx: &Sender<Inco
             Err(e)
         }
     };
-    let Ok(mut ws) = tungstenite::accept_hdr(stream, check) else {
+    // The handshake and registration first, within a few seconds.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, check, Some(config)) else {
         return;
     };
-    // Registration first, within a few seconds.
-    let _ = ws.get_ref().set_read_timeout(Some(Duration::from_secs(10)));
     let Some(first) = read_json(&mut ws) else {
         return;
     };
     let event = first["event"].as_str().unwrap_or("");
     let uuid = first["uuid"].as_str().unwrap_or("");
     let who = {
-        let c = conns.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = conns.lock().unwrap_or_else(|e| e.into_inner());
         match event {
-            "registerPlugin" => c.tokens.get(uuid).cloned().map(Who::Plugin),
+            "registerPlugin" => match c.tokens.get(uuid).cloned() {
+                Some(plugin) if c.open.insert(uuid.to_owned()) => Some(Who::Plugin(plugin)),
+                Some(plugin) => {
+                    log!("plugin {plugin}: refused a second connection");
+                    None
+                }
+                None => None,
+            },
             "registerPropertyInspector" => parse_inspector(uuid, secret),
             _ => None,
         }
@@ -563,11 +596,13 @@ fn serve(stream: TcpStream, conns: &Mutex<Conns>, secret: &str, tx: &Sender<Inco
             break;
         }
     }
-    conns
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .senders
-        .remove(&id);
+    {
+        let mut c = conns.lock().unwrap_or_else(|e| e.into_inner());
+        c.senders.remove(&id);
+        if matches!(who, Who::Plugin(_)) {
+            c.open.remove(uuid);
+        }
+    }
     let _ = tx.send(Incoming::Closed(id, who));
 }
 
@@ -606,8 +641,9 @@ pub fn write_status(
         "node": node.map(|(p, v)| json!({ "path": p.display().to_string(), "version": v })),
         "plugins": states,
     });
+    // It holds the secret settings pages register with: only this account may read it.
     let tmp = path.with_extension("json.part");
-    if std::fs::write(&tmp, doc.to_string()).is_ok() {
+    if crate::desktop::write_private(&tmp, doc.to_string().as_bytes()).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
 }

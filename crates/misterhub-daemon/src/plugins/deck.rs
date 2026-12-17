@@ -102,9 +102,10 @@ impl Store {
             self.data[group] = json!({});
         }
         self.data[group][key] = value;
+        // Plugins keep passwords and keys in their settings: only this account may read them.
         let tmp = self.path.with_extension("json.part");
         let text = serde_json::to_string_pretty(&self.data).unwrap_or_default();
-        if std::fs::write(&tmp, text).is_ok() {
+        if crate::desktop::write_private(&tmp, text.as_bytes()).is_ok() {
             let _ = std::fs::rename(&tmp, &self.path);
         }
     }
@@ -136,7 +137,12 @@ pub struct Deck {
     pictures: RefCell<Pictures>,
     pressed: HashSet<Place>,
     status_dirty: bool,
+    /// Per plugin: the minute its `logMessage`s are counted in, and how many so far.
+    logged: HashMap<String, (Instant, u32)>,
 }
+
+/// A plugin's `logMessage`s kept a minute: enough to debug with, not to fill the disk.
+const LOG_PER_MINUTE: u32 = 60;
 
 impl Deck {
     pub fn new(config: &Path) -> Self {
@@ -164,6 +170,7 @@ impl Deck {
             pictures: RefCell::default(),
             pressed: HashSet::new(),
             status_dirty: true,
+            logged: HashMap::new(),
         }
     }
 
@@ -676,7 +683,12 @@ impl Deck {
             .or_else(|| self.ghost(&context))
             .filter(|p| p.plugin.as_deref() == Some(uuid));
         let place = target.as_ref().and_then(|p| p.place);
+        // Only the plugin's own controls: another plugin's are left alone.
+        let mine = target.is_some();
         let redraw = |faces: &mut HashMap<String, Face>, f: &dyn Fn(&mut Face)| {
+            if !mine {
+                return Vec::new();
+            }
             if let Some(face) = faces.get_mut(&context) {
                 f(face);
                 return place.into_iter().collect();
@@ -760,6 +772,18 @@ impl Deck {
                 Vec::new()
             }
             "logMessage" => {
+                let now = Instant::now();
+                let (since, n) = self.logged.entry(uuid.to_owned()).or_insert((now, 0));
+                if now.duration_since(*since) >= Duration::from_secs(60) {
+                    (*since, *n) = (now, 0);
+                }
+                *n += 1;
+                if *n > LOG_PER_MINUTE {
+                    if *n == LOG_PER_MINUTE + 1 {
+                        log!("plugin {uuid}: more messages this minute are left out");
+                    }
+                    return Vec::new();
+                }
                 let text: String = payload["message"]
                     .as_str()
                     .unwrap_or("")
