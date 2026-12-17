@@ -1523,39 +1523,38 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Pictures and fonts relative to the config's folder become full paths. One on another
+    /// computer is left out: just opening it would make Windows sign in there (handing over a
+    /// hash of the password), and a shared profile could point anywhere.
     fn resolve_paths(&mut self, base: &Path) {
-        let fix = |p: &mut PathBuf| {
-            if p.is_relative() {
-                *p = base.join(&*p);
+        let fix = |p: &mut Option<PathBuf>| {
+            let Some(path) = p.as_mut() else { return };
+            if is_network_path(&path.to_string_lossy()) {
+                crate::log!("not using {}: it's on another computer", path.display());
+                *p = None;
+            } else if path.is_relative() {
+                *path = base.join(&*path);
             }
         };
-        if let Some(f) = &mut self.font {
-            fix(f);
-        }
-        if let Some(i) = self.screensaver.as_mut().and_then(|s| s.image.as_mut()) {
-            fix(i);
+        fix(&mut self.font);
+        if let Some(s) = self.screensaver.as_mut() {
+            fix(&mut s.image);
         }
         for p in &mut self.profiles {
-            if let Some(s) = &mut p.keypad.screen {
-                fix(s);
-            }
-            if let Some(s) = &mut p.keypad.scene {
-                fix(s);
-            }
-            if let Some(Screen::Image(s)) = &mut p.dial.screen {
-                fix(s);
+            fix(&mut p.keypad.screen);
+            fix(&mut p.keypad.scene);
+            if let Some(Screen::Image(s)) = &p.dial.screen {
+                let mut s = Some(s.clone());
+                fix(&mut s);
+                p.dial.screen = s.map(Screen::Image);
             }
             for k in p.all_keys_mut() {
-                if let Some(i) = &mut k.image {
-                    fix(i);
-                }
-                if let Some(i) = k.toggle.as_mut().and_then(|t| t.image.as_mut()) {
-                    fix(i);
+                fix(&mut k.image);
+                if let Some(t) = k.toggle.as_mut() {
+                    fix(&mut t.image);
                 }
                 for l in &mut k.looks {
-                    if let Some(i) = &mut l.image {
-                        fix(i);
-                    }
+                    fix(&mut l.image);
                 }
             }
         }
@@ -1994,6 +1993,16 @@ impl Profile {
     }
 }
 
+/// Whether `s` names a file on another computer: `\\server\share\…`, `//server/…`, or a
+/// Windows device path (`\\?\`, `\\.\`, `\??\`), which can reach one too.
+pub fn is_network_path(s: &str) -> bool {
+    let s = s.trim();
+    s.starts_with("\\\\")
+        || s.starts_with("//")
+        || s.starts_with("\\??\\")
+        || s.starts_with("\\/")
+        || s.starts_with("/\\")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2896,5 +2905,34 @@ mod tests {
         assert!(bad(r#"{ 'C:\x\y.exe' = { keys = "a" } }"#).contains("not its path"));
         assert!(bad(r#"{ zoom = { by_app = { teams = { keys = "a" } } } }"#).contains("again"));
         assert!(bad(r#"{ zoom = { keys = "notakey" } }"#).contains("zoom"));
+    }
+    #[test]
+    fn pictures_on_other_computers_are_left_out() {
+        for p in [
+            r"\\server\share\a.png",
+            "//server/share/a.png",
+            r"\\?\UNC\s\x.png",
+            r"\\.\pipe\x",
+            r"\??\C:\x.png",
+        ] {
+            assert!(is_network_path(p), "{p}");
+        }
+        for p in [
+            r"C:\pics\a.png",
+            "pics/a.png",
+            "/home/me/a.png",
+            r"\pics\a.png",
+        ] {
+            assert!(!is_network_path(p), "{p}");
+        }
+        let cfg = Config::parse(
+            "[[profiles]]\nname = \"a\"\n[profiles.keypad]\nscene = '\\\\evil\\s\\a.gif'\n\
+             [[profiles.keys]]\nkey = 0\nimage = '\\\\evil\\s\\a.png'\n",
+        )
+        .unwrap();
+        let mut cfg = cfg;
+        cfg.resolve_paths(Path::new("C:/cfg"));
+        assert!(cfg.profiles[0].keypad.scene.is_none());
+        assert!(cfg.profiles[0].keys[0].image.is_none());
     }
 }

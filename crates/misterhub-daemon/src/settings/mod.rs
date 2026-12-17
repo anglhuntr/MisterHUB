@@ -884,6 +884,10 @@ fn status(code: u16) -> Response<Cow<'static, [u8]>> {
 
 /// Only image files are served, so a page can't read anything else from the disk.
 fn image_file(config_dir: &Path, p: &str) -> Option<(Vec<u8>, &'static str)> {
+    // Not from another computer: opening one would make Windows sign in there.
+    if crate::config::is_network_path(p) {
+        return None;
+    }
     let path = config_dir.join(p);
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let mime = match ext.as_str() {

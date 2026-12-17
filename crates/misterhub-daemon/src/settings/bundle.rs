@@ -13,18 +13,25 @@ use serde_json::{Value as Json, json};
 use crate::mhz::{Imported, image_folder};
 
 const INDEX: &str = "misterhub-profiles.json";
+/// The kinds of picture a key, screen or scene can show.
+const PICTURE_TYPES: &[&str] = &["png", "jpg", "jpeg", "gif"];
 const MAX_PICTURE: u64 = 16 << 20;
 /// More pictures than any real set of profiles has.
 const MAX_PICTURES: usize = 2000;
 
-/// The picture paths a profile holds: every `image`, and a dial `screen` that is a file.
+/// The picture paths a profile holds: every `image` and key `scene`, and a dial `screen` that
+/// is a file.
 fn pictures(v: &mut Json, config_dir: &Path, f: &mut dyn FnMut(&mut Json)) {
     match v {
         Json::Object(m) => {
             for (k, x) in m.iter_mut() {
-                let is_file = |s: &str| config_dir.join(s).is_file() || Path::new(s).is_file();
+                // Never looked for on another computer: that alone makes Windows sign in there.
+                let is_file = |s: &str| {
+                    !crate::config::is_network_path(s)
+                        && (config_dir.join(s).is_file() || Path::new(s).is_file())
+                };
                 match (k.as_str(), &*x) {
-                    ("image", Json::String(_)) => f(x),
+                    ("image" | "scene", Json::String(_)) => f(x),
                     // A dial screen is a picture when it names a file (or one in a bundle);
                     // otherwise it's a live reading such as "clock".
                     ("screen", Json::String(s))
@@ -62,7 +69,18 @@ pub fn export(profiles: &[Json], config_dir: &Path, dest: &Path) -> anyhow::Resu
                 return;
             }
             let full = config_dir.join(&path);
-            let Ok(bytes) = std::fs::read(&full) else {
+            // Only picture files: a path a profile was given could name any file at all, and
+            // it would go along unnoticed in a file meant to be shared.
+            let picture = full
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| PICTURE_TYPES.iter().any(|t| e.eq_ignore_ascii_case(t)));
+            let bytes = if picture && !crate::config::is_network_path(&path) {
+                std::fs::read(&full).ok()
+            } else {
+                None
+            };
+            let Some(bytes) = bytes else {
                 missing.push(path);
                 return;
             };
@@ -193,6 +211,7 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
         .and_then(|p| p["name"].as_str())
         .unwrap_or("Imported")
         .to_owned();
+    let mut outside = 0;
     for p in &mut profiles {
         // Switches between the profiles follow their new names.
         rename_switches(p, &renamed);
@@ -201,7 +220,11 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
             let Some(inside) = x.as_str().map(str::to_owned) else {
                 return;
             };
-            if !inside.starts_with("images/") {
+            // A picture not in the file would be one on this PC or another computer, wherever
+            // whoever made the file chose: it's left out.
+            if !inside.starts_with("images/") || inside.contains("..") {
+                *x = Json::Null;
+                outside += 1;
                 return;
             }
             if let Some(done) = written.get(&inside) {
@@ -241,9 +264,32 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
         if let Some(f) = fail {
             out.notes.push(f);
         }
+        drop_left_out(p);
+    }
+    if outside > 0 {
+        out.notes.push(format!(
+            "{outside} picture path(s) pointed outside the file and were left out"
+        ));
     }
     out.profiles = profiles;
     Ok(out)
+}
+
+/// Remove the pictures [`import`] left out (now null), and app icons on another computer.
+fn drop_left_out(v: &mut Json) {
+    match v {
+        Json::Object(m) => {
+            m.retain(|k, x| {
+                let picture = matches!(k.as_str(), "image" | "scene" | "screen") && x.is_null();
+                let remote_icon =
+                    k == "app_icon" && x.as_str().is_some_and(crate::config::is_network_path);
+                !picture && !remote_icon
+            });
+            m.values_mut().for_each(drop_left_out);
+        }
+        Json::Array(a) => a.iter_mut().for_each(drop_left_out),
+        _ => {}
+    }
 }
 
 fn rename_switches(v: &mut Json, renamed: &HashMap<String, String>) {
@@ -296,6 +342,41 @@ mod tests {
         assert_eq!(p[0]["keys"][1]["image"], json!(pic));
         assert_eq!(p[1]["dial"]["screen"], json!(pic));
         assert_eq!(p[0]["dial"]["screen"], "clock");
+        // The picture that wasn't packed doesn't come along as a path.
+        assert!(p[0]["keys"][1]["toggle"].get("image").is_none(), "{p:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn paths_outside_the_file_are_left_out() {
+        let root = std::env::temp_dir().join(format!("misterhub-bundle-x-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("evil.misterhub");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        zip.start_file(INDEX, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let doc = json!({ "misterhub": 1, "profiles": [{ "name": "Evil",
+            "keypad": { "scene": "\\\\evil.example\\s\\a.gif" },
+            "dial": { "screen": "C:/Users/someone/secret.png" },
+            "keys": [
+                { "key": 0, "image": "\\\\evil.example\\s\\a.png", "app_icon": "\\\\evil\\s\\a.exe" },
+                { "key": 1, "image": "images/../../x.png", "app_icon": "spotify" },
+            ] }] });
+        zip.write_all(doc.to_string().as_bytes()).unwrap();
+        zip.finish().unwrap();
+        let got = import(&file, &root, &[]).unwrap();
+        let p = &got.profiles[0];
+        assert!(p["keypad"].get("scene").is_none(), "{p}");
+        assert!(p["keys"][0].get("image").is_none(), "{p}");
+        assert!(p["keys"][0].get("app_icon").is_none(), "{p}");
+        assert!(p["keys"][1].get("image").is_none(), "{p}");
+        assert_eq!(p["keys"][1]["app_icon"], "spotify");
+        assert!(
+            got.notes.iter().any(|n| n.contains("left out")),
+            "{:?}",
+            got.notes
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

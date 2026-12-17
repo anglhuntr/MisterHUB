@@ -130,7 +130,9 @@ pub fn icon_for(name: &str, size: u32) -> Option<Arc<RgbaImage>> {
 /// `app_icon`. Only programs and shortcuts to them, so a page can't ask for any file's picture.
 fn is_program_path(s: &str) -> bool {
     let p = Path::new(s.trim());
+    // Not on another computer: looking there would make Windows sign in to it.
     p.is_absolute()
+        && !crate::config::is_network_path(s)
         && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
             ["exe", "lnk", "bat", "cmd"]
                 .iter()

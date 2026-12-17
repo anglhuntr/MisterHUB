@@ -254,6 +254,17 @@ fn drop_pictures(v: &mut Json) -> usize {
                 m.remove("screen");
                 n += 1;
             }
+            if m.remove("scene").is_some() {
+                n += 1;
+            }
+            // An app's icon by its path: a name (an installed app's id) is fine.
+            let icon_path = m
+                .get("app_icon")
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| s.contains(['/', '\\', ':']));
+            if icon_path {
+                m.remove("app_icon");
+            }
             for x in m.values_mut() {
                 n += drop_pictures(x);
             }
