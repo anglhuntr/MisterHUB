@@ -159,7 +159,10 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 (None, Some(_)) => "The base keeps the PC awake: lay the hub flat".to_owned(),
                 (None, None) => format!("{modules} · {shown}"),
             });
-            let _ = tray.set_tooltip(Some(format!("MisterHUB · {shown} · {modules}")));
+            let _ = tray.set_tooltip(Some(match st.warning {
+                Some(_) => "MisterHUB · the base keeps the PC awake: lay the hub flat".to_owned(),
+                None => format!("MisterHUB · {shown} · {modules}"),
+            }));
         }
 
         std::thread::sleep(Duration::from_millis(30));
