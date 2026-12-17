@@ -232,6 +232,9 @@ impl State {
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
             "importProfiles" => self.import_profiles(window, args),
+            "showOnHub" => Ok(json!(live::request(
+                &json!({ "t": "show", "profile": args["profile"] })
+            ))),
             "masterHubApp" => Ok(json!(crate::mhz::app_folder().is_some())),
             "importMasterHubApp" => match crate::mhz::app_folder() {
                 Some(dir) => {

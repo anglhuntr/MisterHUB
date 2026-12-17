@@ -218,7 +218,16 @@ fn run(args: Args) -> anyhow::Result<()> {
     let api_commands = cmd_tx.clone();
     power::watch(cmd_tx.clone());
     let (status_tx, status_rx) = mpsc::channel();
-    let watchers = settings::live::Watchers::new();
+    let watchers = {
+        let commands = cmd_tx.clone();
+        settings::live::Watchers::new(move |m| {
+            if m["t"] == "show"
+                && let Some(name) = m["profile"].as_str()
+            {
+                let _ = commands.send(service::Command::SwitchProfile(name.to_owned()));
+            }
+        })
+    };
     let worker = {
         let stop = stop.clone();
         let path = path.clone();

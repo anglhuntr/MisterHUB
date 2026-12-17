@@ -1770,7 +1770,8 @@ function profilePanel() {
       S.doc.profiles.filter((q) => q !== p).map((q) => h('option', { value: q.name }, q.name)))),
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     h('div', { class: 'row' },
-      h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
+      h('button', { class: 'btn small', onclick: () => showOnHub(P().name) }, 'Show on the hub'),
+        h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),
   ];
 }
@@ -2179,13 +2180,32 @@ async function importProfiles(call) {
     renderAll();
   }
   const names = added.map((p) => `“${p.name}”`);
-  await modal({
+  let text = 'There were no profiles in it.';
+  if (added.length === 1) text = r.notes?.length ? 'Some of it couldn’t come over:' : null;
+  if (added.length > 1) text = `${names.join(', ')}. Pages and folders became profiles of their own, with keys that switch between them.${r.notes?.length ? ' Some of it couldn’t come over:' : ''}`;
+  if (!added.length && r.notes?.length) text = null;
+  const show = await modal({
     title: added.length ? `Imported ${added.length === 1 ? names[0] : `${added.length} profiles`}` : 'Nothing imported',
-    text: added.length > 1 ? `${names.join(', ')}. Pages and folders became profiles of their own, with keys that switch between them.`
-      : (r.notes?.length ? null : 'There were no profiles in it.'),
+    text,
     list: r.notes?.length ? r.notes : null,
-    buttons: [{ label: 'OK', value: null, kind: 'primary' }],
+    buttons: added.length
+      ? [{ label: 'OK', value: false }, { label: 'Show it on the hub', value: true, kind: 'primary' }]
+      : [{ label: 'OK', value: false, kind: 'primary' }],
   });
+  if (show) showOnHub(added[0].name);
+}
+
+/**
+ * Put `name` on the hub now. Settings edits any profile without changing what the hub shows;
+ * this saves first, so MisterHUB knows a new profile, then asks it to switch.
+ */
+async function showOnHub(name) {
+  if (dirty() && !(await save(false, true))) {
+    toast('Save first: fix what’s marked, then try again.');
+    return;
+  }
+  const ok = await MH.call('showOnHub', { profile: name }).catch(() => false);
+  toast(ok ? `The hub shows “${name}”.` : 'MisterHUB isn’t running, so the hub can’t show it.');
 }
 
 async function exportProfiles(profiles, name) {

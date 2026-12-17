@@ -157,14 +157,18 @@ pub struct Watchers {
 }
 
 impl Watchers {
-    /// Start listening for settings windows.
-    pub fn new() -> Self {
+    /// Start listening for settings windows. What they ask for (such as `{"t": "show",
+    /// "profile": ...}`) goes to `requests`.
+    pub fn new(requests: impl Fn(Json) + Send + 'static) -> Self {
         let pipes: Pipes = Arc::default();
         let profile: Arc<Mutex<Option<String>>> = Arc::default();
         let (to, now) = (pipes.clone(), profile.clone());
         let _ = std::thread::Builder::new()
             .name("settings-pipe".into())
             .spawn(move || pipe::serve(&to, &now));
+        let _ = std::thread::Builder::new()
+            .name("settings-requests".into())
+            .spawn(move || pipe::serve_requests(&requests));
         let (lines, rx) = mpsc::channel::<String>();
         let to = pipes.clone();
         let _ = std::thread::Builder::new()
@@ -204,11 +208,17 @@ impl Watchers {
     }
 }
 
-/// The pipe from the service to settings windows: one per Windows user and session, which only
-/// that user can open, and only from this computer.
+/// Ask the running MisterHUB for something, such as showing a profile on the hub. False when
+/// it isn't running in this session.
+pub fn request(msg: &Json) -> bool {
+    pipe::request(msg)
+}
+
+/// The pipes between the service and settings windows: one each way per Windows user and
+/// session, which only that user can open, and only from this computer.
 mod pipe {
     use std::fs::File;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -225,7 +235,8 @@ mod pipe {
         TokenUser,
     };
     use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_OUTBOUND,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, PIPE_ACCESS_INBOUND,
+        PIPE_ACCESS_OUTBOUND,
     };
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerSessionId,
@@ -237,7 +248,8 @@ mod pipe {
 
     use crate::log;
 
-    pub fn name() -> Option<String> {
+    /// The pipe for presses (service to windows), or for requests (windows to service).
+    fn pipe_name(kind: &str) -> Option<String> {
         // Tests get their own, so they run beside a MisterHUB that's running.
         let test = if cfg!(test) {
             format!("-test{}", std::process::id())
@@ -245,74 +257,106 @@ mod pipe {
             String::new()
         };
         Some(format!(
-            r"\\.\pipe\misterhub-presses-{}-{}{test}",
+            r"\\.\pipe\misterhub-{kind}-{}-{}{test}",
             user_sid()?,
             session()?
         ))
     }
 
+    pub fn name() -> Option<String> {
+        pipe_name("presses")
+    }
+
+    /// Makes copies of a pipe that only this user, and nobody else (not even administrators),
+    /// may open. The first copy must be ours: if something else made a pipe of this name,
+    /// [`Self::next`] gives up.
+    struct Maker {
+        name: HSTRING,
+        sa: SECURITY_ATTRIBUTES,
+        access: FILE_FLAGS_AND_ATTRIBUTES,
+        first: bool,
+    }
+
+    impl Maker {
+        fn new(kind: &str, access: FILE_FLAGS_AND_ATTRIBUTES) -> Option<Self> {
+            let (Some(name), Some(sid)) = (pipe_name(kind), user_sid()) else {
+                log!("settings pipe: can't tell who this user is");
+                return None;
+            };
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            let sddl = HSTRING::from(format!("D:P(A;;GA;;;{sid})"));
+            if let Err(e) = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    &sddl,
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    None,
+                )
+            } {
+                log!("settings pipe: {e}");
+                return None;
+            }
+            Some(Self {
+                name: HSTRING::from(name),
+                // The descriptor lives as long as the pipe, which is as long as MisterHUB.
+                sa: SECURITY_ATTRIBUTES {
+                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: sd.0,
+                    bInheritHandle: false.into(),
+                },
+                access,
+                first: true,
+            })
+        }
+
+        /// The next window to connect, or None when the pipe can't be made at all.
+        fn next(&mut self) -> Option<File> {
+            loop {
+                let flags = if self.first {
+                    self.access | FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    self.access
+                };
+                let h = unsafe {
+                    CreateNamedPipeW(
+                        &self.name,
+                        flags,
+                        PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                        PIPE_UNLIMITED_INSTANCES,
+                        1 << 16,
+                        1 << 16,
+                        0,
+                        Some(&self.sa),
+                    )
+                };
+                if h.is_invalid() {
+                    let e = windows::core::Error::from_thread();
+                    log!("settings pipe: {e}");
+                    if self.first {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                }
+                self.first = false;
+                let joined = unsafe { ConnectNamedPipe(h, None) }.is_ok()
+                    || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                if !joined {
+                    let _ = unsafe { CloseHandle(h) };
+                    continue;
+                }
+                return Some(unsafe { File::from_raw_handle(h.0) });
+            }
+        }
+    }
+
     /// Hand each settings window that connects to `pipes`, after telling it the profile the hub
     /// is on.
     pub fn serve(pipes: &Arc<Mutex<Vec<File>>>, profile: &Arc<Mutex<Option<String>>>) {
-        let (Some(name), Some(sid)) = (name(), user_sid()) else {
-            return log!("settings pipe: can't tell who this user is");
+        let Some(mut maker) = Maker::new("presses", PIPE_ACCESS_OUTBOUND) else {
+            return;
         };
-        let name = HSTRING::from(name);
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // Only this user, and nobody else (not even administrators), may open it.
-        let sddl = HSTRING::from(format!("D:P(A;;GA;;;{sid})"));
-        if let Err(e) = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &sddl,
-                SDDL_REVISION_1,
-                &mut sd,
-                None,
-            )
-        } {
-            return log!("settings pipe: {e}");
-        }
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0,
-            bInheritHandle: false.into(),
-        };
-        let mut first = true;
-        loop {
-            // The first copy must be ours: if something else made a pipe of this name, give up.
-            let flags = if first {
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE
-            } else {
-                PIPE_ACCESS_OUTBOUND
-            };
-            let h = unsafe {
-                CreateNamedPipeW(
-                    &name,
-                    flags,
-                    PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    PIPE_UNLIMITED_INSTANCES,
-                    1 << 16,
-                    0,
-                    0,
-                    Some(&sa),
-                )
-            };
-            if h.is_invalid() {
-                let e = windows::core::Error::from_thread();
-                if first {
-                    return log!("settings pipe: {e}");
-                }
-                log!("settings pipe: {e}");
-                std::thread::sleep(Duration::from_secs(5));
-                continue;
-            }
-            first = false;
-            let joined = unsafe { ConnectNamedPipe(h, None) }.is_ok()
-                || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-            if !joined {
-                let _ = unsafe { CloseHandle(h) };
-                continue;
-            }
-            let mut window = unsafe { File::from_raw_handle(h.0) };
+        while let Some(mut window) = maker.next() {
             let now = profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(name) = now {
                 let line = serde_json::json!({ "t": "profile", "name": name });
@@ -322,6 +366,38 @@ mod pipe {
             }
             pipes.lock().unwrap_or_else(|e| e.into_inner()).push(window);
         }
+    }
+
+    /// Take what settings windows ask for: one JSON line per connection.
+    pub fn serve_requests(on: &dyn Fn(serde_json::Value)) {
+        let Some(mut maker) = Maker::new("requests", PIPE_ACCESS_INBOUND) else {
+            return;
+        };
+        while let Some(window) = maker.next() {
+            let mut text = String::new();
+            if window.take(1 << 16).read_to_string(&mut text).is_err() {
+                continue;
+            }
+            for line in text.lines() {
+                if let Ok(msg) = serde_json::from_str(line) {
+                    on(msg);
+                }
+            }
+        }
+    }
+
+    pub fn request(msg: &serde_json::Value) -> bool {
+        let Some(name) = pipe_name("requests") else {
+            return false;
+        };
+        let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&name) else {
+            return false;
+        };
+        let mut theirs = 0u32;
+        let ours = unsafe { GetNamedPipeServerSessionId(HANDLE(f.as_raw_handle()), &mut theirs) }
+            .is_ok()
+            && Some(theirs) == session();
+        ours && writeln!(f, "{msg}").is_ok()
     }
 
     /// Connect to MisterHUB's pipe, if it's running in this session.
@@ -435,7 +511,10 @@ mod tests {
     #[test]
     fn the_pipe_carries_presses_to_a_window() {
         use std::io::{BufRead, BufReader};
-        let w = Watchers::new();
+        let (asked, got) = mpsc::channel();
+        let w = Watchers::new(move |m| {
+            let _ = asked.send(m);
+        });
         w.profile("media");
         let name = pipe::name().unwrap();
         let mut from = None;
@@ -458,5 +537,17 @@ mod tests {
         }
         w.tell(&Event::DialPress);
         assert_eq!(next(), json!({ "t": "dial", "down": true }));
+        // And the other way: a window asks for a profile.
+        let ask = json!({ "t": "show", "profile": "edit" });
+        let mut sent = false;
+        for _ in 0..50 {
+            sent = request(&ask);
+            if sent {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sent);
+        assert_eq!(got.recv_timeout(Duration::from_secs(5)).unwrap(), ask);
     }
 }

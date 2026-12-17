@@ -366,7 +366,15 @@ impl Service {
             Command::Wake => self.wake(),
             // While asleep, nothing else is done until waking.
             _ if self.asleep => {}
-            Command::SwitchProfile(name) => self.switch_profile(&name),
+            Command::SwitchProfile(name) => {
+                // Settings saves a new profile just before asking for it.
+                if self.cfg.index_of(&name).is_none()
+                    && mtime(&self.config_path) != self.config_mtime
+                {
+                    self.reload(status);
+                }
+                self.switch_profile(&name);
+            }
             Command::Reload => self.reload(status),
             Command::FollowApps(on) => self.set_follow(on),
             Command::Api(call, reply) => {
