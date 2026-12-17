@@ -249,6 +249,7 @@ impl State {
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
             "getLights" => Ok(json!(crate::state::lights().name())),
+            "installedApps" => Ok(json!(*crate::installed::list())),
             "setLights" => set_lights(&args["mode"]),
             "windows" => Ok(open_apps()),
             "audioDevices" => Ok(audio_devices(args["input"].as_bool().unwrap_or(false))),
@@ -620,6 +621,22 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
             match std::fs::read(crate::icons::pack_dir(config_dir).join(name)) {
                 Ok(bytes) => (bytes.into(), "font/ttf"),
                 Err(_) => return status(404),
+            }
+        }
+        // An installed app's icon, read from Windows (by its Start menu id, or by the name a
+        // key gives).
+        "/appicon" => {
+            let query = uri.query().unwrap_or("");
+            let png = if let Some(id) = query.strip_prefix("id=") {
+                crate::installed::icon_png(&percent_decode(id), 64)
+            } else if let Some(name) = query.strip_prefix("name=") {
+                crate::installed::named_icon_png(&percent_decode(name), 128)
+            } else {
+                return status(400);
+            };
+            match png {
+                Some(bytes) => (bytes.into(), "image/png"),
+                None => return status(404),
             }
         }
         "/cover" => match live::cover() {

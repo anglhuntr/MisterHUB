@@ -1,8 +1,10 @@
 # Ready-made profile: File Explorer and the desktop. Both are explorer.exe, so the hub turns to
 # it whenever a folder window or the desktop is in front (the taskbar, Start and Task View don't
 # count). Page 1 works on files, page 2 has Windows' own tools. Windows' standard shortcuts.
+# Snip, Settings, Task Manager and Run show their own icons from Windows.
 [[profiles]]
 name = "Windows"
+icon = "tabler:folder"
 base = "Base"
 apps = ["explorer"]
 
@@ -108,6 +110,7 @@ key = 2
 icon = "screenshot"
 icon_color = "#4CC2FF"
 label = "Snip"
+app_icon = "Snipping Tool"
 action = { keys = "win+shift+s" }
 
 [[profiles.pages.keys]]
@@ -129,6 +132,7 @@ key = 5
 icon = "settings"
 icon_color = "#4CC2FF"
 label = "Settings"
+app_icon = "Settings"
 action = { run = ["explorer.exe", "ms-settings:"] }
 
 [[profiles.pages.keys]]
@@ -136,6 +140,7 @@ key = 6
 icon = "tabler:activity"
 icon_color = "#4CC2FF"
 label = "Task Mgr"
+app_icon = "Task Manager"
 action = { keys = "ctrl+shift+esc" }
 
 [[profiles.pages.keys]]
@@ -143,6 +148,7 @@ key = 7
 icon = "tabler:terminal-2"
 icon_color = "#4CC2FF"
 label = "Run"
+app_icon = "Run"
 action = { keys = "win+r" }
 
 [[profiles.pages.keys]]

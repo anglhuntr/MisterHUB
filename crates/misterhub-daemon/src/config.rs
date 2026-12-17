@@ -373,6 +373,10 @@ pub struct Profile {
     /// "chrome: YouTube"]`.
     #[serde(default)]
     pub apps: Vec<AppRule>,
+    /// The profile's icon in Settings, for when none of its `apps` is installed (when one is,
+    /// Settings shows that app's own icon). Not passed on to profiles built on it.
+    #[allow(dead_code)]
+    pub icon: Option<IconName>,
 }
 
 /// One page of a profile's keys.
@@ -488,6 +492,9 @@ pub struct KeyBinding {
     pub icon: Option<IconName>,
     /// The icon's colour; the text colour when left out.
     pub icon_color: Option<Color>,
+    /// An installed app whose own icon the key shows, by its name or program (`"Firefox"`,
+    /// `"spotify"`), read from Windows. Where the app isn't installed, the key shows `icon`.
+    pub app_icon: Option<String>,
     /// Where the label goes. In the middle, unless there is an icon: then at the bottom.
     pub label_position: Option<LabelPosition>,
     /// What shows of a key with both an icon and a label: both when left out, or only one.

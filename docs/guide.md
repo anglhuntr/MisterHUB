@@ -77,7 +77,8 @@ from a terminal, it prints its log there too.
 - Key looks: a key can have an `icon` (with its own `icon_color`), a label at the
   `label_position` `"top"`, `"middle"` or `"bottom"` (with an icon: above it, over it faded, or
   below it; `"over_top"` and `"over_bottom"` put it over the icon at its top or bottom), `display`
-  `"icon"` or `"label"` to show only one of the two, with a `label_size` in pixels (the key is
+  `"icon"` or `"label"` to show only one of the two (an icon on its own fills the key; beside a
+  title it shrinks to make room), with a `label_size` in pixels (the key is
   72 across), and a picture that fills it or, with `image_fit = "fit"`, shows whole. An
   animated GIF plays on a key, and on the dial as its screen: MisterHUB draws each frame once
   and sends them in turn as ordinary pictures.
@@ -193,6 +194,14 @@ where ours came from.
   on show has its own, Settings says so and offers to clear the profile's own.
 - A key with both an icon and a title can show only one of them (**Show**), and its **Title** can
   go below the icon, above it, or over it at the top, middle or bottom.
+- The Actions list has the PC's installed apps under **Apps**, by the names the Start menu gives
+  them, with their own icons: one on a key opens it and shows its icon. The icon picker has an
+  **Apps** tab too. A key keeps the app's name (`app_icon`) and an icon of its own: on a PC
+  without the app, it shows that one. MisterHUB reads the apps when it starts and on every
+  config reload, in the background. Game launchers' shortcuts (Steam's, for one) count as apps.
+- **Apps** is a tab beside **Actions**: every installed app, searchable, to drag onto a key.
+- A profile that follows an app shows that app's icon beside its name (in the Profile menu, the
+  top bar and the ready-made list) where it's installed, and its own `icon` where it isn't.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
 - **Based on** (Profile settings) builds a profile on another: keys, knobs, wheels, dial and
   lighting it leaves empty come from that one, so shared keys (volume, mute, the clock) live in

@@ -1,6 +1,7 @@
 # Ready-made profile: everyday desktop work and editing.
 [[profiles]]
 name = "Desktop"
+icon = "tabler:device-desktop"
 
 [profiles.keypad]
 key_color = "#1B1B22"
@@ -87,12 +88,14 @@ action = { keys = "win+d" }
 key = 12
 icon = "calculator"
 label = "Calc"
+app_icon = "Calculator"
 action = { run = "calc.exe" }
 
 [[profiles.pages.keys]]
 key = 13
 icon = "settings"
 label = "Settings"
+app_icon = "Settings"
 action = { run = ["explorer.exe", "ms-settings:"] }
 
 [[profiles.pages.keys]]

@@ -2,6 +2,7 @@
 # itself); the other rows use Teams' and Zoom's own shortcuts.
 [[profiles]]
 name = "Video calls"
+icon = "tabler:video"
 apps = ["ms-teams", "Zoom"]
 
 [profiles.keypad]

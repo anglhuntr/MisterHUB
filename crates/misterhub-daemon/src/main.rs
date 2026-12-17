@@ -20,6 +20,7 @@ mod http;
 mod icons;
 mod in_use;
 mod inherit;
+mod installed;
 mod live;
 mod logging;
 mod mcp;

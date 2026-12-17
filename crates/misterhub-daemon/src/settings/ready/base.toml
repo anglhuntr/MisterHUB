@@ -4,6 +4,7 @@
 # lighting for every profile shows through.
 [[profiles]]
 name = "Base"
+icon = "tabler:layout-grid"
 
 [profiles.keypad]
 key_color = "#15171C"

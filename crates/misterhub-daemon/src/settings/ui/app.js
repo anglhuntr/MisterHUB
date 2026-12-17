@@ -65,6 +65,8 @@ const ICONS = {
   light: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+  error: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
@@ -101,7 +103,7 @@ const S = {
   version: '',
   p: 0,                    // profile being edited
   sel: { t: 'none' },      // what the panel shows
-  lib: { q: '', shut: new Set() }, // the action list: what's searched for, which groups are folded
+  lib: { q: '', shut: new Set(), tab: 'actions' }, // the action list: its tab, what's searched for, which groups are folded
   dragAction: null,        // the action being dragged from the list
   moreOpen: false,         // "More options" is open in the panel
   saved: '',               // finalDoc() as last saved or loaded
@@ -711,6 +713,53 @@ function baked(p) {
 }
 const fileUrl = (path) => `/file?p=${encodeURIComponent(path)}`;
 const cssUrl = (path) => `url("${fileUrl(path)}")`;
+/** An installed app's icon, read from Windows: by the name a key gives, or by its Start menu id. */
+const appIconUrl = (name) => `/appicon?name=${encodeURIComponent(name)}`;
+const appIdIconUrl = (id) => `/appicon?id=${encodeURIComponent(id)}`;
+
+/** The apps installed on this PC, as the Start menu lists them (asked again now and then). */
+let appsAsked = 0;
+function loadApps() {
+  if (Date.now() - appsAsked < 60000) return;
+  appsAsked = Date.now();
+  MH.call('installedApps').then((list) => {
+    if (!Array.isArray(list)) return;
+
+    if (JSON.stringify(list) !== JSON.stringify(S.apps)) { S.apps = list; renderLibrary(); }
+  }).catch(() => {});
+}
+window.addEventListener('focus', loadApps);
+
+/** The installed app `name` means, as MisterHUB finds it: exact name, program, then the name
+ * written another way (`applemusic` for Apple Music). */
+function appFor(name) {
+  if (!S.apps || !name) return null;
+  const n = String(name).trim().toLowerCase();
+  const prog = n.replace(/\.exe$/, '');
+  const norm = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return S.apps.find((a) => a.name.toLowerCase() === n)
+    || S.apps.find((a) => a.program?.toLowerCase() === prog)
+    || S.apps.find((a) => norm(a.name) === norm(n)) || null;
+}
+
+/** The first of a profile's apps that is installed here. */
+function profileApp(p) {
+  for (const rule of p?.apps || []) {
+    const app = appFor(String(rule).split(':')[0]);
+    if (app) return app;
+  }
+  return null;
+}
+
+/** A profile's icon: the first of its apps installed here, else the icon it names. */
+function profileIcon(p, cls = 'pp-icon') {
+  for (const rule of p?.apps || []) {
+    const app = appFor(String(rule).split(':')[0]);
+    if (app) return h('img', { class: cls, src: appIdIconUrl(app.id), alt: '', draggable: 'false' });
+  }
+  const g = p?.icon ? iconEl(p.icon) : null;
+  return g ? h('span', { class: cls }, g) : null;
+}
 
 function describeAction(a) {
   if (!a) return 'Nothing';
@@ -719,7 +768,12 @@ function describeAction(a) {
   if (a.media) return (MEDIA.find((m) => m[0] === a.media) || [, a.media])[1];
   if (a.volume !== undefined) return `Volume ${a.volume > 0 ? '+' : ''}${a.volume} %`;
   if (a.scroll !== undefined) return `Scroll ${a.scroll}`;
-  if (a.run !== undefined) return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
+  if (a.run !== undefined) {
+    // An app from the Start menu: by its name.
+    const shellApp = Array.isArray(a.run) && /^shell:AppsFolder\\/i.test(a.run[1] || '') ? a.run[1].slice(17) : null;
+    if (shellApp !== null) return `Open ${S.apps?.find((x) => x.id === shellApp)?.name || 'an app'}`;
+    return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
+  }
   if (a.profile) return `Go to ${a.profile}`;
   if (a.page !== undefined) return a.page === 'next' ? 'Next page' : a.page === 'previous' ? 'Previous page' : `Page ${a.page}`;
   if (a.lights) return LIGHT_SWITCH_ACTIONS.find(([v]) => v === a.lights)?.[1] || 'Lights switch';
@@ -870,6 +924,14 @@ function libraryGroups() {
   return groups;
 }
 
+/** The Apps tab: each installed app as a key that opens it, with its own icon. */
+function appItems() {
+  return (S.apps || []).map((app) => ({
+    name: app.name, img: appIdIconUrl(app.id), label: app.name, icon: 'tabler:app-window', appIcon: app.name,
+    action: { run: ['explorer.exe', `shell:AppsFolder\\${app.id}`] },
+  }));
+}
+
 /** Whether action `a` from the list can go on a control of kind `t`. */
 function fits(a, t) {
   if (a.plugin) return t === 'key' ? !!a.keys : (t === 'dial' || t === 'knob') && !!a.dials;
@@ -897,6 +959,7 @@ function applyAction(a, sel) {
         const label = a.label ?? a.name;
         if (label) k.label = label;
         if (a.icon) k.icon = a.icon;
+        if (a.appIcon) k.app_icon = a.appIcon;
         if (a.looks) k.looks = clone(a.looks);
       }
       if (a.color) k.color = a.color;
@@ -931,7 +994,7 @@ function renderLibrary() {
       oninput: (e) => { S.lib.q = e.target.value; renderLibrary(); },
     });
     lib.replaceChildren(
-      h('div', { class: 'lib-head' }, h('h2', null, 'Actions'), h('div', { class: 'lib-find' }, icon('search'), search)),
+      h('div', { class: 'lib-head' }, h('div', { class: 'lib-tabs', role: 'tablist' }), h('div', { class: 'lib-find' }, icon('search'), search)),
       h('div', { class: 'lib-list' }),
       h('div', { class: 'lib-foot' }));
     // A key dragged here is cleared.
@@ -953,9 +1016,18 @@ function renderLibrary() {
   }
   const t = ['key', 'dial', 'knob', 'wheel'].includes(S.sel.t) ? S.sel.t : null;
   const q = S.lib.q.trim().toLowerCase();
-  const groups = libraryGroups()
-    .map(([g, list]) => [g, q ? list.filter((a) => `${a.name} ${a.from || ''} ${g}`.toLowerCase().includes(q)) : list])
-    .filter(([, list]) => list.length);
+  const appsTab = S.lib.tab === 'apps';
+  const tabBtn = (id, label) => h('button', {
+    role: 'tab', class: S.lib.tab === id || (id === 'actions' && !appsTab) ? 'on' : '', 'aria-selected': String(S.lib.tab === id),
+    onclick: () => { S.lib.tab = id; if (id === 'apps') loadApps(); renderLibrary(); },
+  }, label);
+  lib.querySelector('.lib-tabs').replaceChildren(tabBtn('actions', 'Actions'), tabBtn('apps', 'Apps'));
+  lib.querySelector('.lib-search').placeholder = appsTab ? 'Search apps' : 'Search actions';
+  const groups = appsTab
+    ? [[null, appItems().filter((a) => !q || a.name.toLowerCase().includes(q))]]
+    : libraryGroups()
+      .map(([g, list]) => [g, q ? list.filter((a) => `${a.name} ${a.from || ''} ${g}`.toLowerCase().includes(q)) : list])
+      .filter(([, list]) => list.length);
   const item = (a) => h('div', {
     class: `lib-item${t && !fits(a, t) ? ' nope' : ''}`, draggable: 'true', tabindex: '0', role: 'button',
     title: `${a.name}${a.from ? ` (${a.from})` : ''}: drag onto the hub${t ? `, or click to put it on the selected ${t === 'key' ? 'key' : t}` : ''}`,
@@ -975,11 +1047,14 @@ function renderLibrary() {
   h('span', { class: 'lib-icon' }, a.img ? h('img', { src: a.img, alt: '' }) : (iconEl(a.icon) || a.name[0])),
   h('span', { class: 'lib-name' }, a.name, a.from ? h('small', null, a.from) : null),
   a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null);
-  lib.querySelector('.lib-list').replaceChildren(...(groups.length ? groups.map(([g, list]) => h('details', {
-    class: 'lib-group', open: q || !S.lib.shut.has(g),
-    ontoggle: (e) => { if (!q) { if (e.currentTarget.open) S.lib.shut.delete(g); else S.lib.shut.add(g); } },
-  }, h('summary', null, icon('chevron'), g, h('span', { class: 'n' }, list.length)), list.map(item)))
-    : [h('div', { class: 'lib-none' }, 'No action has that name.')]));
+  lib.querySelector('.lib-list').replaceChildren(...(appsTab
+    ? (groups[0][1].length ? [h('div', { class: 'lib-apps' }, groups[0][1].map(item))]
+      : [h('div', { class: 'lib-none' }, !S.apps ? 'Looking for apps…' : q ? 'No app has that name.' : 'No apps found.')])
+    : groups.length ? groups.map(([g, list]) => h('details', {
+      class: 'lib-group', open: q || !S.lib.shut.has(g),
+      ontoggle: (e) => { if (!q) { if (e.currentTarget.open) S.lib.shut.delete(g); else S.lib.shut.add(g); } },
+    }, h('summary', null, icon('chevron'), g, h('span', { class: 'n' }, list.length)), list.map(item)))
+      : [h('div', { class: 'lib-none' }, 'No action has that name.')]));
   lib.querySelector('.lib-foot').textContent = t
     ? `Click an action to put it on the selected ${t === 'key' ? 'key' : t}, or drag it anywhere on the hub. Dimmed ones don’t fit ${ON_WHAT[t]}.`
     : 'Drag an action onto a key, knob, wheel or the dial. Drag a key here to clear it.';
@@ -993,7 +1068,7 @@ function renderTop() {
   $('#profiles').replaceChildren(h('button', {
     class: 'profile-pick', title: 'Pick the profile to edit (the hub shows it too)', 'aria-haspopup': 'menu',
     onclick: (e) => pickProfileMenu(e.currentTarget),
-  }, h('span', { class: 'pp-label' }, 'Profile'), h('b', null, p.name || '(no name)'),
+  }, h('span', { class: 'pp-label' }, 'Profile'), profileIcon(p), h('b', null, p.name || '(no name)'),
   startProfileName() === p.name ? h('span', { class: 'star', title: 'MisterHUB starts in this profile' }, '★') : null, icon('chevron')),
   h('button', {
     class: 'profile-pick profile-manage', title: 'Add, rename, delete, import and export profiles', 'aria-haspopup': 'menu',
@@ -1011,10 +1086,10 @@ function renderTop() {
 
 /** Pick the profile to edit, which the hub then shows. */
 function pickProfileMenu(anchor) {
-  showMenu(anchor, S.doc.profiles.map((q, i) => [`${i === S.p ? '✓' : ' '}  ${q.name || '(no name)'}${startProfileName() === q.name ? '  ★' : ''}${pageCount(q) > 1 ? `  ·  ${pageCount(q)} pages` : ''}`, () => {
+  showMenu(anchor, S.doc.profiles.map((q, i) => [`${q.name || '(no name)'}${startProfileName() === q.name ? '  ★' : ''}${pageCount(q) > 1 ? `  ·  ${pageCount(q)} pages` : ''}${i === S.p ? '\t✓' : ''}`, () => {
     S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
     if (i !== S.p) { S.p = i; renderAll(); showPicked(); }
-  }, i === S.p ? 'current' : '']));
+  }, i === S.p ? 'current' : '', profileIcon(q, 'menu-icon') || h('span', { class: 'menu-icon' })]));
 }
 
 /** Add, rename, delete, import and export profiles. */
@@ -1553,6 +1628,8 @@ function fitBoard() {
   board.style.transform = `translate(-50%, calc(-50% - 12px)) scale(${Math.max(s, 0.3)})`;
 }
 window.addEventListener('resize', fitBoard);
+// The stage also changes size when a message appears or goes, or the panel is dragged.
+new ResizeObserver(() => fitBoard()).observe($('#stage'));
 
 function select(sel) {
   if (sel.t === 'lighting' && sel.m) S.lightModule = sel.m;
@@ -2161,7 +2238,11 @@ function keyPanel(i) {
           preview.replaceChildren(...faceParts({ ...k, label: e.target.value }).kids.filter(Boolean));
         },
       })),
-      iconField({ value: k.icon, set: (v) => edit((kk) => setOrDel(kk, 'icon', v)) }),
+      appIconField(k, edit),
+      iconField({
+        label: k.app_icon ? 'Icon without the app' : 'Icon', value: k.icon,
+        set: (v) => edit((kk) => { if (v?.startsWith('app:')) kk.app_icon = v.slice(4); else setOrDel(kk, 'icon', v); }),
+      }),
       layoutFields(k, edit),
       colorField({
         label: 'Background', value: k.color, inherit: pad.key_color || '#000000', tag: `key${i}:color`,
@@ -2346,15 +2427,27 @@ const TITLE_WITH_ICON = [
 ];
 const TITLE_ALONE = [['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']];
 
+/** The installed app whose own icon a key shows, if it names one. */
+function appIconField(k, edit) {
+  if (!k.app_icon) return null;
+  const here = S.apps ? S.apps.some((a) => a.name.toLowerCase() === k.app_icon.toLowerCase() || a.program?.toLowerCase() === k.app_icon.toLowerCase()) : true;
+  return field('App icon',
+    h('div', { class: 'image-field' },
+      h('div', { class: 'thumb icon-thumb' }, h('img', { class: 'app-thumb', src: appIconUrl(k.app_icon), alt: '', onerror: (e) => e.target.replaceWith(icon('image')) })),
+      h('div', { class: 'path' }, `${k.app_icon}’s own icon`,
+        h('div', { class: 'hint' }, here ? 'Read from Windows. On a PC without the app, the key shows its other icon.' : `${k.app_icon} isn’t installed here, so the key shows its other icon.`)),
+      h('button', { class: 'icon-btn', title: 'Don’t use the app’s icon', 'aria-label': 'Don’t use the app’s icon', onclick: () => edit((kk) => { delete kk.app_icon; }) }, icon('x'))));
+}
+
 /** What a key shows (icon, title or both) and where its title goes. */
 function layoutFields(k, edit) {
-  if (!k.label && !k.icon) return null;
-  const both = k.icon && k.label;
+  if (!k.label && !k.icon && !k.app_icon) return null;
+  const both = (k.icon || k.app_icon) && k.label;
   const display = both ? k.display || 'both' : 'both';
   const showField = both ? field('Show', seg([['both', 'Icon and title'], ['icon', 'Icon only'], ['label', 'Title only']], display,
     (v) => edit((kk) => setOrDel(kk, 'display', v === 'both' ? undefined : v)))) : null;
   if (!k.label || display === 'icon') return showField;
-  const withIcon = k.icon && display !== 'label';
+  const withIcon = (k.icon || k.app_icon) && display !== 'label';
   const choices = withIcon ? TITLE_WITH_ICON : TITLE_ALONE;
   const now = k.label_position || (withIcon ? 'bottom' : 'middle');
   // A position from the other list (over the icon, without one): show the nearest.
@@ -2372,12 +2465,23 @@ function layoutFields(k, edit) {
 /** A key's icon and label laid out as the hub lays them, and the classes that place them. */
 function faceParts(k) {
   // Icon only or title only, when the key has an icon to choose between.
-  const display = k?.icon ? k?.display : undefined;
-  const ic = k?.icon && display !== 'label' ? iconEl(k.icon, k.icon_color) : null;
+  const hasIcon = !!(k?.icon || k?.app_icon);
+  const display = hasIcon ? k?.display : undefined;
+  let ic = null;
+  if (hasIcon && display !== 'label') {
+    const glyph = k.icon ? iconEl(k.icon, k.icon_color) : null;
+    // The app's own icon where it's installed; the key's icon where it isn't.
+    ic = k.app_icon ? h('img', {
+      class: 'icon-pic', src: appIconUrl(k.app_icon), alt: '', draggable: 'false',
+      onerror: (e) => { if (glyph) e.target.replaceWith(glyph); else e.target.remove(); },
+    }) : glyph;
+  }
   const label = k?.label && display !== 'icon' ? h('span', { class: 'label' }, k.label) : null;
   const pos = k?.label_position || (ic ? 'bottom' : 'middle');
+  // On its own, or with its title laid over it, the icon fills the key.
+  const full = ic && (!label || ['middle', 'over_top', 'over_bottom'].includes(pos));
   return {
-    cls: ` face pos-${pos}${ic ? ' has-icon' : ''}${k?.image_fit === 'fit' ? ' fit' : ''}`,
+    cls: ` face pos-${pos}${ic ? ' has-icon' : ''}${full ? ' icon-full' : ''}${k?.image_fit === 'fit' ? ' fit' : ''}`,
     style: k?.label_size ? { '--ls': k.label_size } : null,
     kids: [ic, label],
   };
@@ -2402,6 +2506,7 @@ async function pickIcon(current) {
   const list = await iconList();
   if (!list) { toast('Couldn’t list the icons.'); return null; }
   let tab = current?.startsWith('tabler-filled:') ? 'filled' : current?.startsWith('tabler:') ? 'outline' : 'common';
+  loadApps();
   let q = '';
   return modal({
     title: 'Choose an icon',
@@ -2431,7 +2536,15 @@ async function pickIcon(current) {
         }
       };
       const draw = () => {
-        tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled']], tab, (v) => { tab = v; draw(); }));
+        tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled'], ['apps', 'Apps']], tab, (v) => { tab = v; draw(); }));
+        if (tab === 'apps') {
+          const hits = (S.apps || []).filter((a) => !q || a.name.toLowerCase().includes(q));
+          grid.replaceChildren(...(hits.length ? hits.map((a) => h('button', {
+            class: 'icon-choice', title: a.name, onclick: () => done(`app:${a.name}`),
+          }, h('img', { class: 'app-thumb', src: appIdIconUrl(a.id), alt: '', loading: 'lazy' }), h('small', null, a.name)))
+            : [h('div', { class: 'more' }, S.apps ? 'No app has that name.' : 'Looking for apps…')]));
+          return;
+        }
         if (tab !== 'common' && !S.icons.installed) {
           const mb = (S.icons.size / 1048576).toFixed(1);
           grid.replaceChildren(h('div', { class: 'get-pack' },
@@ -2456,7 +2569,8 @@ async function pickIcon(current) {
       draw();
       setTimeout(() => search.focus(), 0);
       return h('div', { class: 'icon-picker' }, tabs, search, grid,
-        tab === 'common' ? h('div', { class: 'hint' }, 'Common icons use this computer’s own icon font, and Tabler’s where it has none.') : null);
+        tab === 'common' ? h('div', { class: 'hint' }, 'Common icons use this computer’s own icon font, and Tabler’s where it has none.') : null,
+        h('div', { class: 'hint' }, 'Apps: an installed app’s own icon, read from Windows. The key keeps its other icon for PCs without the app.'));
     },
   });
 }
@@ -2464,7 +2578,7 @@ async function pickIcon(current) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'display', 'label_position', 'label_size', 'image_fit', 'looks'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks'];
 
 /** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
 function keyCopy(k) {
@@ -2827,6 +2941,13 @@ function profilePanel() {
   return [
     panelHead(p.name, 'Profile'),
     section('Profile', field('Name', name),
+      iconField({
+        label: 'Icon', value: p.icon,
+        set: (v) => commit((d) => { const q = d.profiles[S.p]; if (!v || v.startsWith('app:')) delete q.icon; else q.icon = v; }, { panel: true }),
+      }),
+      hint(profileApp(p)
+        ? `Settings shows ${profileApp(p).name}’s own icon for this profile, as it’s installed here; this one where it isn’t.`
+        : 'Shown beside the profile’s name. Where one of the apps it follows is installed, that app’s own icon shows instead.'),
       isStart
         ? hint('★ MisterHUB starts in this profile.')
         : h('button', { class: 'btn small', onclick: () => commit((d) => { d.profile = p.name; }, { panel: true }) }, 'Start MisterHUB in this profile')),
@@ -3273,6 +3394,7 @@ async function readyProfile() {
     return;
   }
   await iconList();
+  loadApps();
   // A ready-made profile built on another ready-made one (Music on Base) shows that one's keys too.
   const baseOfReady = (r) => list.find((b) => r.profile.base && b.profile.name === r.profile.base)?.profile;
   const shown = modal({
@@ -3291,7 +3413,7 @@ async function readyProfile() {
             style: { backgroundColor: k?.color || pad.key_color || '#202124', color: k?.text_color || pad.text_color || '#fff' },
           }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
         })),
-        h('div', { class: 'ready-text' }, h('strong', null, r.title), h('p', null, r.about)));
+        h('div', { class: 'ready-text' }, h('div', { class: 'ready-title' }, profileIcon(r.profile, 'ready-icon'), h('strong', null, r.title)), h('p', null, r.about)));
     })),
   });
   fitLabels(document);
@@ -3417,7 +3539,7 @@ function showMenu(anchor, items) {
   const menu = $('#menu');
   menu.replaceChildren(...items.map((it) => (it === '-' ? h('hr')
     : h('button', { role: 'menuitem', class: it[2] || '', onclick: () => { hideMenu(); it[1](); } },
-      it[0].split('\t')[0], it[0].includes('\t') ? h('span', { class: 'shortcut' }, it[0].split('\t')[1]) : null))));
+      it[3] || null, it[0].split('\t')[0], it[0].includes('\t') ? h('span', { class: 'shortcut' }, it[0].split('\t')[1]) : null))));
   menu.hidden = false;
   // An element, or a point such as where the mouse was right-clicked.
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor;
@@ -3470,11 +3592,17 @@ function toast(text) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
+/** A message across the top: a warning (`info`) or an error. Its first sentence (or line) is
+ * the headline; the rest says what to do. */
 function banner(text, kind = 'error') {
   const b = $('#banner');
   if (!text) { b.hidden = true; return; }
   b.className = `banner${kind === 'info' ? ' info' : ''}`;
-  b.replaceChildren(h('div', { class: 'msg' }, text),
+  const m = /^(.+?[.:!?])(?:\s+|\n)([\s\S]+)$/.exec(text);
+  const [lead, rest] = m && !m[1].includes('\n') ? [m[1], m[2]] : [text, null];
+  b.replaceChildren(
+    h('span', { class: 'banner-icon' }, icon(kind === 'info' ? 'warn' : 'error')),
+    h('div', { class: 'msg' }, h('div', { class: 'text' }, h('b', null, lead), rest ? h('span', { class: 'rest' }, rest) : null)),
     h('button', { class: 'icon-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => { b.hidden = true; } }, icon('x')));
   b.hidden = false;
 }
@@ -3677,6 +3805,7 @@ async function load() {
   // Something MisterHUB said about the hub before the page was there to hear it.
   if (!r.problem) MH.call('notice').then((t) => { if (t) banner(t, 'info'); }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
+  loadApps();
   renderAll();
 }
 

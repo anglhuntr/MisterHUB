@@ -2,6 +2,7 @@
 # the game's and Discord's volume on the knobs.
 [[profiles]]
 name = "Gaming"
+icon = "tabler:device-gamepad-2"
 
 [profiles.keypad]
 key_color = "#1B1B22"
@@ -92,6 +93,7 @@ show = "clock"
 key = 14
 icon = "chat"
 label = "Discord"
+app_icon = "Discord"
 action = { run = ["explorer.exe", "discord:"] }
 
 [profiles.dial]

@@ -4,6 +4,7 @@
 # be checked against Adobe's list.
 [[profiles]]
 name = "Photoshop"
+icon = "tabler:brush"
 base = "Base"
 apps = ["photoshop"]
 

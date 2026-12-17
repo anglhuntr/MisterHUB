@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use anyhow::{Context, bail};
-use image::{DynamicImage, Rgb, RgbImage, imageops};
+use image::{DynamicImage, Rgb, RgbImage, RgbaImage, imageops};
 
 use crate::config::{Color, ImageFit, LabelPosition};
 use crate::icons::Icons;
@@ -31,14 +31,29 @@ pub struct Face<'a> {
     pub fg: Color,
     pub image: Option<&'a DynamicImage>,
     pub fit: ImageFit,
-    /// The font and character of the icon.
-    pub icon: Option<(&'a FontVec, char)>,
+    /// The icon: a character of an icon font, or an app's own picture.
+    pub icon: Option<IconArt<'a>>,
     pub icon_color: Color,
     pub label: Option<&'a str>,
     /// Where the label goes; see [`crate::config::KeyBinding::label_position`].
     pub position: Option<LabelPosition>,
     /// The label's size in pixels, smaller only when it wouldn't fit.
     pub size: Option<u8>,
+}
+
+/// What draws a key's icon.
+#[derive(Clone, Copy)]
+pub enum IconArt<'a> {
+    /// A character of an icon font, drawn in the icon colour.
+    Glyph(&'a FontVec, char),
+    /// An installed app's own icon, drawn as it is.
+    Picture(&'a RgbaImage),
+}
+
+impl<'a> From<(&'a FontVec, char)> for IconArt<'a> {
+    fn from((font, ch): (&'a FontVec, char)) -> Self {
+        Self::Glyph(font, ch)
+    }
 }
 
 impl Face<'_> {
@@ -251,22 +266,25 @@ impl Renderer {
                 self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, f.fg);
             }
         }
-        if let Some((font, ch)) = f.icon {
+        if let Some(art) = f.icon {
             let (y0, y1) = icon_area;
-            let room = (wf - 2.0 * pad).min(y1 - y0 - pad);
             let full = label.is_none() || middle_label.is_some() || over_label.is_some();
-            let target = if full { room * 0.72 } else { room * 0.9 };
+            // On its own (or under a label laid over it) the icon fills the key, leaving a thin
+            // edge; beside a label's band it shrinks to fit what the band leaves.
+            let target = if full {
+                wf.min(hf) * 0.86
+            } else {
+                (wf - 2.0 * pad).min(y1 - y0 - pad) * 0.9
+            };
             // Faint behind a label in the middle, so the text reads.
             let alpha = if middle_label.is_some() { 0.35 } else { 1.0 };
-            draw_icon(
-                &mut img,
-                font,
-                ch,
-                (wf / 2.0, (y0 + y1) / 2.0),
-                target,
-                f.icon_color,
-                alpha,
-            );
+            let centre = (wf / 2.0, (y0 + y1) / 2.0);
+            match art {
+                IconArt::Glyph(font, ch) => {
+                    draw_icon(&mut img, font, ch, centre, target, f.icon_color, alpha);
+                }
+                IconArt::Picture(pic) => draw_picture(&mut img, pic, centre, target, alpha),
+            }
         }
         if let Some(text) = middle_label {
             let max_px = f.size.map_or(40.0, f32::from);
@@ -653,6 +671,31 @@ fn draw_icon(
     });
 }
 
+/// Draw `pic` centred on `centre`, its larger side `size` pixels, over what's there.
+fn draw_picture(img: &mut RgbImage, pic: &RgbaImage, centre: (f32, f32), size: f32, alpha: f32) {
+    let (pw, ph) = pic.dimensions();
+    if pw == 0 || ph == 0 || size < 1.0 {
+        return;
+    }
+    let scale = size / pw.max(ph) as f32;
+    let (w, h) = (
+        ((pw as f32 * scale).round() as u32).max(1),
+        ((ph as f32 * scale).round() as u32).max(1),
+    );
+    let small = imageops::resize(pic, w, h, imageops::FilterType::CatmullRom);
+    let x0 = (centre.0 - w as f32 / 2.0).round() as i64;
+    let y0 = (centre.1 - h as f32 / 2.0).round() as i64;
+    for (x, y, p) in small.enumerate_pixels() {
+        let (tx, ty) = (x0 + i64::from(x), y0 + i64::from(y));
+        if tx < 0 || ty < 0 || tx >= i64::from(img.width()) || ty >= i64::from(img.height()) {
+            continue;
+        }
+        let a = f32::from(p.0[3]) / 255.0 * alpha;
+        let under = img.get_pixel_mut(tx as u32, ty as u32);
+        *under = blend(*under, Rgb([p.0[0], p.0[1], p.0[2]]), a);
+    }
+}
+
 fn line_width<F: Font, S: ScaleFont<F>>(f: &S, line: &str) -> f32 {
     let mut w = 0.0;
     let mut prev = None;
@@ -753,7 +796,7 @@ mod tests {
             r.face(
                 (72, 72),
                 &Face {
-                    icon: Some(glyph),
+                    icon: Some(glyph.into()),
                     label: Some("Mute"),
                     position,
                     ..Face::plain(Color([0, 0, 0]), white)
@@ -770,7 +813,7 @@ mod tests {
         let alone = r.face(
             (72, 72),
             &Face {
-                icon: Some(glyph),
+                icon: Some(glyph.into()),
                 ..Face::plain(Color([0, 0, 0]), white)
             },
         );

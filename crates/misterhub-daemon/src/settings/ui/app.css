@@ -183,13 +183,22 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 
 .banner {
-  flex: none; padding: 10px 20px; font-size: 13px;
-  background: rgba(255, 93, 115, 0.12); border-bottom: 1px solid rgba(255, 93, 115, 0.35);
-  color: var(--bad-text); white-space: pre-wrap; user-select: text;
-  display: flex; gap: 12px; align-items: flex-start;
+  flex: none; margin: 12px 20px 0; padding: 10px 8px 10px 14px; font-size: 13px; line-height: 1.45;
+  background: rgba(255, 93, 115, 0.1); border: 1px solid rgba(255, 93, 115, 0.3); border-left: 3px solid var(--bad);
+  border-radius: 10px; color: var(--bad-text); user-select: text;
+  display: flex; gap: 12px; align-items: center;
 }
-.banner .msg { flex: 1; }
-.banner.info { background: rgba(245, 176, 49, 0.1); border-color: rgba(245, 176, 49, 0.35); color: var(--warn-text); }
+.banner .banner-icon { flex: none; display: flex; color: var(--bad); }
+.banner .banner-icon svg { width: 18px; height: 18px; }
+.banner .msg { flex: 1; min-width: 0; white-space: pre-wrap; }
+.banner .msg .text { max-width: 110ch; }
+.banner .msg b { font-weight: 600; }
+.banner .msg .rest { opacity: 0.85; }
+.banner .msg b + .rest::before { content: " "; }
+.banner .icon-btn { flex: none; align-self: center; color: inherit; opacity: 0.75; }
+.banner .icon-btn:hover { opacity: 1; }
+.banner.info { background: rgba(245, 176, 49, 0.09); border-color: rgba(245, 176, 49, 0.3); border-left-color: var(--warn); color: var(--warn-text); }
+.banner.info .banner-icon { color: var(--warn); }
 
 /* ---------- layout ---------- */
 /* The hub, with what's selected on it in a panel underneath; the list of actions on the right.
@@ -245,6 +254,21 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .library { width: clamp(240px, 24vw, 300px); flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg-2); }
 .lib-head { padding: 14px 14px 10px; border-bottom: 1px solid var(--line); }
 .lib-head h2 { margin: 0 0 10px; font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); }
+.lib-tabs { display: flex; gap: 16px; margin: -2px 0 10px; }
+.lib-tabs button {
+  padding: 2px 0 6px; border: 0; border-bottom: 2px solid transparent; background: none; cursor: pointer;
+  font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3);
+}
+.lib-tabs button:hover { color: var(--text-2); }
+.lib-tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.lib-apps { padding: 4px 0; }
+.pp-icon { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
+.pp-icon .icon-glyph { font-size: 16px; line-height: 1; }
+.menu-icon { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
+.menu-icon .icon-glyph { font-size: 16px; line-height: 1; }
+.ready-title { display: flex; align-items: center; gap: 8px; }
+.ready-icon { width: 20px; height: 20px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
+.ready-icon .icon-glyph { font-size: 17px; line-height: 1; }
 .lib-find { position: relative; }
 .lib-find svg { position: absolute; left: 9px; top: 8px; width: 16px; height: 16px; color: var(--text-3); pointer-events: none; }
 .lib-search {
@@ -321,7 +345,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .page-tabs button.on { background: var(--accent); color: #fff; }
 .page-tabs button.add { color: var(--text-3); }
 .page-tabs button.add:hover { color: var(--text); }
-.notice { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--hover-bg); border: 1px solid var(--hover-line); font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.notice { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--hover-bg); border: 1px solid var(--hover-line); border-left: 3px solid var(--accent); font-size: 13px; line-height: 1.45; color: var(--text-2); }
 .notice .row { margin-top: 8px; }
 .card.shelf { outline: 1px dashed var(--shelf-line); outline-offset: 6px; }
 /* A module drawn upright and turned the way it sits on the base; its text is turned back. */
@@ -563,7 +587,8 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 
 .toast {
   position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 20px); z-index: 70;
-  padding: 10px 16px; border-radius: 10px; background: var(--toast); border: 1px solid var(--line-2);
+  padding: 10px 18px; border-radius: 10px; background: var(--toast); border: 1px solid var(--line-2);
+  font-size: 13px; line-height: 1.45; max-width: min(560px, calc(100vw - 48px)); width: max-content; text-align: center;
   box-shadow: 0 12px 30px var(--shadow); opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
@@ -624,13 +649,21 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .key.face.pos-top .icon-glyph + .label { margin-top: 0; margin-bottom: 3cqh; }
 .key.face.fit { background-size: contain; }
 .key.face .icon-glyph { font-size: 64cqh; line-height: 1; font-weight: normal; text-shadow: none; }
+.key.face .icon-pic { height: 64cqh; width: auto; pointer-events: none; }
 .key.face.has-icon.pos-top, .key.face.has-icon.pos-bottom { justify-content: space-evenly; }
 .key.face.has-icon.pos-top .icon-glyph, .key.face.has-icon.pos-bottom .icon-glyph { font-size: 50cqh; }
+.key.face.has-icon.pos-top .icon-pic, .key.face.has-icon.pos-bottom .icon-pic { height: 50cqh; }
+/* On its own (or under a title laid over it) the icon fills the key, as the hub draws it. */
+.key.face.has-icon.icon-full { justify-content: center; }
+.key.face.has-icon.icon-full .icon-glyph { font-size: 80cqh; }
+.key.face.has-icon.icon-full .icon-pic { height: 86cqh; }
 .key.face.has-icon.pos-top .label, .key.face.has-icon.pos-bottom .label { font-size: 22cqh; white-space: pre; }
 .key.face.pos-top { justify-content: flex-start; }
 .key.face.pos-bottom { justify-content: flex-end; }
 .key.face.pos-top .label { order: -1; }
-.key.face.pos-middle.has-icon .icon-glyph { position: absolute; opacity: 0.35; }
+.key.face.pos-middle.has-icon .icon-glyph, .key.face.pos-middle.has-icon .icon-pic { position: absolute; opacity: 0.35; }
+.key.face.pos-over_top .icon-pic, .key.face.pos-over_bottom .icon-pic, .key.face.pos-over_top .icon-glyph, .key.face.pos-over_bottom .icon-glyph { position: absolute; }
+.app-thumb { width: 28px; height: 28px; object-fit: contain; }
 /* A title over the icon, at its top or bottom, on a darkened band. */
 .key.face.pos-over_top .label, .key.face.pos-over_bottom .label {
   position: absolute; left: 0; right: 0; padding: 3cqh 0; background: rgba(0, 0, 0, 0.55);
@@ -660,7 +693,9 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .look-head select { flex: 1; }
 
 /* Ready-made profiles */
-.ready-list { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.ready-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 14px; }
+/* The ready-made profiles grow with the window: two across, three or four on a wide one. */
+.modal.wide:has(> .ready-list) { width: min(1360px, calc(100vw - 40px)); }
 .ready { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--card-2); border: 1px solid transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
 .ready:hover { border-color: var(--accent); }
 .ready-keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 6px; border-radius: 8px; background: #0b0b0d; }

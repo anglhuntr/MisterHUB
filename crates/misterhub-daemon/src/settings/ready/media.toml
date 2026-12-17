@@ -1,6 +1,7 @@
 # Ready-made profile: music and video in any app that shows in Windows' media controls.
 [[profiles]]
 name = "Media"
+icon = "music"
 apps = ["Spotify"]
 
 [profiles.keypad]
@@ -105,6 +106,7 @@ hold = { app_volume = 5 }
 key = 14
 icon = "music"
 label = "Spotify"
+app_icon = "Spotify"
 action = { run = ["explorer.exe", "spotify:"] }
 
 [profiles.dial]

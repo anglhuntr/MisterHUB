@@ -76,7 +76,7 @@ fn fill(child: &mut Value, base: &Value) {
     for (k, v) in b {
         match k.as_str() {
             // Keys go page by page, below; a profile has the pages it lists, no more.
-            "name" | "apps" | "base" | "keys" | "pages" => {}
+            "name" | "apps" | "base" | "keys" | "pages" | "icon" => {}
             // Settings of the keypad and dial one by one; knobs, wheels and lighting a level
             // further: each knob's own settings, and the lighting of each kind of module.
             "keypad" | "dial" => fill_part(c, k, v, 1),

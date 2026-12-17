@@ -30,7 +30,7 @@ use crate::gestures::{Binding, Control as Pressable, Gestures};
 use crate::live::Sampler;
 use crate::log;
 use crate::plugins::deck::{Deck, Place};
-use crate::render::{Face, Picture, Renderer, View, load_picture};
+use crate::render::{Face, IconArt, Picture, Renderer, View, load_picture};
 use misterhub_proto::packet::m0::ALL_LEDS;
 use serde_json::{Value as Json, json};
 
@@ -476,6 +476,8 @@ impl Service {
     pub fn run(mut self, ctl: Control) -> anyhow::Result<()> {
         let mut api = misterhub_device::api()?;
         log!("profile: {}", self.profile().name);
+        // Which apps are installed, for keys that show an app's own icon.
+        crate::installed::refresh_in_background();
         self.watchers = Some(ctl.watchers.clone());
         self.want_live();
         self.deck.show(&self.cfg.profiles[self.active]);
@@ -670,6 +672,7 @@ impl Service {
                 self.saver = None;
                 self.touched = Instant::now();
                 log!("config reloaded; profile: {}", self.profile().name);
+                crate::installed::refresh_in_background();
                 self.setup_all();
             }
             Err(e) => {
@@ -2369,6 +2372,9 @@ fn sample_view(kind: Live, dial: bool) -> View {
 /// The face of `key` under profile `p`, in its second state (`toggled`) and with look `look`
 /// holding: one frame, or an animated picture's frames with how long each shows. Live keys get
 /// made-up readings (for `--preview`; the service draws the real ones).
+/// The size app icons are read at for keys: more than a key needs, so they shrink cleanly.
+const APP_ICON_PX: u32 = 128;
+
 pub fn key_frames(
     renderer: &Renderer,
     p: &Profile,
@@ -2391,28 +2397,37 @@ pub fn key_frames(
         Some(path) => Some(load_picture(path, imaging::KEY)?),
         None => None,
     };
+    // The app's own icon when it's installed here, unless the key's second state or a look
+    // shows an icon of its own.
+    let own_icon = b.is_some_and(|b| now.icon == b.icon.as_ref());
+    let app_pic = b
+        .and_then(|b| b.app_icon.as_deref())
+        .filter(|_| own_icon)
+        .and_then(|name| crate::installed::icon_for(name, APP_ICON_PX));
+    let art = match &app_pic {
+        Some(pic) => Some(IconArt::Picture(pic)),
+        None => now
+            .icon
+            .and_then(|i| renderer.icons.glyph(i))
+            .map(IconArt::from),
+    };
     // Icon only or label only: only when there's an icon to show instead.
-    let display = b.and_then(|b| b.display).filter(|_| now.icon.is_some());
+    let display = b.and_then(|b| b.display).filter(|_| art.is_some());
     let face = |image: Option<&DynamicImage>| {
-        DynamicImage::ImageRgb8(
-            renderer.face(
-                imaging::KEY,
-                &Face {
-                    bg,
-                    fg,
-                    image,
-                    fit: b.map(|b| b.image_fit).unwrap_or_default(),
-                    icon: now
-                        .icon
-                        .filter(|_| display != Some(KeyDisplay::Label))
-                        .and_then(|i| renderer.icons.glyph(i)),
-                    icon_color: now.icon_color.unwrap_or(fg),
-                    label: now.label.filter(|_| display != Some(KeyDisplay::Icon)),
-                    position: b.and_then(|b| b.label_position),
-                    size: b.and_then(|b| b.label_size),
-                },
-            ),
-        )
+        DynamicImage::ImageRgb8(renderer.face(
+            imaging::KEY,
+            &Face {
+                bg,
+                fg,
+                image,
+                fit: b.map(|b| b.image_fit).unwrap_or_default(),
+                icon: art.filter(|_| display != Some(KeyDisplay::Label)),
+                icon_color: now.icon_color.unwrap_or(fg),
+                label: now.label.filter(|_| display != Some(KeyDisplay::Icon)),
+                position: b.and_then(|b| b.label_position),
+                size: b.and_then(|b| b.label_size),
+            },
+        ))
     };
     Ok(match picture {
         None => vec![(face(None), Duration::ZERO)],

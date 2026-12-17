@@ -6,6 +6,7 @@
 # "Keyboard shortcuts in Apple Music on Windows".
 [[profiles]]
 name = "Music"
+icon = "tabler:music"
 base = "Base"
 apps = ["spotify", "applemusic"]
 

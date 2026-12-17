@@ -48,6 +48,10 @@
 #                                   "tabler-filled:heart" from Tabler Icons, which Settings
 #                                   downloads on request
 #   icon_color = "#2FD49A"          the icon's colour (the text colour when left out)
+#   app_icon = "Firefox"            an installed app's own icon, read from Windows, by its name
+#                                   in the Start menu or its program ("firefox"); where it isn't
+#                                   installed the key shows `icon`. Only the name is kept, never
+#                                   the picture
 #   label_position = "top"          "top", "middle" or "bottom" (under an icon when left out).
 #                                   With an icon: "top" and "bottom" are above and below it,
 #                                   "middle" over it faded, "over_top" and "over_bottom" over it
@@ -263,6 +267,9 @@ turn = { volume = 2 }
 name = "edit"
 # Notepad gets the editing keys on its own.
 apps = ["notepad"]
+# Settings shows Notepad's own icon beside the profile's name where it's installed, and this
+# one where it isn't.
+icon = "edit"
 
 [profiles.keypad]
 backlight = 80
