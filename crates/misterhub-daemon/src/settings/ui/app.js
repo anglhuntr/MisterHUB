@@ -7,7 +7,8 @@
 const MH = (() => {
   let next = 1;
   const waiting = new Map();
-  const post = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  // The key MisterHUB gave this page alone: a message without it is ignored.
+  const post = (msg) => window.ipc.postMessage(JSON.stringify({ ...msg, key: window.__mhKey }));
   return {
     call(cmd, args = null) {
       return new Promise((resolve, reject) => {
@@ -321,6 +322,11 @@ const AUTOSAVE_MS = 700;
 function autosave() {
   clearTimeout(S.autoTimer);
   S.autoTimer = setTimeout(autosaveNow, AUTOSAVE_MS);
+}
+
+/** Save a change still waiting to be: a saved password or token only goes to a saved address. */
+async function saveWaiting() {
+  if (S.autoTimer) { clearTimeout(S.autoTimer); await autosaveNow(); }
 }
 
 async function autosaveNow() {
@@ -653,7 +659,12 @@ function inspectorFrame(pa) {
   const box = h('div', { class: 'pi-box' }, h('div', { class: 'hint' }, 'Opening its settings…'));
   MH.call('inspector', { action: pa.action, id: pa.id }).then((r) => {
     const args = { port: r.port, uuid: r.uuid, event: r.event, info: r.info, actionInfo: r.actionInfo };
-    const frame = h('iframe', { class: 'pi-frame', title: 'Action settings', src: `${r.src}#${encodeURIComponent(JSON.stringify(args))}` });
+    // Sandboxed: the plugin's page runs its scripts and forms, but can't take the window
+    // elsewhere or open others.
+    const frame = h('iframe', {
+      class: 'pi-frame', title: 'Action settings', sandbox: 'allow-scripts allow-same-origin allow-forms',
+      src: `${r.src}#${encodeURIComponent(JSON.stringify(args))}`,
+    });
     box.replaceChildren(frame, hint('These settings are kept by the plugin as you change them.'));
   }, (e) => box.replaceChildren(hint(e.message, true)));
   return field('Settings', box);
@@ -3813,12 +3824,14 @@ function generalPanel() {
 function loadObsLists(force = false) {
   if (!S.doc.obs || (S.obsAsked && !force)) return;
   S.obsAsked = true;
-  MH.call('obsLists', { address: S.doc.obs.address || '' }).then((r) => { S.obsLists = r; renderPanel(); }).catch(() => {});
+  saveWaiting().then(() => MH.call('obsLists', { address: S.doc.obs.address || '' }))
+    .then((r) => { S.obsLists = r; renderPanel(); }).catch((e) => { if (force) toast(`OBS: ${e}`); });
 }
 function loadHaEntities(force = false) {
   if (!S.doc.home_assistant?.url || (S.haAsked && !force)) return;
   S.haAsked = true;
-  MH.call('haEntities', { url: S.doc.home_assistant.url }).then((r) => { S.haEntities = r; renderPanel(); }).catch(() => {});
+  saveWaiting().then(() => MH.call('haEntities', { url: S.doc.home_assistant.url }))
+    .then((r) => { S.haEntities = r; renderPanel(); }).catch((e) => { if (force) toast(`Home Assistant: ${e}`); });
 }
 function loadMidiOutputs() {
   if (S.midiAsked) return;
@@ -3850,7 +3863,7 @@ function secretField(label, name, placeholder) {
 }
 
 async function tryConnection(command, args, what) {
-  try { toast(await MH.call(command, args)); } catch (e) { toast(`${what}: ${e}`); }
+  try { await saveWaiting(); toast(await MH.call(command, args)); } catch (e) { toast(`${what}: ${e}`); }
 }
 
 function connectionsPanel() {

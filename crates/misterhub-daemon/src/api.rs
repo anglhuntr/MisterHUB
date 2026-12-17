@@ -206,7 +206,7 @@ fn header<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
 }
 
 /// Equal, taking as long whatever the difference.
-fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())

@@ -161,7 +161,15 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
     // the window's own theme.
     #[cfg(windows)]
     let builder = builder.with_theme(page_theme(choice));
+    // Only the settings page itself is given this key, and every message must carry it: on
+    // Linux a message from a plugin's frame inside the page looks as if the page sent it.
+    let key = crate::api::random_hex(16)?;
+    let page_key = key.clone();
     let builder = builder
+        .with_initialization_script_for_main_only(
+            format!("Object.defineProperty(window,'__mhKey',{{value:'{key}'}});"),
+            true,
+        )
         .with_custom_protocol("misterhub".into(), move |_, req| serve(&config_dir, &req))
         .with_custom_protocol("mhplugin".into(), move |_, req| {
             plugins::serve(&plugin_config, &req)
@@ -169,9 +177,13 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .with_ipc_handler(move |req| {
             // Only the settings page itself; never a plugin's page inside it.
             let host = req.uri().host().unwrap_or("").to_ascii_lowercase();
-            if host == "misterhub.localhost"
-                || (req.uri().scheme_str() == Some("misterhub") && host == "localhost")
-            {
+            let from_page = host == "misterhub.localhost"
+                || (req.uri().scheme_str() == Some("misterhub") && host == "localhost");
+            let keyed = serde_json::from_str::<Json>(req.body())
+                .ok()
+                .and_then(|m| m["key"].as_str().map(|k| crate::api::same(k, &page_key)))
+                .unwrap_or(false);
+            if from_page && keyed {
                 let _ = proxy.send_event(UserEvent::Ipc(req.into_body()));
             } else {
                 log!("settings: ignored a message from {}", req.uri());
@@ -196,8 +208,12 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                // The page asks about unsaved changes, then sends `close`.
-                if webview.evaluate_script("MH.requestClose()").is_err() {
+                // The page asks about unsaved changes, then sends `close`. If the window isn't
+                // showing the page (something took it elsewhere), nothing would answer: close.
+                let on_page = webview
+                    .url()
+                    .is_ok_and(|u| u.starts_with(&format!("{PAGE_ORIGIN}/")));
+                if !on_page || webview.evaluate_script("MH.requestClose()").is_err() {
                     place::save(&window, last_place);
                     *flow = ControlFlow::Exit;
                 }
@@ -352,12 +368,18 @@ impl State {
                 });
                 Ok(Json::Null)
             }
-            "haTest" => crate::home_assistant::test(
-                args["url"].as_str().unwrap_or(""),
-                args["token"].as_str(),
-            )
+            "haTest" => (|| {
+                let url = args["url"].as_str().unwrap_or("");
+                let typed = args["token"].as_str().filter(|t| !t.trim().is_empty());
+                if typed.is_none() {
+                    self.saved_address("home_assistant", "url", url)?;
+                }
+                crate::home_assistant::test(url, typed)
+            })()
             .map(Json::String),
-            "haEntities" => crate::home_assistant::entities(args["url"].as_str().unwrap_or(""))
+            "haEntities" => self
+                .saved_address("home_assistant", "url", args["url"].as_str().unwrap_or(""))
+                .and_then(crate::home_assistant::entities)
                 .map(|list| {
                     Json::Array(
                         list.into_iter()
@@ -365,7 +387,9 @@ impl State {
                             .collect(),
                     )
                 }),
-            "obsTest" => crate::obs::ask(obs_address(&args["address"]), "GetVersion", Json::Null)
+            "obsTest" => self
+                .saved_address("obs", "address", obs_address(&args["address"]))
+                .and_then(|at| crate::obs::ask(at, "GetVersion", Json::Null))
                 .map(|v| {
                     json!(format!(
                         "OBS {} answered",
@@ -373,7 +397,7 @@ impl State {
                     ))
                 }),
             "obsLists" => (|| -> anyhow::Result<Json> {
-                let at = obs_address(&args["address"]);
+                let at = self.saved_address("obs", "address", obs_address(&args["address"]))?;
                 let names = |v: &Json, list: &str, field: &str| -> Vec<String> {
                     v[list]
                         .as_array()
@@ -1177,6 +1201,37 @@ fn focus_existing() {
             }
             let _ = SetForegroundWindow(hwnd);
         }
+    }
+}
+
+impl State {
+    /// `address`, if it's the one saved under `[table] key`: a saved password or token only
+    /// ever goes there, whatever address the page names. The page saves before it asks.
+    fn saved_address<'a>(
+        &self,
+        table: &str,
+        key: &str,
+        address: &'a str,
+    ) -> anyhow::Result<&'a str> {
+        let text = std::fs::read_to_string(&self.opts.config).unwrap_or_default();
+        let doc: toml::Table = toml::from_str(&text).unwrap_or_default();
+        let saved = doc
+            .get(table)
+            .and_then(|t| t.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or(if table == "obs" {
+                crate::obs::DEFAULT_ADDRESS
+            } else {
+                ""
+            });
+        let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
+        if norm(saved).is_empty() || norm(saved) != norm(address) {
+            anyhow::bail!(
+                "the saved password or token only goes to the address in your settings: \
+                 wait for it to save, then try again"
+            );
+        }
+        Ok(address)
     }
 }
 
