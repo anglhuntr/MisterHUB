@@ -154,9 +154,10 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 Some(exe) => format!("{active} (for {exe})"),
                 None => active.clone(),
             };
-            state.set_text(match &st.error {
-                Some(_) => "Config error: see the log".to_owned(),
-                None => format!("{modules} · {shown}"),
+            state.set_text(match (&st.error, st.warning) {
+                (Some(_), _) => "Config error: see the log".to_owned(),
+                (None, Some(_)) => "The base keeps the PC awake: lay the hub flat".to_owned(),
+                (None, None) => format!("{modules} · {shown}"),
             });
             let _ = tray.set_tooltip(Some(format!("MisterHUB · {shown} · {modules}")));
         }

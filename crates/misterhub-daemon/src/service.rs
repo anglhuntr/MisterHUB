@@ -64,6 +64,61 @@ pub struct Status {
     pub app: Option<String>,
     /// The last config reload failed with this message (the previous config stays in use).
     pub error: Option<String>,
+    /// Something the user should know about the hub, such as [`TILT_WARNING`].
+    pub warning: Option<&'static str>,
+}
+
+/// What MisterHUB says while the base keeps the computer awake ([`TiltWatch`]).
+pub const TILT_WARNING: &str = "The hub's base keeps reporting that it's moving, and Windows \
+    counts that as you using the PC, so the monitors won't turn off and it won't sleep. Lay the \
+    hub flat on a steady surface.";
+
+/// The base reports its tilt by itself whenever it thinks it's moving. Sitting at some angles
+/// it thinks so all the time and reports twice a second for good (seen 2026-12-16, with or
+/// without MisterHUB running). Windows counts each report as someone using the computer, so the
+/// monitors never turn off and it never goes to sleep. Nothing can stop the reports or make
+/// Windows ignore them, so this notices, for MisterHUB to say so.
+#[derive(Default)]
+struct TiltWatch {
+    seen: std::collections::VecDeque<Instant>,
+    warned: bool,
+}
+
+impl TiltWatch {
+    /// This many reports within [`Self::SPAN`] is more than moving the hub ever makes.
+    const MANY: usize = 30;
+    const SPAN: Duration = Duration::from_secs(60);
+
+    fn note(&mut self, now: Instant) {
+        self.seen.push_back(now);
+        self.tick(now);
+        if !self.warned && self.seen.len() >= Self::MANY {
+            self.warned = true;
+            log!(
+                "the base sent {} tilt reports in a minute: {TILT_WARNING}",
+                self.seen.len()
+            );
+        }
+    }
+
+    /// Forget old reports; once a whole [`Self::SPAN`] went by without any, the warning ends.
+    fn tick(&mut self, now: Instant) {
+        while self
+            .seen
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > Self::SPAN)
+        {
+            self.seen.pop_front();
+        }
+        if self.warned && self.seen.is_empty() {
+            self.warned = false;
+            log!("the base has stopped reporting tilt: the computer can sleep again");
+        }
+    }
+
+    fn warning(&self) -> Option<&'static str> {
+        self.warned.then_some(TILT_WARNING)
+    }
 }
 
 /// How the service is controlled from outside its thread.
@@ -246,8 +301,11 @@ pub struct Service {
     deck: Deck,
     /// Settings windows that show presses as they happen.
     watchers: Option<Watchers>,
-    /// The computer is asleep or going away: the hub stays dark and nothing is drawn.
+    /// The computer is asleep or going away, or the monitors are off: the hub stays dark and
+    /// nothing is drawn.
     asleep: bool,
+    /// Whether the base keeps the computer awake.
+    tilt: TiltWatch,
     /// The keypad's and dial's brightness as set from the hub, over what profiles say.
     screen_level: Option<u8>,
     /// Toggle keys in their second state: profile name and key.
@@ -302,6 +360,7 @@ impl Service {
             api_failed: None,
             watchers: None,
             asleep: false,
+            tilt: TiltWatch::default(),
             screen_level: None,
             toggled: Default::default(),
             looks: [None; 15],
@@ -323,6 +382,7 @@ impl Service {
             modules: self.mods.len(),
             app: self.app.clone(),
             error: self.config_error.clone(),
+            warning: self.tilt.warning(),
         }
     }
 
@@ -350,7 +410,13 @@ impl Service {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            let before = (self.mods.len(), self.active, self.app.clone());
+            self.tilt.tick(Instant::now());
+            let before = (
+                self.mods.len(),
+                self.active,
+                self.app.clone(),
+                self.tilt.warned,
+            );
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_scan = Some(Instant::now());
                 self.attach_new(&mut api);
@@ -382,8 +448,17 @@ impl Service {
                 last_volume_poll = Instant::now();
                 self.refresh_live(false);
             }
-            if (self.mods.len(), self.active, self.app.clone()) != before {
+            if (
+                self.mods.len(),
+                self.active,
+                self.app.clone(),
+                self.tilt.warned,
+            ) != before
+            {
                 let _ = ctl.status.send(self.status());
+                if let Some(w) = &self.watchers {
+                    w.notice(self.tilt.warning());
+                }
             }
             if self.mods.is_empty() {
                 std::thread::sleep(Duration::from_millis(50));
@@ -464,7 +539,7 @@ impl Service {
         if !self.asleep {
             return;
         }
-        log!("the computer woke up: lighting the hub again");
+        log!("lighting the hub again");
         self.asleep = false;
         self.touched = Instant::now();
         crate::guard::tell("lit");
@@ -1672,6 +1747,9 @@ impl Service {
                 Ok(Some((_, events))) => {
                     for e in events {
                         touched |= is_touch(&e);
+                        if matches!(e, Event::Orientation { .. }) {
+                            self.tilt.note(Instant::now());
+                        }
                         if let Some(w) = &self.watchers {
                             w.tell(&e);
                         }
@@ -2134,6 +2212,30 @@ enum Input {
     Plugin(Place, bool),
     /// A dial or knob with a plugin action turned this many notches (positive clockwise).
     PluginTurn(Place, i32),
+}
+
+#[cfg(test)]
+mod tilt_tests {
+    use super::*;
+
+    #[test]
+    fn a_base_that_never_settles_is_noticed() {
+        let mut w = TiltWatch::default();
+        let t0 = Instant::now();
+        // Moving the hub now and then: a few reports, no warning.
+        for i in 0..10 {
+            w.note(t0 + Duration::from_millis(100 * i));
+        }
+        assert_eq!(w.warning(), None);
+        // Twice a second for good: warned within the minute.
+        for i in 0..40 {
+            w.note(t0 + Duration::from_secs(5) + Duration::from_millis(500 * i));
+        }
+        assert_eq!(w.warning(), Some(TILT_WARNING));
+        // A quiet minute ends it.
+        w.tick(t0 + Duration::from_secs(5 + 20 + 61));
+        assert_eq!(w.warning(), None);
+    }
 }
 
 /// Whether `e` is someone using the hub: a press or a turn. Modules also report on their own

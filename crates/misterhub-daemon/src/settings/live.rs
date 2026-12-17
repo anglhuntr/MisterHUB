@@ -163,6 +163,9 @@ pub struct Watchers {
     lines: Sender<String>,
     /// The profile the hub is on, for windows that open later.
     profile: Arc<Mutex<Option<String>>>,
+    /// What the windows should say about the hub ([`crate::service::TILT_WARNING`]), for
+    /// windows that open later.
+    notice: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Watchers {
@@ -171,10 +174,11 @@ impl Watchers {
     pub fn new(requests: impl Fn(Json) + Send + 'static) -> Self {
         let pipes: Pipes = Arc::default();
         let profile: Arc<Mutex<Option<String>>> = Arc::default();
-        let (to, now) = (pipes.clone(), profile.clone());
+        let notice: Arc<Mutex<Option<&'static str>>> = Arc::default();
+        let (to, now, says) = (pipes.clone(), profile.clone(), notice.clone());
         let _ = std::thread::Builder::new()
             .name("settings-pipe".into())
-            .spawn(move || pipe::serve(&to, &now));
+            .spawn(move || pipe::serve(&to, &now, &says));
         let _ = std::thread::Builder::new()
             .name("settings-requests".into())
             .spawn(move || pipe::serve_requests(&requests));
@@ -193,7 +197,14 @@ impl Watchers {
             pipes,
             lines,
             profile,
+            notice,
         }
+    }
+
+    /// Something the windows should say about the hub, or None when it no longer applies.
+    pub fn notice(&self, text: Option<&'static str>) {
+        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = text;
+        self.send(json!({ "t": "notice", "text": text }));
     }
 
     /// Pass an event from the hub on to every settings window.
@@ -372,7 +383,11 @@ mod pipe {
 
     /// Hand each settings window that connects to `pipes`, after telling it the profile the hub
     /// is on.
-    pub fn serve(pipes: &Arc<Mutex<Vec<File>>>, profile: &Arc<Mutex<Option<String>>>) {
+    pub fn serve(
+        pipes: &Arc<Mutex<Vec<File>>>,
+        profile: &Arc<Mutex<Option<String>>>,
+        notice: &Arc<Mutex<Option<&'static str>>>,
+    ) {
         let Some(mut maker) = Maker::new("presses", PIPE_ACCESS_OUTBOUND) else {
             return;
         };
@@ -380,6 +395,13 @@ mod pipe {
             let now = profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(name) = now {
                 let line = serde_json::json!({ "t": "profile", "name": name });
+                if writeln!(window, "{line}").is_err() {
+                    continue;
+                }
+            }
+            let says = *notice.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(text) = says {
+                let line = serde_json::json!({ "t": "notice", "text": text });
                 if writeln!(window, "{line}").is_err() {
                     continue;
                 }

@@ -361,6 +361,12 @@ async function closeWithHub() {
 
 function showInput(e) {
   if (e.t === 'quit') { closeWithHub(); return; }
+  if (e.t === 'notice') {
+    // Something to know about the hub, such as the base keeping the computer awake.
+    if (e.text) banner(e.text, 'info');
+    else if ($('#banner').classList.contains('info')) banner(null);
+    return;
+  }
   const flash = (el) => {
     if (!el) return;
     el.classList.remove('turned');
