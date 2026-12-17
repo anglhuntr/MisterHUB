@@ -432,7 +432,10 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 
 /* Key faces: icons and label positions, as the hub draws them (sizes in key widths). */
 .key { container-type: size; }
-.key.face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3cqh; }
+/* No gap on the key itself: its own container units would fall back to the window's height. */
+.key.face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; }
+.key.face .icon-glyph + .label, .key.face .label + .icon-glyph { margin-top: 3cqh; }
+.key.face.pos-top .icon-glyph + .label { margin-top: 0; margin-bottom: 3cqh; }
 .key.face.fit { background-size: contain; }
 .key.face .icon-glyph { font-size: 64cqh; line-height: 1; font-weight: normal; text-shadow: none; }
 .key.face.has-icon.pos-top, .key.face.has-icon.pos-bottom { justify-content: space-evenly; }
