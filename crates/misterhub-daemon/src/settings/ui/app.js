@@ -436,7 +436,7 @@ function pluginChooser({ obj, ensure, forKeys, clear }) {
   if (mode === 'own') return kids;
   const groups = (S.plugins?.plugins || []).map((p) => [p, p.actions.filter((a) => (forKeys ? a.keys : a.dials))]).filter(([, as]) => as.length);
   if (!groups.length) {
-    kids.push(hint(forKeys ? 'No installed plugin has actions for keys. Add plugins under ⋯ › Plugins.' : 'No installed plugin has dial actions. Add plugins under ⋯ › Plugins.', true));
+    kids.push(hint(forKeys ? 'No installed plugin has actions for keys. Add plugins under Settings › Plugins.' : 'No installed plugin has dial actions. Add plugins under Settings › Plugins.', true));
     return kids;
   }
   const known = pluginAction(o.plugin.action);
@@ -3135,7 +3135,6 @@ async function pollDevices() {
 
 $('#undo').append(icon('undo'));
 $('#redo').append(icon('redo'));
-$('#more').append(icon('more'));
 $('#prefs').append(icon('gear'));
 $('#prefs').addEventListener('click', () => select({ t: S.sel.t === 'general' ? 'none' : 'general' }));
 {
@@ -3162,15 +3161,6 @@ $('#prefs').addEventListener('click', () => select({ t: S.sel.t === 'general' ? 
 $('#undo').addEventListener('click', () => undo(true));
 $('#redo').addEventListener('click', () => undo(false));
 $('#save').addEventListener('click', () => save());
-$('#more').addEventListener('click', (e) => showMenu(e.currentTarget, [
-  ['Settings', () => select({ t: 'general' })],
-  ['Lighting', () => select({ t: 'lighting' })],
-  ['Plugins', () => { select({ t: 'plugins' }); loadPlugins(); }],
-  ['This profile', () => select({ t: 'profile' })],
-  '-',
-  ['Open config.toml in Notepad', () => MH.call('openConfig')],
-  ['Reload from file', () => reloadFromFile()],
-]));
 window.addEventListener('contextmenu', (e) => { if (!e.target.matches('input, textarea')) e.preventDefault(); });
 
 load().then(() => {
