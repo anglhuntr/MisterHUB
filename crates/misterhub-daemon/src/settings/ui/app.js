@@ -448,7 +448,8 @@ const WHEELS = { left: 'Left wheel', right: 'Right wheel' };
 
 const NAMED_KEYS = new Set(['ctrl', 'control', 'shift', 'alt', 'win', 'windows', 'meta', 'super', 'cmd', 'enter',
   'return', 'esc', 'escape', 'tab', 'space', 'backspace', 'delete', 'del', 'insert', 'ins', 'home', 'end',
-  'pageup', 'pgup', 'pagedown', 'pgdn', 'up', 'down', 'left', 'right', 'plus']);
+  'pageup', 'pgup', 'pagedown', 'pgdn', 'up', 'down', 'left', 'right', 'plus', 'printscreen', 'prtsc', 'pause',
+  'capslock', 'numlock', 'scrolllock', ...[...'0123456789'].map((d) => `num${d}`)]);
 
 function comboProblem(s) {
   if (!s || !s.trim()) return 'Type a shortcut, or press Record and then the keys.';
@@ -471,7 +472,8 @@ const CODE_KEYS = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Minus: '-', Equal: '=',
   BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',',
   Period: '.', Slash: '/', Backquote: '`', NumpadAdd: 'plus', NumpadSubtract: '-', NumpadMultiply: '*',
-  NumpadDivide: '/', NumpadDecimal: '.',
+  NumpadDivide: '/', NumpadDecimal: '.', PrintScreen: 'printscreen', Pause: 'pause', CapsLock: 'capslock',
+  NumLock: 'numlock', ScrollLock: 'scrolllock',
 };
 function keyName(e) {
   const c = e.code;

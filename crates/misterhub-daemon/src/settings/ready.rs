@@ -75,15 +75,51 @@ mod tests {
         }
     }
 
+    /// The key names Settings' page accepts (NAMED_KEYS in app.js), besides single characters,
+    /// f1..f24 and num0..num9.
+    fn page_key_names() -> Vec<String> {
+        let js = include_str!("ui/app.js");
+        let start = js.find("const NAMED_KEYS = new Set([").unwrap();
+        let list = &js[start..start + js[start..].find("]);").unwrap()];
+        let mut names: Vec<String> = list
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .filter(|n| *n != "0123456789")
+            .map(str::to_owned)
+            .collect();
+        names.extend((0..10).map(|d| format!("num{d}")));
+        names
+    }
+
     #[test]
     fn every_key_combination_is_one_we_can_press() {
+        let page = page_key_names();
+        assert!(page.iter().any(|n| n == "prtsc"), "{page:?}");
         for r in READY {
             let v: toml::Value = toml::from_str(r.toml).unwrap();
             let mut combos = Vec::new();
             find_keys(&v, &mut combos);
             for c in combos {
                 crate::actions::parse_combo(&c).unwrap_or_else(|e| panic!("{}: {e}", r.id));
+                // Settings checks shortcuts too, and won't save one it doesn't know.
+                for part in c.split('+') {
+                    let p = part.trim().to_ascii_lowercase();
+                    let fkey = p.len() > 1 && p.starts_with('f') && p[1..].parse::<u8>().is_ok();
+                    assert!(
+                        p.chars().count() == 1 || fkey || page.contains(&p),
+                        "{}: Settings doesn't know {p:?}",
+                        r.id
+                    );
+                }
             }
+        }
+    }
+
+    #[test]
+    fn the_page_knows_only_keys_we_can_press() {
+        for name in page_key_names() {
+            crate::actions::parse_combo(&name).unwrap_or_else(|e| panic!("{e}"));
         }
     }
 
