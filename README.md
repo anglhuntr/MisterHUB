@@ -135,9 +135,10 @@ from a terminal, it prints its log there too.
   timers, multi-step keys, knobs, the dial, the wheels and the lighting come over; each extra
   keypad page or folder becomes a profile of its own, with keys that switch between them. What
   MisterHUB doesn't do (OBS, Discord, closing apps, lighting switches) is listed, and those
-  keys are left empty. Pictures go in `imported\` beside the config. Settings edits any
-  profile without changing what the hub shows; **Show on the hub** (in the profile's panel,
-  and offered after an import) switches the hub to it, as the tray's profile list does.
+  keys are left empty. Pictures go in `imported\` beside the config.
+- The hub and Settings show the same profile: picking, adding or importing one in Settings
+  puts it on the hub (a new one once it's saved), and when the hub changes profile, Settings
+  follows.
 - **Export** in the same menu writes a profile, or all of them, to a `.misterhub` file with
   their pictures, which **Import profiles…** reads on another PC.
 - Settings keeps a copy of the config in `backups\` each day it saves a change (the newest

@@ -297,6 +297,16 @@ function followHub() {
   if (i >= 0 && i !== S.p) { S.p = i; renderAll(); }
 }
 
+/**
+ * The hub shows the profile picked here. One it doesn't know yet (just added or imported) is
+ * asked for again once it's saved; see save().
+ */
+function showPicked() {
+  const name = P()?.name;
+  S.wantOnHub = name;
+  if (name && name !== S.onHub) MH.call('showOnHub', { profile: name }).catch(() => {});
+}
+
 /** Put the latest readings on the picture of the hub, without drawing it all again. */
 function refreshLive() {
   document.querySelectorAll('[data-live]').forEach((el) => {
@@ -342,6 +352,7 @@ function showInput(e) {
   if (e.t === 'profile') {
     // The hub went over to another profile: show that one, once nothing is being typed here.
     S.hubProfile = e.name;
+    S.onHub = e.name;
     followHub();
     return;
   }
@@ -555,7 +566,7 @@ function renderTop() {
       onclick: () => {
         S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
         if (i === S.p) select({ t: 'profile' });
-        else { S.p = i; renderAll(); }
+        else { S.p = i; renderAll(); showPicked(); }
       },
       ondblclick: () => { select({ t: 'profile' }); setTimeout(() => $('#profile-name')?.select(), 0); },
     }, p.name || '(no name)', startProfileName() === p.name ? h('span', { class: 'star', title: 'Start-up profile' }, '★') : null)),
@@ -1770,8 +1781,7 @@ function profilePanel() {
       S.doc.profiles.filter((q) => q !== p).map((q) => h('option', { value: q.name }, q.name)))),
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     h('div', { class: 'row' },
-      h('button', { class: 'btn small', onclick: () => showOnHub(P().name) }, 'Show on the hub'),
-        h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
+      h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),
   ];
 }
@@ -2114,6 +2124,7 @@ async function newProfile(copy) {
     S.p = d.profiles.length - 1;
   }, { panel: true });
   renderAll();
+  showPicked();
 }
 const duplicateProfile = () => newProfile(true);
 
@@ -2143,6 +2154,7 @@ async function deleteProfile() {
   }, { panel: true });
   S.sel = { t: 'profile' };
   renderAll();
+  showPicked();
 }
 
 function addProfileMenu(anchor) {
@@ -2178,34 +2190,19 @@ async function importProfiles(call) {
     }, { panel: true });
     S.sel = { t: 'profile' };
     renderAll();
+    showPicked();
   }
   const names = added.map((p) => `“${p.name}”`);
   let text = 'There were no profiles in it.';
   if (added.length === 1) text = r.notes?.length ? 'Some of it couldn’t come over:' : null;
   if (added.length > 1) text = `${names.join(', ')}. Pages and folders became profiles of their own, with keys that switch between them.${r.notes?.length ? ' Some of it couldn’t come over:' : ''}`;
   if (!added.length && r.notes?.length) text = null;
-  const show = await modal({
+  await modal({
     title: added.length ? `Imported ${added.length === 1 ? names[0] : `${added.length} profiles`}` : 'Nothing imported',
     text,
     list: r.notes?.length ? r.notes : null,
-    buttons: added.length
-      ? [{ label: 'OK', value: false }, { label: 'Show it on the hub', value: true, kind: 'primary' }]
-      : [{ label: 'OK', value: false, kind: 'primary' }],
+    buttons: [{ label: 'OK', value: null, kind: 'primary' }],
   });
-  if (show) showOnHub(added[0].name);
-}
-
-/**
- * Put `name` on the hub now. Settings edits any profile without changing what the hub shows;
- * this saves first, so MisterHUB knows a new profile, then asks it to switch.
- */
-async function showOnHub(name) {
-  if (dirty() && !(await save(false, true))) {
-    toast('Save first: fix what’s marked, then try again.');
-    return;
-  }
-  const ok = await MH.call('showOnHub', { profile: name }).catch(() => false);
-  toast(ok ? `The hub shows “${name}”.` : 'MisterHUB isn’t running, so the hub can’t show it.');
 }
 
 async function exportProfiles(profiles, name) {
@@ -2400,6 +2397,8 @@ async function save(force = false, auto = false) {
   if (r.invalid) { banner(`Not saved: ${r.invalid}`); return false; }
   S.saved = JSON.stringify(cfg);
   S.savedNote = 'Saved';
+  // A profile picked before it was saved can go on the hub now.
+  if (S.wantOnHub && S.wantOnHub === P()?.name && S.wantOnHub !== S.onHub) showPicked();
   banner(null);
   if (!auto) toast('Saved. MisterHUB applies it in a moment.');
   if (!r.keptComments && !S.toldComments) {
