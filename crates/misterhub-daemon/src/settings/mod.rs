@@ -8,6 +8,7 @@
 //! `MH.reply(id, ok, value)`.
 
 mod backups;
+mod base;
 mod bundle;
 pub(crate) mod doc;
 mod gallery;
@@ -15,7 +16,6 @@ pub(crate) mod live;
 pub(crate) mod page;
 mod place;
 mod plugins;
-mod ready;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -340,7 +340,7 @@ impl State {
                 Ok(Json::Null)
             }
             "icons" => Ok(icon_list(&self.config_dir())),
-            "readyProfiles" => ready::list(),
+            "baseProfile" => base::profile(),
             "galleryList" => gallery::list(),
             "galleryGet" => gallery::get(args["id"].as_str().unwrap_or("")),
             // Secrets go in and are asked about, but never come back out to the page.

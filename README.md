@@ -24,10 +24,10 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 - **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, temperatures,
   weather, timer, and what's playing with its cover art. GIFs play on keys and the dial.
 - **Profiles** that switch with the app in front (`obs64`, `chrome: YouTube`), with pages of
-  keys. Ready-made ones for media, calls, gaming and desktop work, a
-  [gallery](https://github.com/anglhuntr/MisterHUB-profiles) of more for popular apps and
-  games (each shown with a safety review before it's added), and import from Cooler Master's
-  MasterHUB and from Stream Deck profiles.
+  keys. A [gallery](https://github.com/anglhuntr/MisterHUB-profiles) of ready-made ones for
+  popular apps and games, and for media, calls and everyday work (each shown with a safety
+  review before it's added), and import from Cooler Master's MasterHUB and from Stream Deck
+  profiles.
 - **Faders** that set the master, app or mic volume, monitor or hub brightness, a MIDI
   controller, an OBS source's volume or a Home Assistant light.
 - **Lighting** for the base, knobs and faders, per profile. Status lights show a muted mic,

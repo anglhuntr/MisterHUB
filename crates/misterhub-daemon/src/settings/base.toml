@@ -1,4 +1,4 @@
-# Ready-made profile: the base the other ready-made profiles are built on. Its bottom row
+# Base: the profile every gallery profile is built on, built into MisterHUB. Its bottom row
 # (mic, volume, what's playing, the clock, speakers), dial, knobs and wheels show in every
 # profile built on it, unless that profile sets its own. It has no lighting of its own, so the
 # lighting for every profile shows through.

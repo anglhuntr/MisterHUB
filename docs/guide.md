@@ -182,11 +182,7 @@ from a terminal, it prints its log there too.
   plays on both). `brightness` sets the screens' brightness meanwhile; with dim and off, the
   lights on the base, knobs and sliders dim or go out too. The touch that wakes the hub does
   nothing else; Settings (General) has it too.
-- Ready-made profiles, from the **Profile** dropdown in Settings (**Ready-made profile…**): Media, Video
-  calls (a mute key that turns red while the mic is off, Teams' and Zoom's shortcuts), Gaming
-  (Game Bar, temperatures, the game's and Discord's volume) and Desktop and editing. Each is
-  an ordinary profile once added, to change as you like.
-- Profiles from Cooler Master's MasterHUB come over from the **Profile** dropdown in Settings: **Import
+- Profiles from Cooler Master's MasterHUB come over from **Add** in Settings: **Import
   profiles…** takes its exported `.mhz` files, and **Import from MasterHUB on this PC** takes
   the ones it keeps in `%APPDATA%\MasterHub`. Key pictures, shortcuts, links, apps, text,
   timers, multi-step keys, knobs, the dial, the wheels and the lighting come over; each extra
@@ -202,14 +198,20 @@ from a terminal, it prints its log there too.
 - The hub and Settings show the same profile: picking, adding or importing one in Settings
   puts it on the hub (a new one once it's saved), and when the hub changes profile, Settings
   follows.
-- **Browse the gallery…** in the same menu lists profiles others shared in
-  [MisterHUB-profiles](https://github.com/anglhuntr/MisterHUB-profiles) on GitHub. Picking one
+- **Apps from the gallery…** and **Games from the gallery…** in the same menu list ready-made
+  profiles in [MisterHUB-profiles](https://github.com/anglhuntr/MisterHUB-profiles) on GitHub,
+  apps and games apart, each in groups: Media, Video calls, Gaming and Desktop and editing for
+  any app or game, and ones for popular apps and games. A search that finds nothing in one
+  half offers what it found in the other. Picking one
   shows its keys and everything it would do besides pressing keys (programs it starts, text it
   types), with anything risky in red, before **Add**. A profile it's built on comes too, if you
   don't have one by that name. Pictures never come from the gallery. **Untested** means its
   shortcuts come from the app's documentation and nobody has tried it with the app yet.
-  MISTERHUB_GALLERY set to a folder or URL browses another gallery instead.
-- **Export** in the same menu writes a profile, or all of them, to a `.misterhub` file with
+  Most are built on **Base** (the mic, volume, what's playing, the clock and speakers along
+  the bottom row, with the dial, knobs and wheels), which MisterHUB has built in and adds with
+  the first profile that needs it. Each is an ordinary profile once added, to change as you
+  like. MISTERHUB_GALLERY set to a folder or URL browses another gallery instead.
+- **Export** in the **⋯** menu writes a profile, or all of them, to a `.misterhub` file with
   their pictures, which **Import profiles…** reads on another PC.
 - Settings keeps a copy of the config in `backups\` each day it saves a change (the newest
   30), and Settings › Advanced lists them to put one back.
@@ -315,7 +317,7 @@ where ours came from.
   again under the same name replaces it. **Add a program…** on Apps adds one the Start menu
   doesn't have. All of this is kept in `[library]` in the config, never in a profile.
 - A profile that follows an app shows that app's icon beside its name (in the Profile menu, the
-  top bar and the ready-made list) where it's installed, and its own `icon` where it isn't.
+  top bar and the gallery) where it's installed, and its own `icon` where it isn't.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
 - **Based on** (Profile settings) builds a profile on another: keys, knobs, wheels, dial and
   lighting it leaves empty come from that one, so shared keys (volume, mute, the clock) live in
@@ -333,8 +335,8 @@ where ours came from.
   fills each page from the base's page of the same number. Keypad pages imported from
   MasterHUB come over as pages; its folders still become profiles of their own.
 - The **Profile** menu picks the profile to edit, which the hub shows too. The **⋯** button next
-  to it renames, copies, exports or deletes that profile; **Add** makes a new one, picks a
-  ready-made one or one from the gallery, or imports them from a file or from MasterHUB.
+  to it renames, copies, exports or deletes that profile; **Add** makes a new one, picks an
+  app's or a game's from the gallery, or imports them from a file or from MasterHUB.
 - General: start-up profile, appearance and font, screensaver, press timing, weather.
 - Lighting also has the status lights.
 - Advanced: the switch for scripts and AI assistants, backups and the config file,

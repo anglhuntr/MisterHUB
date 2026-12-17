@@ -51,6 +51,9 @@ struct Entry {
     tested: bool,
     #[serde(default)]
     group: Option<String>,
+    /// `app` or `game`: which half of the gallery it's listed in.
+    #[serde(default)]
+    kind: Option<String>,
     /// Where its shortcuts come from.
     #[serde(default)]
     source: Option<String>,
@@ -119,7 +122,7 @@ pub fn list() -> anyhow::Result<Json> {
             .map(|e| {
                 json!({
                     "id": e.id, "name": e.name, "title": e.title, "about": e.about,
-                    "apps": e.apps, "icon": e.icon, "tested": e.tested, "group": e.group,
+                    "apps": e.apps, "icon": e.icon, "tested": e.tested, "group": e.group, "kind": e.kind,
                     "source": e.source, "license": e.license,
                 })
             })
@@ -149,7 +152,7 @@ pub fn get(id: &str) -> anyhow::Result<Json> {
     let e = find(id).with_context(|| format!("the gallery has no profile {id:?}"))?;
     let text = profile_text(e)?;
     let mut chain = vec![text];
-    // Built on another gallery profile (or on the ready-made Base, which Settings has).
+    // Built on another gallery profile (or on Base, which MisterHUB has built in).
     let mut bases = Vec::new();
     let mut base = base_of(&chain[0])?;
     while let Some(b) = base.take() {
@@ -173,7 +176,7 @@ pub fn get(id: &str) -> anyhow::Result<Json> {
         .iter()
         .any(|t| base_of(t).ok().flatten().as_deref() == Some("Base"))
     {
-        whole.push_str(super::ready::BASE);
+        whole.push_str(super::base::BASE);
         whole.push('\n');
     }
     for t in chain.iter().rev() {

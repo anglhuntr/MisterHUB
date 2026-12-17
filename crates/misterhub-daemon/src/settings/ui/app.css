@@ -91,7 +91,7 @@
     color-scheme: light;
   }
   /* The hub's black parts keep the dark colours for what's written on them. */
-  .card, .key, .dial-ring, .ready-keys {
+  .card, .key, .dial-ring, .mini-keys {
     --text: #ececf1;
     --text-2: #a4a4ae;
     --text-3: #8e8e99;
@@ -292,14 +292,17 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 }
 .lib-tabs button:hover { color: var(--text-2); }
 .lib-tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.lib-tabs .n { margin-left: 6px; font-weight: 500; color: var(--text-3); }
 .lib-apps { padding: 4px 0; }
 .pp-icon { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
 .pp-icon .icon-glyph { font-size: 16px; line-height: 1; }
 .menu-icon { width: 18px; height: 18px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
 .menu-icon .icon-glyph { font-size: 16px; line-height: 1; }
-.ready-title { display: flex; align-items: center; gap: 8px; }
-.ready-title .badge { margin-left: auto; padding: 1px 7px; border-radius: 99px; background: var(--card); border: 1px solid var(--line-2); color: var(--text-3); font-size: 12px; font-weight: 500; }
-.modal.wide:has(.gallery) { width: min(1360px, calc(100vw - 40px)); }
+.card-title { display: flex; align-items: center; gap: 8px; }
+.card-title .badge { margin-left: auto; padding: 1px 7px; border-radius: 99px; background: var(--card); border: 1px solid var(--line-2); color: var(--text-3); font-size: 12px; font-weight: 500; }
+/* The gallery keeps its size while a search narrows it or a tab changes, so nothing jumps. */
+.modal.wide:has(.gallery) { width: min(1360px, calc(100vw - 40px)); height: min(900px, calc(100vh - 40px)); }
+.modal > .gallery { flex-grow: 1; }
 .gallery { display: flex; flex-direction: column; gap: 12px; min-height: 0; flex-shrink: 1; overflow: hidden; margin-bottom: 14px; }
 .gallery-list { overflow-y: auto; min-height: 0; padding-right: 4px; }
 .gallery-group { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; font-size: 14px; font-weight: 650; color: var(--text-2); }
@@ -319,11 +322,11 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .review li.danger { background: rgba(229, 72, 77, 0.12); color: var(--bad); }
 .review li svg { width: 16px; height: 16px; flex: none; margin-top: 1px; }
 .review-warn { margin: 10px 0 0; color: var(--bad); font-size: 14px; }
-.ready-icon { width: 20px; height: 20px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
-.ready-icon .icon-glyph { font-size: 17px; line-height: 1; }
+.card-icon { width: 20px; height: 20px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
+.card-icon .icon-glyph { font-size: 17px; line-height: 1; }
 /* Gallery cards: the app's icon, a size up. */
-.ready-icon.gallery-icon { width: 26px; height: 26px; }
-.ready-icon.gallery-icon .icon-glyph { font-size: 22px; }
+.card-icon.gallery-icon { width: 26px; height: 26px; }
+.card-icon.gallery-icon .icon-glyph { font-size: 22px; }
 /* An app that isn't installed here: its first letter on a colour of its own. */
 .letter-tile { border-radius: 6px; background: hsl(var(--hue, 210) 55% 42%); color: #fff; font-weight: 700; font-size: 14px; line-height: 1; }
 .lib-find { position: relative; }
@@ -753,7 +756,6 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 /* A dialog never runs past the window: what it lists scrolls, its title and buttons stay. */
 .modal { max-height: calc(100vh - 40px); display: flex; flex-direction: column; }
 .modal > * { flex-shrink: 0; }
-.modal > .ready-list { flex-shrink: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
 /* The gallery and a profile's review fit the window and scroll inside it: without this the rule
    above keeps them their full height, cut off at the bottom. */
 .modal > .gallery, .modal > .gallery-review { flex-shrink: 1; min-height: 0; }
@@ -771,16 +773,10 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .look-head { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .look-head select { flex: 1; }
 
-/* Ready-made profiles */
-.ready-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 14px; }
-/* The ready-made profiles grow with the window: two across, three or four on a wide one. */
-.modal.wide:has(> .ready-list) { width: min(1360px, calc(100vw - 40px)); }
-.ready { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--card-2); border: 1px solid transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
-.ready:hover { border-color: var(--accent); }
-.ready-keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 6px; border-radius: 8px; background: #0b0b0d; }
+/* A profile's first page as small keys, in the gallery. */
+.mini-keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 6px; border-radius: 8px; background: #0b0b0d; }
 .key.mini { width: auto; height: auto; aspect-ratio: 1; border-radius: 4px; font-size: 7px; }
 .key.mini .label.live { color: var(--text-2); }
-.ready-text p { margin: 4px 0 0; color: var(--text-2); font-size: 13.5px; }
 
 /* Where an action being dragged from the list can go, and where it would land. */
 .key.can-drop, .dial-ring.can-drop, .knob.can-drop, .wheel.can-drop { outline: 1px solid rgba(176, 92, 240, 0.7); outline-offset: 2px; }

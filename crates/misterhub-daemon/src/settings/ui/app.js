@@ -1518,7 +1518,7 @@ function renderTop() {
     'aria-label': 'Rename, duplicate, export or delete this profile', onclick: (e) => profileMenu(e.currentTarget),
   }, icon('more')),
   h('button', {
-    class: 'profile-pick profile-add', title: 'Add a profile: new, ready-made, from the gallery or a file', 'aria-haspopup': 'menu',
+    class: 'profile-pick profile-add', title: 'Add a profile: new, from the gallery or from a file', 'aria-haspopup': 'menu',
     onclick: (e) => addProfileMenu(e.currentTarget),
   }, icon('plus'), 'Add', icon('chevron')));
   const d = dirty();
@@ -1556,12 +1556,12 @@ function profileMenu(anchor) {
   ].filter(Boolean));
 }
 
-/** Ways to add a profile: a blank one, a ready-made one, the gallery's, or from a file. */
+/** Ways to add a profile: a blank one, an app's or a game's from the gallery, or from a file. */
 function addProfileMenu(anchor) {
   showMenu(anchor, [
     ['New profile…', () => newProfile(false)],
-    ['Ready-made profile…', () => readyProfile()],
-    ['Browse the gallery…', () => browseGallery()],
+    ['Apps from the gallery…', () => browseGallery('app')],
+    ['Games from the gallery…', () => browseGallery('game')],
     '-',
     ['Import profiles…', () => importProfiles('importProfiles')],
     S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
@@ -4337,40 +4337,9 @@ async function newProfile(copy) {
 }
 const duplicateProfile = () => newProfile(true);
 
-/** Add one of MisterHUB's ready-made profiles: media, calls, gaming, desktop. */
-async function readyProfile() {
-  let list;
-  try {
-    list = await MH.call('readyProfiles');
-  } catch (e) {
-    toast(`Couldn’t list the ready-made profiles: ${e.message || e}`);
-    return;
-  }
-  await iconList();
-  loadApps();
-  // A ready-made profile built on another ready-made one (Music on Base) shows that one's keys too.
-  const baseOfReady = (r) => list.find((b) => r.profile.base && b.profile.name === r.profile.base)?.profile;
-  const shown = modal({
-    title: 'Add a ready-made profile',
-    wide: true,
-    buttons: [{ label: 'Cancel', value: null }],
-    body: (done) => h('div', { class: 'ready-list' }, list.map((r) => {
-      const base = baseOfReady(r);
-      return h('button', { class: 'ready', onclick: () => done(r) },
-        miniKeys(r.profile, base),
-        h('div', { class: 'ready-text' }, h('div', { class: 'ready-title' }, profileIcon(r.profile, 'ready-icon'), h('strong', null, r.title)), h('p', null, r.about)));
-    })),
-  });
-  fitLabels(document);
-  const picked = await shown;
-  if (!picked) return;
-  const base = baseOfReady(picked);
-  addWithBases(picked.profile, base ? [base] : []);
-}
-
 /** The first page of a profile's keys as small pictures; keys it leaves empty come from `base`. */
 function miniKeys(profile, base) {
-  return h('div', { class: 'ready-keys' }, Array.from({ length: 15 }, (_, i) => {
+  return h('div', { class: 'mini-keys' }, Array.from({ length: 15 }, (_, i) => {
     const k = (profile.keys || profile.pages?.[0]?.keys || []).find((x) => x.key === i) || (base?.keys || base?.pages?.[0]?.keys || []).find((x) => x.key === i);
     const f = k && !k.show ? faceParts(k) : null;
     const pad = profile.keypad || base?.keypad || {};
@@ -4381,7 +4350,7 @@ function miniKeys(profile, base) {
   }));
 }
 
-/** Add a ready-made or gallery profile, with the profiles it's built on (nearest first) that
+/** Add a gallery profile, with the profiles it's built on (nearest first) that
  * aren't here yet, and pick it. */
 function addWithBases(profile, bases) {
   const taken = new Set(S.doc.profiles.flatMap((p) => (p.apps || []).map((a) => a.toLowerCase())));
@@ -4411,8 +4380,9 @@ function addWithBases(profile, bases) {
 
 /* ------------------------------------------------------------------ the gallery */
 
-/** Profiles others shared, in the gallery on GitHub: pick one, see what it does, add it. */
-async function browseGallery() {
+/** Profiles others shared, in the gallery on GitHub: pick one, see what it does, add it. Apps
+ * and games are listed apart; `kind` picks which shows first. */
+async function browseGallery(kind = 'app') {
   let list;
   try {
     list = await MH.call('galleryList');
@@ -4427,32 +4397,50 @@ async function browseGallery() {
   }
   loadApps();
   const groups = [...new Set(list.map((e) => e.group || 'More'))];
+  // A gallery from before apps and games were apart lists everything as an app.
+  const kindOf = (e) => (e.kind === 'game' ? 'game' : 'app');
+  const count = (k) => list.filter((e) => kindOf(e) === k).length;
   let q = '';
   const picked = await modal({
-    title: 'Browse the gallery',
+    title: 'Profile gallery',
     wide: true,
     buttons: [{ label: 'Close', value: null }],
     body: (done) => {
       const box = h('div', { class: 'gallery-list' });
+      const tabs = h('div', { class: 'lib-tabs', role: 'tablist' });
+      const search = h('input', {
+        type: 'search', class: 'lib-search', 'aria-label': 'Search the gallery',
+        oninput: (ev) => { q = ev.target.value; draw(); },
+      });
       const card = (e) => h('button', { class: 'gallery-card', onclick: () => done(e) },
-        h('div', { class: 'ready-title' }, profileIcon({ apps: e.apps, icon: e.icon }, 'ready-icon gallery-icon') || letterTile(e.title, 'ready-icon gallery-icon'), h('strong', null, e.title),
+        h('div', { class: 'card-title' }, profileIcon({ apps: e.apps, icon: e.icon }, 'card-icon gallery-icon') || letterTile(e.title, 'card-icon gallery-icon'), h('strong', null, e.title),
           e.tested ? null : h('span', { class: 'badge', title: 'Made from the app’s documentation; nobody has tried it with the app yet' }, 'Untested')),
         h('p', null, e.about));
       const draw = () => {
+        tabs.replaceChildren(...[['app', 'Apps'], ['game', 'Games']].map(([k, label]) => h('button', {
+          class: k === kind ? 'on' : '', role: 'tab', 'aria-selected': String(k === kind),
+          onclick: () => { if (k !== kind) { kind = k; box.scrollTop = 0; draw(); } },
+        }, label, h('span', { class: 'n' }, count(k)))));
+        search.placeholder = tr(kind === 'game' ? `Search ${count(kind)} games` : `Search ${count(kind)} apps`);
         const words = q.trim().toLowerCase();
-        const hits = list.filter((e) => !words || `${e.title} ${e.about} ${(e.apps || []).join(' ')} ${e.group || ''}`.toLowerCase().includes(words));
+        const matches = (e) => !words || `${e.title} ${e.about} ${(e.apps || []).join(' ')} ${e.group || ''}`.toLowerCase().includes(words);
+        const hits = list.filter((e) => kindOf(e) === kind && matches(e));
         const parts = groups.flatMap((g) => {
           const these = hits.filter((e) => (e.group || 'More') === g);
           return these.length ? [h('h3', { class: 'gallery-group' }, g, h('span', { class: 'n' }, these.length)), h('div', { class: 'gallery-grid' }, these.map(card))] : [];
         });
-        box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'lib-none' }, list.length ? 'No profile has that name.' : 'The gallery is empty for now.')]));
+        // Nothing here, but the other half has it: say so rather than "no profile".
+        const other = kind === 'game' ? 'app' : 'game';
+        const elsewhere = words ? list.filter((e) => kindOf(e) === other && matches(e)).length : 0;
+        box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'lib-none' },
+          !count(kind) ? 'The gallery is empty for now.'
+            : elsewhere ? h('button', { class: 'btn small', onclick: () => { kind = other; draw(); } }, other === 'game' ? `Found in Games (${elsewhere})` : `Found in Apps (${elsewhere})`)
+              : 'No profile has that name.')]));
       };
       draw();
       return h('div', { class: 'gallery' },
-        h('div', { class: 'lib-find' }, icon('search'), h('input', {
-          type: 'search', class: 'lib-search', placeholder: `Search ${list.length} profiles`, 'aria-label': 'Search the gallery',
-          oninput: (ev) => { q = ev.target.value; draw(); },
-        })),
+        tabs,
+        h('div', { class: 'lib-find' }, icon('search'), search),
         box);
     },
   });
@@ -4468,12 +4456,11 @@ async function galleryProfile(entry) {
     await modal({ title: `Couldn’t get “${entry.title}”`, text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
     return;
   }
-  // Built on the ready-made Base: Settings has that one.
+  // Built on Base: MisterHUB has that one built in.
   let bases = got.bases || [];
   const last = bases.length ? bases[bases.length - 1] : got.profile;
   if (last.base === 'Base' && !S.doc.profiles.some((p) => p.name === 'Base')) {
-    const ready = await MH.call('readyProfiles').catch(() => []);
-    const b = ready.find((r) => r.profile.name === 'Base')?.profile;
+    const b = await MH.call('baseProfile').catch(() => null);
     if (b) bases = [...bases, b];
   }
   const danger = got.review.filter((r) => r.level === 'danger');
@@ -4932,7 +4919,7 @@ const TOUR = [
   { at: () => $('#library'), title: 'Actions and apps', text: 'Drag an action or an app onto a key, a knob or the dial. Search finds them by name; the pencil hides the ones you don’t use.' },
   { at: () => $('#panel'), title: 'The selected control', text: 'What the selected key, knob or dial does, and how a key looks, is set here. Drag the bar above it to make it taller.' },
   { at: () => $('[data-foot="keypad"]') || $('[data-foot="dial"]'), title: 'Module settings', text: 'Each module has its own gear: the keypad’s holds its screen picture and key colours, the dial’s its screen. The bulbs set the lighting.' },
-  { at: () => $('#profiles'), title: 'Profiles', text: 'A profile is a whole set of keys. One can take over by itself while its app is in front. Add brings in ready-made profiles and the gallery’s.' },
+  { at: () => $('#profiles'), title: 'Profiles', text: 'A profile is a whole set of keys. One can take over by itself while its app is in front. Add brings in profiles from the gallery, for apps and for games.' },
   { at: () => $('#prefs'), title: 'Settings', text: 'Start-up, language, the screensaver, connections to other apps and more. Changes save themselves as you go; Ctrl+Z undoes them.' },
 ];
 
