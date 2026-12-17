@@ -17,6 +17,8 @@ pub use hidapi;
 
 /// Output-report length assumed when the report descriptor can't be read.
 pub const FALLBACK_REPORT_LEN: usize = 64;
+/// The longest output report believed from a descriptor; real modules use far less.
+pub const MAX_REPORT_LEN: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -126,10 +128,11 @@ impl Module {
         })
     }
 
-    /// Output report length used for commands and image chunks.
+    /// Output report length used for commands and image chunks. A length the device claims
+    /// past [`MAX_REPORT_LEN`] is not believed.
     pub fn out_len(&self) -> usize {
         match self.reports.get(&REPORT_OUT).map(|r| r.output) {
-            Some(n) if n > packet::IMAGE_HEADER => n,
+            Some(n) if n > packet::IMAGE_HEADER && n <= MAX_REPORT_LEN => n,
             _ => FALLBACK_REPORT_LEN,
         }
     }

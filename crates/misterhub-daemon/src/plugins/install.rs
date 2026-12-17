@@ -118,8 +118,7 @@ impl Package {
                 std::fs::create_dir_all(&out)?;
                 continue;
             }
-            total += f.size();
-            if total > MAX_BYTES {
+            if total + f.size() > MAX_BYTES {
                 bail!("it unpacks to over {} MB", MAX_BYTES >> 20);
             }
             if let Some(parent) = out.parent() {
@@ -127,7 +126,11 @@ impl Package {
             }
             let mut file = std::fs::File::create(&out)
                 .with_context(|| format!("writing {}", out.display()))?;
-            std::io::copy(&mut (&mut f).take(MAX_BYTES), &mut file)?;
+            // The size a zip states isn't trusted: what's written counts.
+            total += std::io::copy(&mut (&mut f).take(MAX_BYTES - total + 1), &mut file)?;
+            if total > MAX_BYTES {
+                bail!("it unpacks to over {} MB", MAX_BYTES >> 20);
+            }
         }
         Ok(())
     }

@@ -117,7 +117,10 @@ impl Volume {
         let all = self.devices(input)?;
         let kind = if input { "recording" } else { "playback" };
         let pick = if want.trim().eq_ignore_ascii_case("next") {
-            let now = all.iter().position(|d| d.default).unwrap_or(all.len() - 1);
+            let now = all
+                .iter()
+                .position(|d| d.default)
+                .unwrap_or(all.len().saturating_sub(1));
             all.get((now + 1) % all.len().max(1))
         } else {
             let w = want.trim().to_lowercase();

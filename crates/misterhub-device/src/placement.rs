@@ -53,9 +53,10 @@ fn slot_from(module: &str, hub: &str) -> Option<String> {
 }
 
 fn is_base_hub(id: &str) -> bool {
-    id.len() >= BASE_HUB.len()
-        && id[..BASE_HUB.len()].eq_ignore_ascii_case(BASE_HUB)
-        && id[BASE_HUB.len()..].starts_with('\\')
+    let n = BASE_HUB.len();
+    id.get(..n)
+        .is_some_and(|p| p.eq_ignore_ascii_case(BASE_HUB))
+        && id.get(n..).is_some_and(|rest| rest.starts_with('\\'))
 }
 
 /// A USB device node (not one interface of a composite device).

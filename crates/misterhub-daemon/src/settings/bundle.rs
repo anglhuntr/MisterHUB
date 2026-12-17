@@ -14,6 +14,8 @@ use crate::mhz::{Imported, image_folder};
 
 const INDEX: &str = "misterhub-profiles.json";
 const MAX_PICTURE: u64 = 16 << 20;
+/// More pictures than any real set of profiles has.
+const MAX_PICTURES: usize = 2000;
 
 /// The picture paths a profile holds: every `image`, and a dial `screen` that is a file.
 fn pictures(v: &mut Json, config_dir: &Path, f: &mut dyn FnMut(&mut Json)) {
@@ -207,12 +209,19 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
                 return;
             }
             let picture = (|| -> anyhow::Result<String> {
+                if written.len() >= MAX_PICTURES {
+                    bail!("there are more than {MAX_PICTURES} pictures");
+                }
                 let mut entry = zip.by_name(&inside)?;
                 if entry.size() > MAX_PICTURE {
                     bail!("{inside} is too big");
                 }
+                // The size a zip states isn't trusted: what's read counts.
                 let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes)?;
+                (&mut entry).take(MAX_PICTURE + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > MAX_PICTURE {
+                    bail!("{inside} is too big");
+                }
                 if folder.is_none() {
                     folder = Some(image_folder(config_dir, &first)?);
                 }

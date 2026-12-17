@@ -38,8 +38,28 @@ pub fn test_pattern((w, h): (u32, u32)) -> DynamicImage {
     DynamicImage::ImageRgb8(img)
 }
 
+/// What MisterHUB will decode: pictures come from profiles anyone can share, so a small file
+/// that unpacks into gigabytes is refused instead of taking the service down.
+pub fn limits() -> image::Limits {
+    let mut l = image::Limits::default();
+    l.max_image_width = Some(4096);
+    l.max_image_height = Some(4096);
+    l.max_alloc = Some(128 * 1024 * 1024);
+    l
+}
+
+/// A picture file, within [`limits`].
 pub fn load(path: &std::path::Path) -> ImageResult<DynamicImage> {
-    image::open(path)
+    let mut r = image::ImageReader::open(path)?.with_guessed_format()?;
+    r.limits(limits());
+    r.decode()
+}
+
+/// A picture in memory, within [`limits`].
+pub fn decode(bytes: &[u8]) -> ImageResult<DynamicImage> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    r.limits(limits());
+    r.decode()
 }
 
 #[cfg(test)]
@@ -56,5 +76,20 @@ mod tests {
         );
         let back = image::load_from_memory(&jpeg).unwrap();
         assert_eq!((back.width(), back.height()), KEY);
+    }
+
+    #[test]
+    fn huge_pictures_are_refused() {
+        // A PNG header claiming 60000 x 60000 pixels: refused before anything is allocated.
+        let big = DynamicImage::new_rgb8(5000, 1);
+        let mut png = Vec::new();
+        big.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(decode(&png).is_err());
+        let ok = DynamicImage::new_rgb8(64, 64);
+        let mut png = Vec::new();
+        ok.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(decode(&png).is_ok());
     }
 }

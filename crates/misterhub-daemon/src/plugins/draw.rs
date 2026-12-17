@@ -90,7 +90,7 @@ pub fn picture(src: &str, dir: &Path, w: u32, h: u32) -> Option<RgbaImage> {
 }
 
 fn raster(bytes: &[u8], w: u32, h: u32) -> Option<RgbaImage> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = misterhub_device::imaging::decode(bytes).ok()?;
     let fitted = img.resize(w, h, imageops::FilterType::Lanczos3).to_rgba8();
     let mut out = RgbaImage::new(w, h);
     let (x, y) = ((w - fitted.width()) / 2, (h - fitted.height()) / 2);
@@ -127,11 +127,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
+        // Bytes, not `&s[..]`: a character of more than one byte after the % must not split.
+        let hex = |c: u8| (c as char).to_digit(16);
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2]))
         {
-            out.push(v);
+            out.push((hi * 16 + lo) as u8);
             i += 3;
             continue;
         }
@@ -159,6 +161,9 @@ pub fn color(s: &str) -> Option<Color> {
         return Some(Color(c));
     }
     let hex = s.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let hex: String = match hex.len() {
         3 => hex.chars().flat_map(|c| [c, c]).collect(),
         6 | 8 => hex[..6].to_owned(),
@@ -376,6 +381,13 @@ pub fn dial(
         if rw <= 0 || rh <= 0 {
             continue;
         }
+        // Nothing outside the strip shows, so nothing larger is drawn: a plugin's rect could
+        // otherwise ask for a picture of gigabytes.
+        let (rw, rh) = (rw.min(STRIP.0 as i32), rh.min(STRIP.1 as i32));
+        let (x, y) = (
+            x.clamp(-(STRIP.0 as i32), STRIP.0 as i32),
+            y.clamp(-(STRIP.1 as i32), STRIP.1 as i32),
+        );
         let (x, y) = (ox + x, oy + y);
         if let Some(bg) = it["background"].as_str().and_then(color) {
             fill(&mut img, x, y, rw, rh, bg);
@@ -395,7 +407,7 @@ pub fn dial(
                     Json::Number(n) => n.to_string(),
                     _ => continue,
                 };
-                let px = it["font"]["size"].as_f64().unwrap_or(16.0) as f32;
+                let px = it["font"]["size"].as_f64().unwrap_or(16.0).clamp(6.0, 96.0) as f32;
                 let c = it["color"]
                     .as_str()
                     .and_then(color)
@@ -494,6 +506,9 @@ mod tests {
         let img = picture(png, &dir, 8, 8).expect("png data url");
         assert_eq!(img.get_pixel(4, 4).0[1], 255);
         assert!(picture("../x.png", &dir, 8, 8).is_none());
+        // A multi-byte character right after a % used to split and panic.
+        assert!(picture("data:image/png,%a\u{e9}", &dir, 8, 8).is_none());
+        assert_eq!(color("#aaaaa\u{e9}a"), None);
         assert_eq!(color("#0a0"), Some(Color([0, 170, 0])));
         assert_eq!(color("#FF000080"), Some(Color([255, 0, 0])));
     }

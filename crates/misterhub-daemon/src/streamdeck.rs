@@ -37,27 +37,34 @@ pub fn from_file(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Re
     let mut zip = zip::ZipArchive::new(file).context("this isn't a Stream Deck profile file")?;
     let mut files = BTreeMap::new();
     let mut total = 0;
-    for i in 0..zip.len() {
+    for i in 0..zip.len().min(10_000) {
         let mut entry = zip.by_index(i)?;
         if entry.is_dir() || entry.size() > FILE_MAX {
             continue;
-        }
-        total += entry.size();
-        if total > ALL_MAX {
-            bail!(
-                "{} is too large to be a Stream Deck profile",
-                path.display()
-            );
         }
         // Zip names use '/', but some tools write '\'.
         // Only to find files by: nothing is written under these names.
         let Ok(name) = entry.name().map(|n| n.replace('\\', "/")) else {
             continue;
         };
+        // The size a zip states isn't trusted: what's read counts.
         let mut data = Vec::new();
-        if entry.read_to_end(&mut data).is_ok() {
-            files.insert(name, data);
+        if (&mut entry)
+            .take(FILE_MAX + 1)
+            .read_to_end(&mut data)
+            .is_err()
+            || data.len() as u64 > FILE_MAX
+        {
+            continue;
         }
+        total += data.len() as u64;
+        if total > ALL_MAX {
+            bail!(
+                "{} is too large to be a Stream Deck profile",
+                path.display()
+            );
+        }
+        files.insert(name, data);
     }
     let stem = path
         .file_stem()

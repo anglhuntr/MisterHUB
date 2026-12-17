@@ -42,14 +42,30 @@ pub fn from_mhz(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Res
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut zip = zip::ZipArchive::new(file).context("this isn't a MasterHUB profile file")?;
     let mut sources = Vec::new();
-    for i in 0..zip.len() {
+    // A profile file is a few hundred kilobytes; the sizes a zip states aren't trusted.
+    const FILE_MAX: u64 = 16 << 20;
+    const ALL_MAX: u64 = 64 << 20;
+    let mut total = 0u64;
+    for i in 0..zip.len().min(1000) {
         let mut entry = zip.by_index(i)?;
-        if entry.is_dir() || entry.size() > 64 << 20 {
+        if entry.is_dir() || entry.size() > FILE_MAX {
             continue;
         }
         let mut text = String::new();
-        if entry.read_to_string(&mut text).is_err() {
+        if (&mut entry)
+            .take(FILE_MAX + 1)
+            .read_to_string(&mut text)
+            .is_err()
+            || text.len() as u64 > FILE_MAX
+        {
             continue;
+        }
+        total += text.len() as u64;
+        if total > ALL_MAX {
+            bail!(
+                "{} is too large to be a MasterHUB profile file",
+                path.display()
+            );
         }
         let Ok(doc) = serde_json::from_str::<Json>(&text) else {
             continue;

@@ -195,7 +195,7 @@ pub const MIN_FRAME: Duration = Duration::from_millis(60);
 /// Load the picture at `path`, scaled down (if it's larger) to just cover `size`, so an
 /// animation's frames stay small.
 pub fn load_picture(path: &Path, size: (u32, u32)) -> anyhow::Result<Picture> {
-    use image::AnimationDecoder;
+    use image::{AnimationDecoder, ImageDecoder};
     let small = |img: DynamicImage| {
         let (w, h) = (img.width().max(1), img.height().max(1));
         let scale = (size.0 as f32 / w as f32).max(size.1 as f32 / h as f32);
@@ -215,8 +215,13 @@ pub fn load_picture(path: &Path, size: (u32, u32)) -> anyhow::Result<Picture> {
     if gif {
         let file =
             std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
+        let mut decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
             .with_context(|| format!("reading {}", path.display()))?;
+        // Made by hand, the decoder has no limits of its own: a tiny GIF could claim a canvas
+        // of gigabytes for every frame.
+        decoder
+            .set_limits(misterhub_device::imaging::limits())
+            .with_context(|| format!("{} is too large", path.display()))?;
         let mut frames = Vec::new();
         for frame in decoder.into_frames().take(MAX_FRAMES) {
             let frame = frame.with_context(|| format!("reading {}", path.display()))?;

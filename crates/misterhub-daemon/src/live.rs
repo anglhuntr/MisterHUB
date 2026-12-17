@@ -107,7 +107,10 @@ fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicB
     let mut gpu: Option<sys::GpuLoad> = None;
     let mut media = sys::Media::default();
     let mut snap = Snapshot::default();
-    let mut last_slow = Instant::now() - Duration::from_secs(10);
+    // Soon after start-up the clock may read less than 10 s, and subtracting would panic.
+    let mut last_slow = Instant::now()
+        .checked_sub(Duration::from_secs(10))
+        .unwrap_or_else(Instant::now);
     while !stop.load(Ordering::Relaxed) {
         let w = want.load(Ordering::Relaxed);
         (snap.time, snap.weekday, snap.day, snap.month_day) = sys::clock();
@@ -699,7 +702,9 @@ mod win {
         reader.LoadAsync(size).ok()?.join().ok()?;
         let mut bytes = vec![0u8; size as usize];
         reader.ReadBytes(&mut bytes).ok()?;
-        image::load_from_memory(&bytes).ok().map(|i| i.to_rgb8())
+        misterhub_device::imaging::decode(&bytes)
+            .ok()
+            .map(|i| i.to_rgb8())
     }
 }
 

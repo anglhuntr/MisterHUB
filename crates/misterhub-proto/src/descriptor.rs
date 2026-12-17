@@ -15,6 +15,9 @@ pub fn parse(desc: &[u8]) -> BTreeMap<u8, ReportSizes> {
     let mut bits: BTreeMap<u8, [u32; 3]> = BTreeMap::new();
     let (mut size, mut count, mut id) = (0u32, 0u32, 0u8);
     let mut stack: Vec<(u32, u32, u8)> = Vec::new();
+    let add = |total: &mut u32, size: u32, count: u32| {
+        *total = total.saturating_add(size.saturating_mul(count));
+    };
     let mut i = 0;
     while i < desc.len() {
         let prefix = desc[i];
@@ -42,9 +45,10 @@ pub fn parse(desc: &[u8]) -> BTreeMap<u8, ReportSizes> {
                     (size, count, id) = s;
                 }
             }
-            0x80 => bits.entry(id).or_default()[0] += size * count, // Input
-            0x90 => bits.entry(id).or_default()[1] += size * count, // Output
-            0xB0 => bits.entry(id).or_default()[2] += size * count, // Feature
+            // Saturating: the numbers come from the device, and odd ones mustn't overflow.
+            0x80 => add(&mut bits.entry(id).or_default()[0], size, count), // Input
+            0x90 => add(&mut bits.entry(id).or_default()[1], size, count), // Output
+            0xB0 => add(&mut bits.entry(id).or_default()[2], size, count), // Feature
             _ => {}
         }
         i += 1 + n;
