@@ -402,7 +402,9 @@ config or typing and starting things.
 - Plugins written in JavaScript need Node.js 20 or newer. MisterHUB uses the one on `PATH`, or
   fetches the official Node.js for Windows from nodejs.org when you ask (Plugins > Get Node.js),
   checks it against the published checksums, and keeps only `node.exe` in
-  `%LOCALAPPDATA%\MisterHUB\node`.
+  `%LOCALAPPDATA%\MisterHUB\node`. The checksum list must carry a valid signature by one of
+  the Node.js releasers' keys, which are built into MisterHUB, so a tampered nodejs.org
+  can't slip in another program. If Node.js adds a releaser, a newer MisterHUB knows their key.
 - Plugins are programs and run as you: add only ones you trust. Each one is stopped with
   MisterHUB, and restarted (up to three times a minute) if it stops by itself.
 - Older plugins that run as a web page (`CodePath` of an `.html` file) run in a hidden

@@ -849,7 +849,7 @@
     "Its settings stay, in case you add it back.": "再び追加したときのために、設定は残ります。",
     "Removing {0}…": "{0} を削除しています…",
     "Get Node.js?": "Node.js を入手しますか?",
-    "Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums published there, and keeps just node.exe in its own folder. Nothing is installed in Windows.": "JavaScript で書かれたプラグインには Node.js が必要です。MisterHUB は Windows 用の公式 Node.js 24 を nodejs.org からダウンロードし (約 30 MB)、そこで公開されているチェックサムで検証して、node.exe だけを専用フォルダーに保存します。Windows には何もインストールされません。",
+    "Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums the Node.js team signed, and keeps just node.exe in its own folder. Nothing is installed in Windows.": "JavaScript で書かれたプラグインには Node.js が必要です。MisterHUB は Windows 用の公式 Node.js 24 を nodejs.org からダウンロードし (約 30 MB)、Node.js チームが署名したチェックサムで検証して、node.exe だけを専用フォルダーに保存します。Windows には何もインストールされません。",
     "Node.js {0} is ready.": "Node.js {0} の準備ができました。",
     "Stream Deck plugins for keys, the dial and the knobs": "キー、ダイヤル、ノブ用の Stream Deck プラグイン",
     "MisterHUB isn’t running, so plugins don’t run either. They start with it.": "MisterHUB が実行されていないため、プラグインも実行されていません。プラグインは MisterHUB と一緒に起動します。",

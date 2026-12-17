@@ -1,0 +1,2 @@
+# Signed by Node.js's releasers: the bytes must not change, line endings included.
+crates/misterhub-daemon/src/plugins/testdata/* -text

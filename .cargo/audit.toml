@@ -1,0 +1,15 @@
+# Advisories reviewed and found not to apply to MisterHUB (cargo audit reads this file).
+# All three come with `pgp`, which the Windows build uses only to check the signature on
+# nodejs.org's checksums: public keys and public data, no secrets, nothing decrypted.
+[advisories]
+ignore = [
+    # rsa: Marvin attack, a timing side channel that recovers a private key while it
+    # decrypts. MisterHUB holds no private keys and never decrypts.
+    "RUSTSEC-2023-0071",
+    # crypto-bigint: operations meant to take constant time don't. That matters only when
+    # the numbers are secret; ours are public keys and signatures.
+    "RUSTSEC-2026-0387",
+    # curve25519-dalek: a bug in the AVX-512 backend, which is only built by nightly Rust.
+    # MisterHUB is built with stable Rust.
+    "RUSTSEC-2026-0620",
+]

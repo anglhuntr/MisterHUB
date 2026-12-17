@@ -849,7 +849,7 @@
     "Its settings stay, in case you add it back.": "它的设置会保留，以便你重新添加。",
     "Removing {0}…": "正在移除 {0}…",
     "Get Node.js?": "获取 Node.js？",
-    "Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums published there, and keeps just node.exe in its own folder. Nothing is installed in Windows.": "用 JavaScript 编写的插件需要 Node.js。MisterHUB 会从 nodejs.org 下载官方的 Windows 版 Node.js 24（约 30 MB），用该网站公布的校验和进行验证，并且只在自己的文件夹中保留 node.exe。不会在 Windows 中安装任何东西。",
+    "Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums the Node.js team signed, and keeps just node.exe in its own folder. Nothing is installed in Windows.": "用 JavaScript 编写的插件需要 Node.js。MisterHUB 会从 nodejs.org 下载官方的 Windows 版 Node.js 24（约 30 MB），用 Node.js 团队签名的校验和进行验证，并且只在自己的文件夹中保留 node.exe。不会在 Windows 中安装任何东西。",
     "Node.js {0} is ready.": "Node.js {0} 已就绪。",
     "Stream Deck plugins for keys, the dial and the knobs": "用于按键、转盘和旋钮的 Stream Deck 插件",
     "MisterHUB isn’t running, so plugins don’t run either. They start with it.": "MisterHUB 未运行，因此插件也不会运行。插件会随 MisterHUB 一起启动。",

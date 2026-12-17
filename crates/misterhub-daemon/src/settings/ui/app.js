@@ -4234,7 +4234,7 @@ function pluginsPanel() {
   const getNode = async (btn) => {
     const ok = await modal({
       title: 'Get Node.js?',
-      text: 'Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums published there, and keeps just node.exe in its own folder. Nothing is installed in Windows.',
+      text: 'Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums the Node.js team signed, and keeps just node.exe in its own folder. Nothing is installed in Windows.',
       buttons: [{ label: 'Cancel', value: false }, { label: 'Download', value: true, kind: 'primary' }],
     });
     if (!ok) return;

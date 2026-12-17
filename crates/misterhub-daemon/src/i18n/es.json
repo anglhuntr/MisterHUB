@@ -849,7 +849,7 @@
     "Its settings stay, in case you add it back.": "Sus ajustes se conservan, por si lo vuelves a añadir.",
     "Removing {0}…": "Quitando {0}…",
     "Get Node.js?": "¿Descargar Node.js?",
-    "Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums published there, and keeps just node.exe in its own folder. Nothing is installed in Windows.": "Los plugins escritos en JavaScript necesitan Node.js. MisterHUB descarga el Node.js 24 oficial para Windows desde nodejs.org (unos 30 MB), lo comprueba con las sumas de verificación publicadas allí y guarda solo node.exe en su propia carpeta. No se instala nada en Windows.",
+    "Plugins written in JavaScript need Node.js. MisterHUB downloads the official Node.js 24 for Windows from nodejs.org (about 30 MB), checks it against the checksums the Node.js team signed, and keeps just node.exe in its own folder. Nothing is installed in Windows.": "Los plugins escritos en JavaScript necesitan Node.js. MisterHUB descarga el Node.js 24 oficial para Windows desde nodejs.org (unos 30 MB), lo comprueba con las sumas de verificación firmadas por el equipo de Node.js y guarda solo node.exe en su propia carpeta. No se instala nada en Windows.",
     "Node.js {0} is ready.": "Node.js {0} está listo.",
     "Stream Deck plugins for keys, the dial and the knobs": "Plugins de Stream Deck para teclas, el dial y las perillas",
     "MisterHUB isn’t running, so plugins don’t run either. They start with it.": "MisterHUB no se está ejecutando, así que los plugins tampoco. Se inician con él.",

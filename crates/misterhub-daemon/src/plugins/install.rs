@@ -189,8 +189,60 @@ pub fn fetch_node() -> anyhow::Result<(PathBuf, String)> {
     )
 }
 
-/// Download the official Node.js 24 for Windows from nodejs.org, check it against the
-/// checksums published beside it, and keep just `node.exe` in [`own_node`]'s place.
+/// The public keys of Node.js's releasers, as the Node.js README lists them under "Release
+/// keys" and github.com/nodejs/release-keys publishes them. When Node.js adds a releaser,
+/// add their key here.
+#[cfg(windows)]
+const NODE_KEYS: [&str; 8] = [
+    include_str!("node-keys/5BE8A3F6C8A5C01D106C0AD820B1A390B168D356.asc"), // Antoine du Hamel
+    include_str!("node-keys/DD792F5973C6DE52C432CBDAC77ABFA00DDBF2B7.asc"), // Juan José Arboleda
+    include_str!("node-keys/F97B429D4DB00B9643F6A4C645D265CD0412B8B5.asc"), // Marco Ippolito
+    include_str!("node-keys/890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4.asc"), // Rafael Gonzaga
+    include_str!("node-keys/C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C.asc"), // Richard Lau
+    include_str!("node-keys/108F52B48DB57BB0CC439B2997B01419BD92F80A.asc"), // Ruy Adorno
+    include_str!("node-keys/655F3B5C1FB3FA8D1A0CA6BDE4A7D232B936D2FD.asc"), // Stewart X Addison
+    include_str!("node-keys/A363A499291CBBC940DD62E41F10027AF002F8B0.asc"), // Ulises Gascón
+];
+
+/// Check that `sig` (SHASUMS256.txt.sig) is a good signature over `sums` by one of Node.js's
+/// releasers: their main key, or a signing subkey their main key vouches for.
+#[cfg(windows)]
+fn node_signed(sums: &[u8], sig: &[u8]) -> anyhow::Result<()> {
+    use pgp::composed::{Deserializable, DetachedSignature, SignedPublicKey};
+    use pgp::packet::SignatureType;
+
+    let sig = DetachedSignature::from_bytes(sig)
+        .map_err(|e| anyhow::anyhow!("nodejs.org's signature can't be read: {e}"))?;
+    for armored in NODE_KEYS {
+        let Ok((key, _)) = SignedPublicKey::from_string(armored) else {
+            continue;
+        };
+        if key.verify_bindings().is_err() {
+            continue;
+        }
+        if sig.verify(&key, sums).is_ok() {
+            return Ok(());
+        }
+        for sub in &key.public_subkeys {
+            let signing = sub
+                .signatures
+                .iter()
+                .all(|s| s.typ() == Some(SignatureType::SubkeyBinding))
+                && sub.signatures.iter().any(|s| s.key_flags().sign());
+            if signing && sig.verify(sub, sums).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    bail!(
+        "nodejs.org's checksums aren't signed by a Node.js releaser MisterHUB knows, so nothing \
+         was downloaded. If Node.js has a new releaser, a newer MisterHUB will know them."
+    )
+}
+
+/// Download the official Node.js 24 for Windows from nodejs.org, check that its checksum list
+/// is signed by a Node.js releaser and that the download matches it, and keep just `node.exe`
+/// in [`own_node`]'s place.
 #[cfg(windows)]
 pub fn fetch_node() -> anyhow::Result<(PathBuf, String)> {
     let dest = own_node().context("%LOCALAPPDATA% is not set")?;
@@ -203,8 +255,13 @@ pub fn fetch_node() -> anyhow::Result<(PathBuf, String)> {
     std::fs::create_dir_all(&tmp)?;
     let result = (|| {
         let sums_file = tmp.join("SHASUMS256.txt");
+        let sig_file = tmp.join("SHASUMS256.txt.sig");
         download(&format!("{base}SHASUMS256.txt"), &sums_file)?;
-        let sums = std::fs::read_to_string(&sums_file)?;
+        download(&format!("{base}SHASUMS256.txt.sig"), &sig_file)?;
+        // Read once: the bytes checked are the bytes used.
+        let sums = std::fs::read(&sums_file)?;
+        node_signed(&sums, &std::fs::read(&sig_file)?)?;
+        let sums = String::from_utf8(sums).context("nodejs.org's checksum list isn't text")?;
         let suffix = format!("-win-{arch}.zip");
         let (hash, name) = sums
             .lines()
@@ -300,5 +357,48 @@ mod tests {
         assert!(!dir.with_file_name("evil.txt").exists());
         assert!(Package::from_bytes(zip_of(&[("x.txt", b"x")]), 0).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn every_node_key_reads_and_is_self_consistent() {
+        use pgp::composed::{Deserializable, SignedPublicKey};
+        use pgp::types::KeyDetails;
+        // The fingerprints the Node.js README lists, in NODE_KEYS' order.
+        let listed = [
+            "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356",
+            "DD792F5973C6DE52C432CBDAC77ABFA00DDBF2B7",
+            "F97B429D4DB00B9643F6A4C645D265CD0412B8B5",
+            "890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4",
+            "C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C",
+            "108F52B48DB57BB0CC439B2997B01419BD92F80A",
+            "655F3B5C1FB3FA8D1A0CA6BDE4A7D232B936D2FD",
+            "A363A499291CBBC940DD62E41F10027AF002F8B0",
+        ];
+        for (armored, want) in NODE_KEYS.iter().zip(listed) {
+            let (key, _) = SignedPublicKey::from_string(armored).unwrap();
+            key.verify_bindings().unwrap();
+            assert_eq!(format!("{:X}", key.fingerprint()), want);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn node_checksums_need_a_releasers_signature() {
+        // nodejs.org/dist/latest-v24.x/ on 2026-12-17 (v24.24.0).
+        let sums = include_bytes!("testdata/SHASUMS256.txt");
+        let sig = include_bytes!("testdata/SHASUMS256.txt.sig");
+        node_signed(sums, sig).unwrap();
+        // One changed checksum.
+        let mut forged = sums.to_vec();
+        let at = forged.iter().position(|b| b.is_ascii_hexdigit()).unwrap();
+        forged[at] = if forged[at] == b'0' { b'1' } else { b'0' };
+        assert!(node_signed(&forged, sig).is_err());
+        // Line endings changed: still not the signed bytes.
+        let crlf = String::from_utf8_lossy(sums).replace('\n', "\r\n");
+        assert!(node_signed(crlf.as_bytes(), sig).is_err());
+        // No signature, or not a signature.
+        assert!(node_signed(sums, b"").is_err());
+        assert!(node_signed(sums, sums).is_err());
     }
 }
