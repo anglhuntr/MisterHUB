@@ -90,6 +90,12 @@ pub fn export(profiles: &[Json], config_dir: &Path, dest: &Path) -> anyhow::Resu
                 notes.push(line);
             }
         }
+        let tabler = "Some keys use Tabler icons: on the other PC, get them in Settings \
+                      (a key\u{2019}s Icon \u{203a} Choose)"
+            .to_owned();
+        if uses_tabler(p) && !notes.contains(&tabler) {
+            notes.push(tabler);
+        }
     }
     if let Some(e) = err {
         return Err(e);
@@ -103,6 +109,16 @@ pub fn export(profiles: &[Json], config_dir: &Path, dest: &Path) -> anyhow::Resu
     )?;
     zip.finish()?;
     Ok(notes)
+}
+
+fn uses_tabler(v: &Json) -> bool {
+    match v {
+        Json::Object(m) => m.iter().any(|(k, x)| {
+            (k == "icon" && x.as_str().is_some_and(|s| s.starts_with("tabler"))) || uses_tabler(x)
+        }),
+        Json::Array(a) => a.iter().any(uses_tabler),
+        _ => false,
+    }
 }
 
 fn find_plugin(v: &Json) -> Option<String> {
@@ -252,12 +268,14 @@ mod tests {
             json!({ "name": "Work", "keys": [
                 { "key": 0, "image": "pics/cat.png", "action": { "profile": "Play" } },
                 { "key": 1, "image": "pics/cat.png", "toggle": { "image": "pics/gone.png" } },
+                { "key": 2, "icon": "mute", "looks": [{ "when": "muted", "icon": "tabler:x" }] },
             ], "dial": { "screen": "clock" } }),
             json!({ "name": "Play", "dial": { "screen": "pics/cat.png" } }),
         ];
         let file = root.join("out.misterhub");
         let notes = export(&profiles, &a, &file).unwrap();
         assert!(notes.iter().any(|n| n.contains("gone.png")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("Tabler")), "{notes:?}");
         let got = import(&file, &b, &["play".to_owned()]).unwrap();
         let p = &got.profiles;
         assert_eq!(p[0]["name"], "Work");

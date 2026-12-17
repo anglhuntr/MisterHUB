@@ -187,6 +187,22 @@ impl State {
         if cmd == "close" {
             return true;
         }
+        if cmd == "getIconPack" {
+            // A download, like Node.js below.
+            let proxy = self.proxy.clone();
+            let dir = self.config_dir();
+            std::thread::spawn(move || {
+                let (ok, value) = match crate::icons::download_pack(&dir) {
+                    Ok(()) => (true, icon_list(&dir)),
+                    Err(e) => (false, Json::String(format!("{e:#}"))),
+                };
+                if !ok {
+                    log!("settings: getting Tabler Icons failed: {}", value);
+                }
+                let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
+            });
+            return false;
+        }
         if cmd == "getNode" {
             // A download: answered from another thread when it's done.
             let proxy = self.proxy.clone();
@@ -205,6 +221,7 @@ impl State {
         }
         let result = match cmd {
             "load" => self.load(),
+            "icons" => Ok(icon_list(&self.config_dir())),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
             "windows" => Ok(open_apps()),
@@ -228,7 +245,7 @@ impl State {
                 let t = crate::temps::now();
                 Ok(json!({ "cpu": t.cpu.map(f32::round), "gpu": t.gpu.map(f32::round) }))
             }
-            "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg"])),
+            "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg", "gif"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
             "importProfiles" => self.import_profiles(window, args),
@@ -507,6 +524,32 @@ impl State {
     }
 }
 
+/// The icons for the icon picker: the common ones, and Tabler's when its pack is here.
+fn icon_list(config_dir: &Path) -> Json {
+    use crate::icons::{self, COMMON};
+    let dir = icons::pack_dir(config_dir);
+    let names = |css: &str| -> Json {
+        std::fs::read_to_string(dir.join(css)).map_or(Json::Null, |text| {
+            icons::names_in_css(&text)
+                .into_iter()
+                .map(|(n, c)| json!([n, format!("{:X}", c as u32)]))
+                .collect()
+        })
+    };
+    let installed = icons::pack_installed(config_dir);
+    json!({
+        "common": COMMON
+            .iter()
+            .map(|c| json!({ "name": c.name, "windows": format!("{:X}", c.windows), "tabler": c.tabler }))
+            .collect::<Vec<_>>(),
+        "installed": installed,
+        "version": icons::TABLER_VERSION,
+        "size": icons::pack_size(),
+        "outline": if installed { names("tabler-icons.min.css") } else { Json::Null },
+        "filled": if installed { names("tabler-icons-filled.min.css") } else { Json::Null },
+    })
+}
+
 fn kind_name(m: misterhub_proto::Model) -> &'static str {
     use misterhub_proto::Model;
     match m {
@@ -545,6 +588,14 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
             },
             None => return status(400),
         },
+        // The Tabler fonts, for drawing their icons in the page.
+        "/icons/tabler-icons.ttf" | "/icons/tabler-icons-filled.ttf" => {
+            let name = uri.path().trim_start_matches("/icons/");
+            match std::fs::read(crate::icons::pack_dir(config_dir).join(name)) {
+                Ok(bytes) => (bytes.into(), "font/ttf"),
+                Err(_) => return status(404),
+            }
+        }
         "/cover" => match live::cover() {
             Some(jpeg) => (jpeg.into(), "image/jpeg"),
             None => return status(404),
@@ -556,7 +607,8 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
         .header(
             header::CONTENT_SECURITY_POLICY,
             "default-src 'self'; img-src 'self' data: http://mhplugin.localhost; \
-             style-src 'self' 'unsafe-inline'; frame-src http://mhplugin.localhost",
+             style-src 'self' 'unsafe-inline'; font-src 'self'; \
+             frame-src http://mhplugin.localhost",
         )
         .header(header::CACHE_CONTROL, "no-store")
         .body(body)
@@ -577,6 +629,7 @@ fn image_file(config_dir: &Path, p: &str) -> Option<(Vec<u8>, &'static str)> {
     let mime = match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
         _ => return None,
     };
     std::fs::read(&path).ok().map(|b| (b, mime))

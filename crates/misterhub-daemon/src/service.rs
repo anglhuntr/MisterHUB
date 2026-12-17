@@ -30,7 +30,7 @@ use crate::gestures::{Binding, Control as Pressable, Gestures};
 use crate::live::Sampler;
 use crate::log;
 use crate::plugins::deck::{Deck, Place};
-use crate::render::{Renderer, View};
+use crate::render::{Face, Picture, Renderer, View, load_picture};
 use misterhub_proto::packet::m0::ALL_LEDS;
 use serde_json::{Value as Json, json};
 
@@ -101,6 +101,23 @@ struct Attached {
     leds_before: Option<LedState>,
     /// LED module: the status light on show, if one is (otherwise the profile's lighting).
     status: Option<StatusLook>,
+    /// Keypad and dial: animated pictures playing on it.
+    anims: Vec<Anim>,
+}
+
+/// An animated picture playing on a key or the dial: its frames, ready to send, and how long
+/// each shows.
+struct Anim {
+    at: AnimAt,
+    frames: Vec<(Vec<u8>, Duration)>,
+    frame: usize,
+    due: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnimAt {
+    Key(u8),
+    Dial,
 }
 
 /// How a status light makes an LED module look.
@@ -219,9 +236,17 @@ pub struct Service {
     screen_level: Option<u8>,
     /// Toggle keys in their second state: profile name and key.
     toggled: std::collections::HashSet<(String, u8)>,
+    /// For each key of the active profile, which of its `looks` holds now.
+    looks: [Option<usize>; 15],
     /// The `timer` action's countdown.
     countdown: Countdown,
     mods: Vec<Attached>,
+}
+
+/// The renderer for `cfg`, with the icon fonts there are beside `config_path`.
+fn renderer_for(cfg: &Config, config_path: &Path) -> anyhow::Result<Renderer> {
+    let dir = config_path.parent().unwrap_or(Path::new("."));
+    Ok(Renderer::new(cfg.font.as_deref())?.with_icons(crate::icons::Icons::load(dir)))
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -230,7 +255,7 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 
 impl Service {
     pub fn new(cfg: Config, config_path: PathBuf) -> anyhow::Result<Self> {
-        let renderer = Renderer::new(cfg.font.as_deref())?;
+        let renderer = renderer_for(&cfg, &config_path)?;
         let active = cfg.start_profile();
         let deck = Deck::new(&config_path);
         Ok(Self {
@@ -259,6 +284,7 @@ impl Service {
             asleep: false,
             screen_level: None,
             toggled: Default::default(),
+            looks: [None; 15],
             countdown: Countdown::default(),
             mods: Vec::new(),
         })
@@ -314,6 +340,7 @@ impl Service {
             self.sync_api(&ctl.api_commands);
             let places = self.deck.tick();
             self.redraw_places(&places);
+            self.tick_anims();
             while let Ok(cmd) = ctl.commands.try_recv() {
                 self.command(cmd, &ctl.status);
             }
@@ -416,7 +443,7 @@ impl Service {
     fn reload(&mut self, status: &Sender<Status>) {
         self.config_mtime = mtime(&self.config_path);
         let loaded = Config::load(&self.config_path)
-            .and_then(|cfg| Ok((Renderer::new(cfg.font.as_deref())?, cfg)));
+            .and_then(|cfg| Ok((renderer_for(&cfg, &self.config_path)?, cfg)));
         match loaded {
             Ok((renderer, cfg)) => {
                 let keep = self.profile().name.clone();
@@ -474,8 +501,12 @@ impl Service {
                 shown_dial: None,
                 leds_before: None,
                 status: None,
+                anims: Vec::new(),
             };
             log!("connected: {}", a.label());
+            if a.module.model == Model::Keypad15 {
+                self.settle_looks();
+            }
             if let Err(e) = self.setup(&mut a) {
                 log!("setting up {}: {e:#}", a.label());
                 // The module wouldn't take it: let go, and start afresh on the next scan.
@@ -489,6 +520,7 @@ impl Service {
     }
 
     fn setup_all(&mut self) {
+        self.settle_looks();
         self.want_live();
         self.deck.show(&self.cfg.profiles[self.active]);
         let mut mods = std::mem::take(&mut self.mods);
@@ -512,6 +544,8 @@ impl Service {
         let m = &a.module;
         match m.model {
             Model::Keypad15 => {
+                a.anims.clear();
+                let m = &a.module;
                 m.set_host_mode(true)?;
                 m.set_backlight(self.screen_level.or(p.keypad.backlight).unwrap_or(100))?;
                 let screen = match &p.keypad.screen {
@@ -535,6 +569,8 @@ impl Service {
                 }
             }
             Model::DialEncoder => {
+                a.anims.clear();
+                let m = &a.module;
                 m.set_host_mode(true)?;
                 m.set_backlight(self.screen_level.or(p.dial.backlight).unwrap_or(100))?;
                 a.shown_dial = None;
@@ -544,9 +580,11 @@ impl Service {
                 match &p.dial.screen {
                     Some(Screen::Live(kind)) => self.draw_dial(a, &self.view(*kind, true, None))?,
                     Some(Screen::Image(path)) => {
-                        let img = imaging::load(path)
-                            .with_context(|| format!("loading {}", path.display()))?;
-                        self.send_dial(a, &img)?;
+                        let frames = match load_picture(path, imaging::DIAL_SCREEN)? {
+                            Picture::Still(img) => vec![(img, Duration::ZERO)],
+                            Picture::Moving(frames) => frames,
+                        };
+                        self.show_frames(a, AnimAt::Dial, frames)?;
                     }
                     None => {
                         let black = DynamicImage::ImageRgb8(image::RgbImage::new(240, 240));
@@ -780,6 +818,7 @@ impl Service {
 
     /// Draw `key` as it should look now: its message, live reading or face.
     fn draw_key(&self, a: &mut Attached, key: u8) -> anyhow::Result<()> {
+        a.anims.retain(|x| x.at != AnimAt::Key(key));
         let p = self.profile();
         if let Some(m) = &self.messages[key as usize] {
             let face =
@@ -799,8 +838,14 @@ impl Service {
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false, Some(key))),
             None => {
-                let face = key_face(&self.renderer, p, key, self.is_toggled(key))?;
-                self.send_key(a, key, &face)
+                let frames = key_frames(
+                    &self.renderer,
+                    p,
+                    key,
+                    self.is_toggled(key),
+                    self.looks[key as usize],
+                )?;
+                self.show_frames(a, AnimAt::Key(key), frames)
             }
         }
     }
@@ -1036,46 +1081,159 @@ impl Service {
     }
 
     fn send_key(&self, a: &Attached, key: u8, img: &DynamicImage) -> anyhow::Result<()> {
-        // Fill the square first, so a picture that isn't square turns as it will be shown.
-        let square = img.resize_to_fill(imaging::KEY.0, imaging::KEY.1, FilterType::Lanczos3);
-        let jpeg = imaging::to_jpeg(&self.upright(&square), imaging::KEY, JPEG_QUALITY)?;
-        a.module.show_key_jpeg(key, &jpeg)?;
+        a.module
+            .show_key_jpeg(key, &self.jpeg(img, imaging::KEY)?)?;
         Ok(())
     }
 
     fn send_dial(&self, a: &Attached, img: &DynamicImage) -> anyhow::Result<()> {
-        let (w, h) = imaging::DIAL_SCREEN;
-        let square = img.resize_to_fill(w, h, FilterType::Lanczos3);
-        let jpeg = imaging::to_jpeg(&self.upright(&square), imaging::DIAL_SCREEN, JPEG_QUALITY)?;
-        a.module.show_screen_jpeg(&jpeg)?;
+        a.module
+            .show_screen_jpeg(&self.jpeg(img, imaging::DIAL_SCREEN)?)?;
         Ok(())
+    }
+
+    /// A key or dial picture as the module takes it: square, upright, JPEG.
+    fn jpeg(&self, img: &DynamicImage, (w, h): (u32, u32)) -> anyhow::Result<Vec<u8>> {
+        // Fill the square first, so a picture that isn't square turns as it will be shown.
+        let square = img.resize_to_fill(w, h, FilterType::Lanczos3);
+        Ok(imaging::to_jpeg(
+            &self.upright(&square),
+            (w, h),
+            JPEG_QUALITY,
+        )?)
+    }
+
+    /// Show the first of `frames` at `at`; when there are more, play them.
+    fn show_frames(
+        &self,
+        a: &mut Attached,
+        at: AnimAt,
+        frames: Vec<(DynamicImage, Duration)>,
+    ) -> anyhow::Result<()> {
+        let size = match at {
+            AnimAt::Key(_) => imaging::KEY,
+            AnimAt::Dial => imaging::DIAL_SCREEN,
+        };
+        let mut ready = Vec::with_capacity(frames.len());
+        for (img, delay) in &frames {
+            ready.push((self.jpeg(img, size)?, *delay));
+        }
+        let Some((first, delay)) = ready.first() else {
+            return Ok(());
+        };
+        match at {
+            AnimAt::Key(k) => a.module.show_key_jpeg(k, first)?,
+            AnimAt::Dial => a.module.show_screen_jpeg(first)?,
+        }
+        if ready.len() > 1 {
+            a.anims.push(Anim {
+                at,
+                due: Instant::now() + *delay,
+                frames: ready,
+                frame: 0,
+            });
+        }
+        Ok(())
+    }
+
+    /// Show the next frame of each animation that's due. One a module won't take stops.
+    fn tick_anims(&mut self) {
+        let now = Instant::now();
+        for a in &mut self.mods {
+            let mut failed = Vec::new();
+            for (i, anim) in a.anims.iter_mut().enumerate() {
+                if now < anim.due {
+                    continue;
+                }
+                // A message is on the key: wait under it.
+                if let AnimAt::Key(k) = anim.at
+                    && self.messages[k as usize].is_some()
+                {
+                    anim.due = now + Duration::from_millis(200);
+                    continue;
+                }
+                anim.frame = (anim.frame + 1) % anim.frames.len();
+                let (jpeg, delay) = &anim.frames[anim.frame];
+                let sent = match anim.at {
+                    AnimAt::Key(k) => a.module.show_key_jpeg(k, jpeg),
+                    AnimAt::Dial => a.module.show_screen_jpeg(jpeg),
+                };
+                if let Err(e) = sent {
+                    log!("animating on {}: {e}", a.module.model.name());
+                    failed.push(i);
+                    continue;
+                }
+                // Keep time, unless the hub fell far behind.
+                anim.due = if now.duration_since(anim.due) > *delay {
+                    now + *delay
+                } else {
+                    anim.due + *delay
+                };
+            }
+            for i in failed.into_iter().rev() {
+                a.anims.remove(i);
+            }
+        }
     }
 
     /// Redraw live keys and screens whose reading changed (or all of them, with `force`).
     /// Show the status lights that apply now, and the profile's lighting where none does.
+    /// Whether `w` holds now.
+    fn fact(&self, w: When) -> bool {
+        match w {
+            When::Always => true,
+            When::Muted => self.current_volume().is_some_and(|(_, m)| m),
+            When::MicMuted => self
+                .runner
+                .volume()
+                .and_then(|v| v.mic_get().ok())
+                .is_some_and(|(_, m)| m),
+            When::MicInUse => crate::in_use::now(crate::in_use::Device::Microphone),
+            When::CameraInUse => crate::in_use::now(crate::in_use::Device::Camera),
+            When::Playing => self.live.get().media.as_ref().is_some_and(|m| m.playing),
+            When::TimerRunning => self.countdown.ends.is_some(),
+            When::TimerDone => self.countdown.just_done(),
+        }
+    }
+
+    /// Which look each key of the active profile has now, by the facts in `facts` (worked out
+    /// as needed). The keys whose look changed.
+    fn looks_now(
+        &self,
+        facts: &mut std::collections::HashMap<When, bool>,
+    ) -> Vec<(u8, Option<usize>)> {
+        let mut changed = Vec::new();
+        for k in self.profile().keys.iter().filter(|k| !k.looks.is_empty()) {
+            let now = k.look_holding(|w| *facts.entry(w).or_insert_with(|| self.fact(w)));
+            if k.key < 15 && now != self.looks[k.key as usize] {
+                changed.push((k.key, now));
+            }
+        }
+        changed
+    }
+
+    /// Work out every key's look afresh, before the profile is drawn.
+    fn settle_looks(&mut self) {
+        self.looks = [None; 15];
+        for (key, look) in self.looks_now(&mut Default::default()) {
+            self.looks[key as usize] = look;
+        }
+    }
+
     fn refresh_status(&mut self) {
-        if self.asleep
-            || (self.cfg.status_lights.is_empty() && self.mods.iter().all(|a| a.status.is_none()))
-        {
+        if self.asleep {
             return;
         }
         let mut facts: std::collections::HashMap<When, bool> = Default::default();
-        let mut holds = |w: When, this: &Self| -> bool {
-            *facts.entry(w).or_insert_with(|| match w {
-                When::Always => true,
-                When::Muted => this.current_volume().is_some_and(|(_, m)| m),
-                When::MicMuted => this
-                    .runner
-                    .volume()
-                    .and_then(|v| v.mic_get().ok())
-                    .is_some_and(|(_, m)| m),
-                When::MicInUse => crate::in_use::now(crate::in_use::Device::Microphone),
-                When::CameraInUse => crate::in_use::now(crate::in_use::Device::Camera),
-                When::Playing => this.live.get().media.as_ref().is_some_and(|m| m.playing),
-                When::TimerRunning => this.countdown.ends.is_some(),
-                When::TimerDone => this.countdown.just_done(),
-            })
-        };
+        for (key, look) in self.looks_now(&mut facts) {
+            self.looks[key as usize] = look;
+            self.redraw_key(key);
+        }
+        if self.cfg.status_lights.is_empty() && self.mods.iter().all(|a| a.status.is_none()) {
+            return;
+        }
+        let mut holds =
+            |w: When, this: &Self| -> bool { *facts.entry(w).or_insert_with(|| this.fact(w)) };
         let mut wanted: Vec<(usize, Option<StatusLook>)> = Vec::new();
         for (i, a) in self.mods.iter().enumerate() {
             if !matches!(a.module.model, Model::Base | Model::Knob3 | Model::Slider5) {
@@ -1585,57 +1743,55 @@ fn sample_view(kind: Live, dial: bool) -> View {
     }
 }
 
-/// The face of `key` under profile `p`. Live keys get made-up readings (for `--preview`; the
-/// service draws the real ones).
-pub fn key_face(
+/// The face of `key` under profile `p`, in its second state (`toggled`) and with look `look`
+/// holding: one frame, or an animated picture's frames with how long each shows. Live keys get
+/// made-up readings (for `--preview`; the service draws the real ones).
+pub fn key_frames(
     renderer: &Renderer,
     p: &Profile,
     key: u8,
     toggled: bool,
-) -> anyhow::Result<DynamicImage> {
+    look: Option<usize>,
+) -> anyhow::Result<Vec<(DynamicImage, Duration)>> {
     let b = p.key(key);
-    let second = b.and_then(|b| b.toggle.as_ref()).filter(|_| toggled);
+    let now = b.map(|b| b.look_now(toggled, look)).unwrap_or_default();
     let (bg, fg) = key_colors(p, key);
-    let (bg, fg) = (
-        second.and_then(|t| t.color).unwrap_or(bg),
-        second.and_then(|t| t.text_color).unwrap_or(fg),
-    );
+    let (bg, fg) = (now.color.unwrap_or(bg), now.text_color.unwrap_or(fg));
+    let still = |img: RgbImage| Ok(vec![(DynamicImage::ImageRgb8(img), Duration::ZERO)]);
     if b.is_some_and(|b| b.plugin.is_some()) {
-        return Ok(DynamicImage::ImageRgb8(renderer.key_face(
-            imaging::KEY,
-            bg,
-            None,
-            Some("Plugin"),
-            fg,
-        )));
+        return still(renderer.key_face(imaging::KEY, bg, None, Some("Plugin"), fg));
     }
     if let Some(kind) = b.and_then(|b| b.show) {
-        return Ok(DynamicImage::ImageRgb8(renderer.live_key(
-            imaging::KEY,
-            bg,
-            fg,
-            &sample_view(kind, false),
-        )));
+        return still(renderer.live_key(imaging::KEY, bg, fg, &sample_view(kind, false)));
     }
-    let image = match second
-        .and_then(|t| t.image.as_ref())
-        .or(b.and_then(|b| b.image.as_ref()))
-    {
-        Some(path) => {
-            Some(imaging::load(path).with_context(|| format!("loading {}", path.display()))?)
-        }
+    let picture = match now.image {
+        Some(path) => Some(load_picture(path, imaging::KEY)?),
         None => None,
     };
-    let label = second
-        .and_then(|t| t.label.as_deref())
-        .or(b.and_then(|b| b.label.as_deref()));
-    Ok(DynamicImage::ImageRgb8(renderer.key_face(
-        imaging::KEY,
-        bg,
-        image.as_ref(),
-        label,
-        fg,
-    )))
+    let face = |image: Option<&DynamicImage>| {
+        DynamicImage::ImageRgb8(renderer.face(
+            imaging::KEY,
+            &Face {
+                bg,
+                fg,
+                image,
+                fit: b.map(|b| b.image_fit).unwrap_or_default(),
+                icon: now.icon.and_then(|i| renderer.icons.glyph(i)),
+                icon_color: now.icon_color.unwrap_or(fg),
+                label: now.label,
+                position: b.and_then(|b| b.label_position),
+                size: b.and_then(|b| b.label_size),
+            },
+        ))
+    };
+    Ok(match picture {
+        None => vec![(face(None), Duration::ZERO)],
+        Some(Picture::Still(img)) => vec![(face(Some(&img)), Duration::ZERO)],
+        Some(Picture::Moving(frames)) => frames
+            .iter()
+            .map(|(img, delay)| (face(Some(img)), *delay))
+            .collect(),
+    })
 }
 
 /// What one input event means: turns act at once; presses and releases go through
@@ -1739,7 +1895,10 @@ pub fn preview(cfg: &Config, dir: &Path) -> anyhow::Result<()> {
             image::Rgb([90, 90, 90]),
         );
         for key in 0..15u8 {
-            let face = key_face(&renderer, p, key, false)?.to_rgb8();
+            let face = key_frames(&renderer, p, key, false, None)?
+                .swap_remove(0)
+                .0
+                .to_rgb8();
             let (col, row) = (key as u32 % 5, key as u32 / 5);
             image::imageops::overlay(
                 &mut sheet,

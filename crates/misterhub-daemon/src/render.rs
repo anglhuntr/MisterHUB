@@ -2,12 +2,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use anyhow::{Context, bail};
 use image::{DynamicImage, Rgb, RgbImage, imageops};
 
-use crate::config::Color;
+use crate::config::{Color, ImageFit, LabelPosition};
+use crate::icons::Icons;
 
 /// System fonts tried, in order, when the config names none.
 const DEFAULT_FONTS: &[&str] = &[
@@ -19,6 +21,40 @@ const DEFAULT_FONTS: &[&str] = &[
 
 pub struct Renderer {
     font: FontVec,
+    /// The icon fonts keys draw from.
+    pub icons: Icons,
+}
+
+/// Everything on a key face.
+pub struct Face<'a> {
+    pub bg: Color,
+    pub fg: Color,
+    pub image: Option<&'a DynamicImage>,
+    pub fit: ImageFit,
+    /// The font and character of the icon.
+    pub icon: Option<(&'a FontVec, char)>,
+    pub icon_color: Color,
+    pub label: Option<&'a str>,
+    /// Where the label goes; see [`crate::config::KeyBinding::label_position`].
+    pub position: Option<LabelPosition>,
+    /// The label's size in pixels, smaller only when it wouldn't fit.
+    pub size: Option<u8>,
+}
+
+impl Face<'_> {
+    pub fn plain(bg: Color, fg: Color) -> Self {
+        Face {
+            bg,
+            fg,
+            image: None,
+            fit: ImageFit::Fill,
+            icon: None,
+            icon_color: fg,
+            label: None,
+            position: None,
+            size: None,
+        }
+    }
 }
 
 /// What a live key or screen shows.
@@ -63,6 +99,66 @@ impl View {
     }
 }
 
+/// A picture from a file: a still, or an animated GIF's frames with how long each shows.
+pub enum Picture {
+    Still(DynamicImage),
+    Moving(Vec<(DynamicImage, Duration)>),
+}
+
+/// Frames past this many are left out of an animation.
+pub const MAX_FRAMES: usize = 300;
+/// The shortest a frame shows: the hub can't take pictures much faster.
+pub const MIN_FRAME: Duration = Duration::from_millis(60);
+
+/// Load the picture at `path`, scaled down (if it's larger) to just cover `size`, so an
+/// animation's frames stay small.
+pub fn load_picture(path: &Path, size: (u32, u32)) -> anyhow::Result<Picture> {
+    use image::AnimationDecoder;
+    let small = |img: DynamicImage| {
+        let (w, h) = (img.width().max(1), img.height().max(1));
+        let scale = (size.0 as f32 / w as f32).max(size.1 as f32 / h as f32);
+        if scale >= 1.0 {
+            img
+        } else {
+            let (nw, nh) = (
+                (w as f32 * scale).ceil() as u32,
+                (h as f32 * scale).ceil() as u32,
+            );
+            img.resize_exact(nw.max(1), nh.max(1), imageops::FilterType::Triangle)
+        }
+    };
+    let gif = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    if gif {
+        let file =
+            std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
+            .with_context(|| format!("reading {}", path.display()))?;
+        let mut frames = Vec::new();
+        for frame in decoder.into_frames().take(MAX_FRAMES) {
+            let frame = frame.with_context(|| format!("reading {}", path.display()))?;
+            let (n, d) = frame.delay().numer_denom_ms();
+            let ms = u64::from(n) / u64::from(d.max(1));
+            // As browsers do: a frame with no real delay shows for a tenth of a second.
+            let delay = if ms <= 10 {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_millis(ms).max(MIN_FRAME)
+            };
+            frames.push((small(DynamicImage::ImageRgba8(frame.into_buffer())), delay));
+        }
+        return Ok(match frames.len() {
+            0 => bail!("{} has no pictures in it", path.display()),
+            1 => Picture::Still(frames.remove(0).0),
+            _ => Picture::Moving(frames),
+        });
+    }
+    let img = misterhub_device::imaging::load(path)
+        .with_context(|| format!("loading {}", path.display()))?;
+    Ok(Picture::Still(small(img)))
+}
+
 const ACCENT: Rgb<u8> = Rgb([30, 136, 229]);
 const GREY: Color = Color([150, 154, 162]);
 
@@ -76,46 +172,117 @@ impl Renderer {
             if let Ok(bytes) = std::fs::read(p) {
                 let font = FontVec::try_from_vec(bytes)
                     .with_context(|| format!("{} is not a usable font", p.display()))?;
-                return Ok(Self { font });
+                return Ok(Self {
+                    font,
+                    icons: Icons::default(),
+                });
             }
         }
         bail!("no font found (tried {candidates:?}); set `font = ...` in the config")
     }
 
+    /// Use these icon fonts.
+    pub fn with_icons(mut self, icons: Icons) -> Self {
+        self.icons = icons;
+        self
+    }
+
     /// A key face: background colour, optional image (cropped to fill), optional label on top.
     pub fn key_face(
         &self,
-        (w, h): (u32, u32),
+        size: (u32, u32),
         bg: Color,
         image: Option<&DynamicImage>,
         label: Option<&str>,
         fg: Color,
     ) -> RgbImage {
-        let mut img = RgbImage::from_pixel(w, h, Rgb(bg.0));
-        if let Some(src) = image {
-            let fitted = src
-                .resize_to_fill(w, h, imageops::FilterType::Lanczos3)
-                .to_rgb8();
-            imageops::overlay(&mut img, &fitted, 0, 0);
+        self.face(
+            size,
+            &Face {
+                image,
+                label,
+                ..Face::plain(bg, fg)
+            },
+        )
+    }
+
+    /// A key face: background, picture, icon and label, laid out as `f` says.
+    pub fn face(&self, (w, h): (u32, u32), f: &Face) -> RgbImage {
+        let mut img = RgbImage::from_pixel(w, h, Rgb(f.bg.0));
+        if let Some(src) = f.image {
+            place_image(&mut img, src, f.fit);
         }
-        if let Some(text) = label.filter(|t| !t.trim().is_empty()) {
-            let pad = (w.min(h) / 12) as f32;
-            if image.is_some() {
-                // Darken the image under the label so the text stays readable.
-                for p in img.pixels_mut() {
-                    p.0 = p.0.map(|c| (c as u16 * 3 / 5) as u8);
+        let (wf, hf) = (w as f32, h as f32);
+        let pad = wf.min(hf) / 12.0;
+        let label = f.label.filter(|t| !t.trim().is_empty());
+        let position = f.position.unwrap_or(if f.icon.is_some() {
+            LabelPosition::Bottom
+        } else {
+            LabelPosition::Middle
+        });
+        // The part of the key the icon has: all of it, or what the label's band leaves.
+        let mut icon_area = (0.0, hf);
+        let mut middle_label = None;
+        if let Some(text) = label {
+            if position == LabelPosition::Middle {
+                if f.image.is_some() {
+                    // Darken the picture under the label so the text stays readable.
+                    darken(&mut img, 0, h);
                 }
+                middle_label = Some(text);
+            } else {
+                let max_px = f.size.map_or(18.0, f32::from);
+                let px = self.fit_px(text, wf - 2.0 * pad, hf * 0.45, max_px);
+                let band = (self.measure(text, px).1 + pad).ceil().min(hf);
+                let (y0, y1) = if position == LabelPosition::Top {
+                    icon_area = (band, hf);
+                    (0.0, band)
+                } else {
+                    icon_area = (0.0, hf - band);
+                    (hf - band, hf)
+                };
+                if f.image.is_some() {
+                    darken(&mut img, y0 as u32, y1 as u32);
+                }
+                self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, f.fg);
             }
-            self.draw_text_fit(
+        }
+        if let Some((font, ch)) = f.icon {
+            let (y0, y1) = icon_area;
+            let room = (wf - 2.0 * pad).min(y1 - y0 - pad);
+            let full = label.is_none() || middle_label.is_some();
+            let target = if full { room * 0.72 } else { room * 0.9 };
+            // Faint behind a label in the middle, so the text reads.
+            let alpha = if middle_label.is_some() { 0.35 } else { 1.0 };
+            draw_icon(
                 &mut img,
-                text,
-                w as f32 - 2.0 * pad,
-                h as f32 - 2.0 * pad,
-                40.0,
-                fg,
+                font,
+                ch,
+                (wf / 2.0, (y0 + y1) / 2.0),
+                target,
+                f.icon_color,
+                alpha,
             );
         }
+        if let Some(text) = middle_label {
+            let max_px = f.size.map_or(40.0, f32::from);
+            let px = self.fit_px(text, wf - 2.0 * pad, hf - 2.0 * pad, max_px);
+            self.draw_text_at(&mut img, text, wf / 2.0, hf / 2.0, px, f.fg);
+        }
         img
+    }
+
+    /// The largest size up to `max_px` at which `text` fits `max_w` × `max_h`.
+    fn fit_px(&self, text: &str, max_w: f32, max_h: f32, max_px: f32) -> f32 {
+        let mut px = max_px;
+        while px > 8.0 {
+            let (w, h) = self.measure(text, px);
+            if w <= max_w && h <= max_h {
+                break;
+            }
+            px -= 1.0;
+        }
+        px
     }
 
     /// The dial's volume screen: a ring filled clockwise from the top, the level in the middle.
@@ -319,14 +486,7 @@ impl Renderer {
         max_px: f32,
         fg: Color,
     ) {
-        let mut px = max_px;
-        while px > 8.0 {
-            let (w, h) = self.measure(text, px);
-            if w <= max_w && h <= max_h {
-                break;
-            }
-            px -= 1.0;
-        }
+        let px = self.fit_px(text, max_w, max_h, max_px);
         let (cx, cy) = (img.width() as f32 / 2.0, img.height() as f32 / 2.0);
         self.draw_text_at(img, text, cx, cy, px, fg);
     }
@@ -405,6 +565,75 @@ impl Renderer {
             baseline += line_h;
         }
     }
+}
+
+/// Put `src` on `img`: cut to fill it, or whole and centred. Transparent parts show what's
+/// under them.
+fn place_image(img: &mut RgbImage, src: &DynamicImage, fit: ImageFit) {
+    let (w, h) = img.dimensions();
+    let sized = match fit {
+        ImageFit::Fill => src.resize_to_fill(w, h, imageops::FilterType::Lanczos3),
+        ImageFit::Fit => src.resize(w, h, imageops::FilterType::Lanczos3),
+    }
+    .to_rgba8();
+    let (x0, y0) = (
+        (w.saturating_sub(sized.width())) / 2,
+        (h.saturating_sub(sized.height())) / 2,
+    );
+    for (x, y, p) in sized.enumerate_pixels() {
+        let [r, g, b, a] = p.0;
+        if a > 0 && x0 + x < w && y0 + y < h {
+            let under = img.get_pixel_mut(x0 + x, y0 + y);
+            *under = blend(*under, Rgb([r, g, b]), a as f32 / 255.0);
+        }
+    }
+}
+
+/// Darken rows `y0..y1`, under text.
+fn darken(img: &mut RgbImage, y0: u32, y1: u32) {
+    for (_, y, p) in img.enumerate_pixels_mut() {
+        if y >= y0 && y < y1 {
+            p.0 = p.0.map(|c| (c as u16 * 3 / 5) as u8);
+        }
+    }
+}
+
+/// Draw `ch` from `font` centred on `centre`, its larger side `size` pixels, in `color`.
+fn draw_icon(
+    img: &mut RgbImage,
+    font: &FontVec,
+    ch: char,
+    centre: (f32, f32),
+    size: f32,
+    color: Color,
+    alpha: f32,
+) {
+    let id = font.glyph_id(ch);
+    // Icon fonts pad their glyphs differently: measure, then draw at the size that makes the
+    // shape itself `size` across, so icons from different fonts match.
+    let Some(probe) = font.outline_glyph(id.with_scale_and_position(100.0, point(0.0, 0.0))) else {
+        return;
+    };
+    let b = probe.px_bounds();
+    let extent = b.width().max(b.height());
+    if extent <= 0.0 || size <= 0.0 {
+        return;
+    }
+    let px = 100.0 * size / extent;
+    let Some(outline) = font.outline_glyph(id.with_scale_and_position(px, point(0.0, 0.0))) else {
+        return;
+    };
+    let b = outline.px_bounds();
+    let x0 = (centre.0 - b.width() / 2.0).round() as i32;
+    let y0 = (centre.1 - b.height() / 2.0).round() as i32;
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    outline.draw(|gx, gy, cover| {
+        let (x, y) = (x0 + gx as i32, y0 + gy as i32);
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            let p = img.get_pixel_mut(x as u32, y as u32);
+            *p = blend(*p, Rgb(color.0), cover * alpha);
+        }
+    });
 }
 
 fn line_width<F: Font, S: ScaleFont<F>>(f: &S, line: &str) -> f32 {
@@ -487,6 +716,101 @@ mod tests {
                 assert_eq!(face.get_pixel(y, x).0, [0, 0, 0]);
             }
         }
+    }
+
+    #[test]
+    fn labels_go_where_asked_and_icons_draw() {
+        let Some(r) = renderer() else { return };
+        let r = r.with_icons(crate::icons::Icons::load(std::path::Path::new(".")));
+        let icon = crate::icons::IconName::parse("mute").unwrap();
+        let Some(glyph) = r.icons.glyph(&icon) else {
+            return;
+        };
+        let white = Color([255, 255, 255]);
+        let lit_rows = |face: &RgbImage| -> Vec<u32> {
+            (0..72)
+                .filter(|&y| (0..72).any(|x| face.get_pixel(x, y).0[0] > 128))
+                .collect()
+        };
+        let face = |position| {
+            r.face(
+                (72, 72),
+                &Face {
+                    icon: Some(glyph),
+                    label: Some("Mute"),
+                    position,
+                    ..Face::plain(Color([0, 0, 0]), white)
+                },
+            )
+        };
+        // With an icon the label goes to the bottom: lit rows reach the lower edge area.
+        let bottom = lit_rows(&face(None));
+        let top = lit_rows(&face(Some(LabelPosition::Top)));
+        assert!(*bottom.last().unwrap() > 60, "{bottom:?}");
+        assert!(*top.first().unwrap() < 12, "{top:?}");
+        assert!(*bottom.first().unwrap() > *top.first().unwrap());
+        // The icon alone is centred and drawn.
+        let alone = r.face(
+            (72, 72),
+            &Face {
+                icon: Some(glyph),
+                ..Face::plain(Color([0, 0, 0]), white)
+            },
+        );
+        let rows = lit_rows(&alone);
+        let (first, last) = (rows[0], *rows.last().unwrap());
+        assert!(
+            (first as i32 + last as i32 - 71).abs() <= 3,
+            "{first}..{last}"
+        );
+    }
+
+    #[test]
+    fn gifs_come_in_frames() {
+        use image::codecs::gif::GifEncoder;
+        use image::{Delay, Frame, RgbaImage};
+        let dir = std::env::temp_dir().join(format!("mh-gif-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.gif");
+        {
+            let mut enc = GifEncoder::new(std::fs::File::create(&path).unwrap());
+            for (c, ms) in [([255, 0, 0, 255], 200), ([0, 0, 255, 255], 0)] {
+                let img = RgbaImage::from_pixel(300, 150, image::Rgba(c));
+                enc.encode_frame(Frame::from_parts(
+                    img,
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(ms, 1),
+                ))
+                .unwrap();
+            }
+        }
+        let Picture::Moving(frames) = load_picture(&path, (72, 72)).unwrap() else {
+            panic!("two frames make an animation");
+        };
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].1, Duration::from_millis(200));
+        // No delay given: a tenth of a second.
+        assert_eq!(frames[1].1, Duration::from_millis(100));
+        // Scaled down to just cover a key.
+        assert_eq!((frames[0].0.width(), frames[0].0.height()), (144, 72));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_fitted_picture_keeps_the_background_round_it() {
+        let Some(r) = renderer() else { return };
+        let wide = DynamicImage::ImageRgb8(RgbImage::from_pixel(100, 50, Rgb([255, 0, 0])));
+        let face = r.face(
+            (72, 72),
+            &Face {
+                image: Some(&wide),
+                fit: ImageFit::Fit,
+                ..Face::plain(Color([0, 0, 255]), Color([255, 255, 255]))
+            },
+        );
+        assert_eq!(face.get_pixel(36, 2).0, [0, 0, 255]);
+        assert_eq!(face.get_pixel(36, 36).0, [255, 0, 0]);
     }
 
     #[test]

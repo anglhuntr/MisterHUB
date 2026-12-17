@@ -765,10 +765,11 @@ function renderStage() {
     const k = keyOf(p, i);
     const bg = k?.color || pad.key_color || '#000000';
     const fg = k?.text_color || pad.text_color || '#FFFFFF';
+    const face = !k?.plugin && !liveOf(k?.show) ? faceParts(k) : null;
     keys.push(h('button', {
-      class: `key${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}`,
+      class: `key${face ? face.cls : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}`,
       'data-key': i,
-      style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null },
+      style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null, ...(face?.style || {}) },
       title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}`,
       onclick: () => select({ t: 'key', i }),
       oncontextmenu: (e) => { e.preventDefault(); select({ t: 'key', i }); keyMenu(i, { left: e.clientX, bottom: e.clientY }); },
@@ -780,7 +781,7 @@ function renderStage() {
       ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from !== null && from !== i) swapKeys(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
       ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, k.label).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': k.label || null }, liveKeyKids(liveOf(k.show)[0], k.zone, k.label))
-      : (k?.label ? h('span', { class: 'label' }, k.label) : null)));
+      : face.kids));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
   const L = layout(['keypad', 'dial', 'knobs', 'roller', ...(sliders ? ['sliders'] : [])]);
@@ -1388,9 +1389,11 @@ function keyPanel(i) {
   const edit = (fn, structural = true, tag = null) => commit(() => fn(keyEnsure(P(), i)), { panel: structural, tag });
   const bg = k.color || pad.key_color || '#000000';
   const fg = k.text_color || pad.text_color || '#FFFFFF';
+  const pf = faceParts(k);
   const preview = h('div', {
-    class: 'key key-preview', style: { backgroundColor: bg, color: fg, backgroundImage: k.image ? cssUrl(k.image) : null },
-  }, k.label ? h('span', { class: 'label' }, k.label) : null);
+    class: `key key-preview${k.show ? '' : pf.cls}`,
+    style: { backgroundColor: bg, color: fg, backgroundImage: k.image ? cssUrl(k.image) : null, ...(k.show ? {} : pf.style || {}) },
+  }, k.show ? null : pf.kids);
   const row = Math.floor(i / 5) + 1;
   const col = (i % 5) + 1;
   return [
@@ -1417,9 +1420,22 @@ function keyPanel(i) {
         rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Label',
         oninput: (e) => {
           edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`);
-          preview.replaceChildren(e.target.value ? h('span', { class: 'label' }, e.target.value) : '');
+          preview.replaceChildren(...faceParts({ ...k, label: e.target.value }).kids.filter(Boolean));
         },
       }), hint('Press Enter for a second line.')),
+      k.show ? null : field('Label position', seg([['auto', 'Auto'], ['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']],
+        k.label_position || 'auto', (v) => edit((kk) => setOrDel(kk, 'label_position', v === 'auto' ? undefined : v))),
+      k.label_position ? null : hint(k.icon ? 'Auto puts it under the icon.' : 'Auto puts it in the middle.')),
+      k.show ? null : field('Label size', h('select', {
+        'aria-label': 'Label size',
+        onchange: (e) => edit((kk) => setOrDel(kk, 'label_size', e.target.value ? Number(e.target.value) : undefined)),
+      }, [['', 'As large as fits'], ...LABEL_SIZES.map((n) => [String(n), `${n} px`])].map(([v, l]) => h('option', { value: v, selected: String(k.label_size ?? '') === v }, l))),
+      hint('The key is 72 px across. A label too long for its size is drawn smaller.')),
+      k.show ? null : iconField({ value: k.icon, set: (v) => edit((kk) => setOrDel(kk, 'icon', v)) }),
+      k.show || !k.icon ? null : colorField({
+        label: 'Icon colour', value: k.icon_color, inherit: fg, tag: `key${i}:icon`,
+        set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'icon_color', v), structural, tag),
+      }),
       colorField({
         label: 'Background', value: k.color, inherit: pad.key_color || '#000000', tag: `key${i}:color`,
         set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'color', v), structural, tag),
@@ -1429,8 +1445,12 @@ function keyPanel(i) {
         set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'text_color', v), structural, tag),
       }),
       k.show ? null : imageField({ label: 'Picture', value: k.image, set: (v) => edit((kk) => setOrDel(kk, 'image', v)) }),
+      k.show || !k.image ? null : field(null, seg([['fill', 'Fill the key'], ['fit', 'Whole picture']], k.image_fit || 'fill',
+        (v) => edit((kk) => setOrDel(kk, 'image_fit', v === 'fill' ? undefined : v)))),
+      k.show ? null : hint('A GIF plays on the key.'),
     ),
     k.plugin || k.show ? null : toggleSection(i, k, bg, fg, edit),
+    k.plugin || k.show ? null : looksSection(i, k, bg, fg, edit),
     keyOf(p, i) ? h('button', {
       class: 'btn danger', onclick: () => commit(() => { const pp = P(); pp.keys = (pp.keys || []).filter((x) => x.key !== i); }, { panel: true }),
     }, 'Clear this key') : null,
@@ -1459,6 +1479,11 @@ function toggleSection(i, k, bg, fg, edit) {
         set: (v, structural, tag) => editT((tt) => setOrDel(tt, 'text_color', v), structural, tag),
       }),
       imageField({ label: 'Picture', value: t.image, set: (v) => editT((tt) => setOrDel(tt, 'image', v)) }),
+      iconField({ value: t.icon, set: (v) => editT((tt) => setOrDel(tt, 'icon', v)) }),
+      t.icon || k.icon ? colorField({
+        label: 'Icon colour', value: t.icon_color, inherit: k.icon_color || fg, tag: `key${i}:toggle:icon`,
+        set: (v, structural, tag) => editT((tt) => setOrDel(tt, 'icon_color', v), structural, tag),
+      }) : null,
       actionEditor({
         caption: 'When pressed in this state', captionIcon: 'press', tag: `key${i}:toggle:action`,
         get: () => keyOf(P(), i)?.toggle?.action, set: (a, s, tg) => editT((tt) => setOrDel(tt, 'action', a), s, tg),
@@ -1467,10 +1492,183 @@ function toggleSection(i, k, bg, fg, edit) {
     ] : null);
 }
 
+/** Other looks a key takes while something is going on. */
+function looksSection(i, k, bg, fg, edit) {
+  const looks = k.looks || [];
+  const editL = (j, fn, structural = true, tag = null) => edit((kk) => fn(kk.looks[j]), structural, tag);
+  return section('Changes with',
+    hint('The key can look different while something is going on, such as the microphone being muted. The first look that applies wins, and what it leaves out stays as above.'),
+    looks.map((l, j) => h('div', { class: 'look' },
+      h('div', { class: 'look-head' },
+        h('select', {
+          'aria-label': `Look ${j + 1}: when`,
+          onchange: (e) => editL(j, (x) => { x.when = e.target.value; }),
+        }, WHEN.filter(([w]) => w !== 'always').map(([w, text]) => h('option', { value: w, selected: w === l.when }, text))),
+        h('button', {
+          class: 'icon-btn', title: 'Remove this look', 'aria-label': `Remove look ${j + 1}`,
+          onclick: () => edit((kk) => { kk.looks.splice(j, 1); if (!kk.looks.length) delete kk.looks; }),
+        }, icon('x'))),
+      field('Label', h('input', {
+        type: 'text', value: l.label ?? '', placeholder: k.label || 'As above', 'aria-label': `Look ${j + 1}: label`,
+        oninput: (e) => editL(j, (x) => setOrDel(x, 'label', e.target.value), false, `key${i}:look${j}:label`),
+      })),
+      iconField({ value: l.icon, set: (v) => editL(j, (x) => setOrDel(x, 'icon', v)) }),
+      colorField({
+        label: 'Background', value: l.color, inherit: bg, tag: `key${i}:look${j}:color`,
+        set: (v, structural, tag) => editL(j, (x) => setOrDel(x, 'color', v), structural, tag),
+      }),
+      colorField({
+        label: 'Text colour', value: l.text_color, inherit: fg, tag: `key${i}:look${j}:text`,
+        set: (v, structural, tag) => editL(j, (x) => setOrDel(x, 'text_color', v), structural, tag),
+      }),
+      l.icon || k.icon ? colorField({
+        label: 'Icon colour', value: l.icon_color, inherit: k.icon_color || fg, tag: `key${i}:look${j}:icon`,
+        set: (v, structural, tag) => editL(j, (x) => setOrDel(x, 'icon_color', v), structural, tag),
+      }) : null,
+      imageField({ label: 'Picture', value: l.image, set: (v) => editL(j, (x) => setOrDel(x, 'image', v)) }))),
+    h('button', {
+      class: 'btn small',
+      onclick: () => edit((kk) => { (kk.looks ||= []).push({ when: 'mic_muted', color: '#C62828' }); }),
+    }, 'Add a look'));
+}
+
+const LABEL_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 40];
+
+/* ------------------------------------------------------------------ icons */
+
+/** The icons the picker offers: the common ones, and Tabler's once its pack is here. */
+async function iconList() {
+  if (!S.icons) {
+    S.icons = await MH.call('icons').catch(() => null);
+    iconFonts();
+  }
+  return S.icons;
+}
+
+/** The Tabler fonts for the page, once the pack is here. */
+function iconFonts() {
+  if (!S.icons?.installed) return;
+  S.tablerCodes = { outline: new Map(S.icons.outline || []), filled: new Map(S.icons.filled || []) };
+  if ($('#tabler-fonts')) return;
+  document.head.append(h('style', { id: 'tabler-fonts' },
+    "@font-face{font-family:'mh-tabler';src:url('/icons/tabler-icons.ttf')}"
+    + "@font-face{font-family:'mh-tabler-filled';src:url('/icons/tabler-icons-filled.ttf')}"));
+}
+
+/** The system's icon font. Other systems get theirs here when MisterHUB runs on them. */
+const SYSTEM_ICONS = "'Segoe Fluent Icons', 'Segoe MDL2 Assets'";
+
+/** How the page draws icon `name`: a font and a character, or null when it can't. */
+function iconGlyph(name) {
+  if (!name || !S.icons) return null;
+  const t = /^tabler(-filled)?:(.+)$/.exec(name);
+  if (t) {
+    const code = S.tablerCodes?.[t[1] ? 'filled' : 'outline'].get(t[2]);
+    return code ? { font: t[1] ? 'mh-tabler-filled' : 'mh-tabler', ch: String.fromCodePoint(parseInt(code, 16)) } : null;
+  }
+  const c = S.icons.common.find((x) => x.name === name);
+  return c ? { font: SYSTEM_ICONS, ch: String.fromCodePoint(parseInt(c.windows, 16)) } : null;
+}
+
+function iconEl(name, color) {
+  const g = iconGlyph(name);
+  return g ? h('span', { class: 'icon-glyph', 'aria-hidden': 'true', style: { fontFamily: g.font, color: color || null } }, g.ch) : null;
+}
+
+/** A key's icon and label laid out as the hub lays them, and the classes that place them. */
+function faceParts(k) {
+  const pos = k?.label_position || (k?.icon ? 'bottom' : 'middle');
+  const ic = k?.icon ? iconEl(k.icon, k.icon_color) : null;
+  const label = k?.label ? h('span', { class: 'label' }, k.label) : null;
+  return {
+    cls: ` face pos-${pos}${ic ? ' has-icon' : ''}${k?.image_fit === 'fit' ? ' fit' : ''}`,
+    style: k?.label_size ? { '--ls': k.label_size } : null,
+    kids: [ic, label],
+  };
+}
+
+function iconField({ label = 'Icon', value, set }) {
+  const shown = value ? iconEl(value) : null;
+  return field(label,
+    h('div', { class: 'image-field' },
+      h('div', { class: 'thumb icon-thumb' }, shown || icon(value ? 'x' : 'image')),
+      h('div', { class: 'path' }, value || 'None',
+        value && !shown && value.startsWith('tabler') ? h('div', { class: 'hint' }, 'Get Tabler Icons (Choose…) to see it.') : null),
+      h('button', {
+        class: 'btn small',
+        onclick: async () => { const v = await pickIcon(value); if (v) set(v); },
+      }, value ? 'Change…' : 'Choose…'),
+      value ? h('button', { class: 'icon-btn', title: 'No icon', 'aria-label': 'No icon', onclick: () => set(undefined) }, icon('x')) : null));
+}
+
+/** The icon picker: the common icons, and Tabler's (which it offers to download). */
+async function pickIcon(current) {
+  const list = await iconList();
+  if (!list) { toast('Couldn’t list the icons.'); return null; }
+  let tab = current?.startsWith('tabler-filled:') ? 'filled' : current?.startsWith('tabler:') ? 'outline' : 'common';
+  let q = '';
+  return modal({
+    title: 'Choose an icon',
+    wide: true,
+    buttons: [{ label: 'Cancel', value: null }],
+    body: (done) => {
+      const tabs = h('div');
+      const grid = h('div', { class: 'icon-grid' });
+      const search = h('input', {
+        type: 'search', placeholder: 'Search, such as mic or play', 'aria-label': 'Search icons',
+        oninput: (e) => { q = e.target.value.trim().toLowerCase(); draw(); },
+      });
+      const getPack = async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        b.textContent = 'Downloading…';
+        try {
+          S.icons = await MH.call('getIconPack');
+          iconFonts();
+          await document.fonts?.load("24px 'mh-tabler'").catch(() => {});
+          draw();
+          renderAll();
+        } catch (err) {
+          b.disabled = false;
+          b.textContent = 'Get Tabler Icons';
+          toast(`Couldn’t get Tabler Icons: ${err.message || err}`);
+        }
+      };
+      const draw = () => {
+        tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled']], tab, (v) => { tab = v; draw(); }));
+        if (tab !== 'common' && !S.icons.installed) {
+          const mb = (S.icons.size / 1048576).toFixed(1);
+          grid.replaceChildren(h('div', { class: 'get-pack' },
+            h('p', null, `Tabler Icons ${S.icons.version}: over 5,000 icons, free to use (MIT licence). They draw the same on every computer. MisterHUB downloads them once from jsDelivr (${mb} MB) and keeps them beside its settings.`),
+            h('button', { class: 'btn primary', onclick: getPack }, 'Get Tabler Icons')));
+          return;
+        }
+        const items = tab === 'common'
+          ? S.icons.common.map((c) => [c.name, c.name])
+          : (S.icons[tab] || []).map(([n]) => [`tabler${tab === 'filled' ? '-filled' : ''}:${n}`, n]);
+        const hits = items.filter(([, n]) => !q || n.includes(q));
+        const shown = hits.slice(0, 240);
+        grid.replaceChildren(...[
+          ...shown.map(([value, n]) => h('button', {
+            class: `icon-choice${value === current ? ' on' : ''}`, title: n,
+            onclick: () => done(value),
+          }, iconEl(value), h('small', null, n))),
+          hits.length > shown.length ? h('div', { class: 'more' }, `${hits.length - shown.length} more: type to narrow them down.`) : null,
+          hits.length ? null : h('div', { class: 'more' }, 'No icon has that name.'),
+        ].filter(Boolean));
+      };
+      draw();
+      setTimeout(() => search.focus(), 0);
+      return h('div', { class: 'icon-picker' }, tabs, search, grid,
+        tab === 'common' ? h('div', { class: 'hint' }, 'Common icons use this computer’s own icon font, and Tabler’s where it has none.') : null);
+    },
+  });
+}
+
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'label_position', 'label_size', 'image_fit', 'looks'];
 
 /** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
 function keyCopy(k) {
@@ -2237,7 +2435,7 @@ function showMenu(anchor, items) {
 function hideMenu() { $('#menu').hidden = true; }
 document.addEventListener('mousedown', (e) => { if (!$('#menu').hidden && !$('#menu').contains(e.target)) hideMenu(); });
 
-function modal({ title, text, list, buttons, input }) {
+function modal({ title, text, list, buttons, input, body, wide }) {
   return new Promise((resolve) => {
     const back = $('#modal');
     let field = null;
@@ -2247,9 +2445,10 @@ function modal({ title, text, list, buttons, input }) {
       if (e.key === 'Enter' && field) { e.preventDefault(); e.stopPropagation(); done(field.value); }
     };
     if (input) field = h('input', { type: 'text', value: input.value, 'aria-label': input.label });
-    back.replaceChildren(h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    back.replaceChildren(h('div', { class: `modal${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('h2', null, title),
       text ? h('p', null, text) : null,
+      body ? body(done) : null,
       list?.length ? h('ul', { class: 'notes' }, list.map((n) => h('li', null, n))) : null,
       field ? h('div', { class: 'field' }, h('label', null, input.label), field) : null,
       h('div', { class: 'buttons' }, buttons.map((b) => h('button', {
@@ -2457,6 +2656,7 @@ async function load() {
   try {
     r = await MH.call('load');
   MH.call('masterHubApp').then((v) => { S.masterHubApp = !!v; }).catch(() => {});
+  if (!S.icons) iconList().then(() => { if (S.doc && !busy()) renderAll(); });
   } catch (e) {
     renderFatal(e.message);
     return;

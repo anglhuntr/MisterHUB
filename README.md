@@ -23,6 +23,7 @@ This is an independent interoperability implementation written from the protocol
 | Toggle keys, game hotkeys, seeking, album art | tested on hardware |
 | Timer, weather, temperature and time-zone tiles; status lights | tested on hardware |
 | Import from MasterHUB (`.mhz` and its own profiles), export, backups | tested on hardware |
+| Key looks: icons (system and Tabler), label position and size, GIFs, looks that follow what's going on | built; not yet tested on hardware |
 | Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
 | Firmware update | will not be implemented |
@@ -116,8 +117,24 @@ from a terminal, it prints its log there too.
   server when it runs (Options > Remote Web Server > Run), and for an NVIDIA card from
   `nvidia-smi`, run as a program of its own so a fault in the driver can't stop MisterHUB.
 - Toggle keys: a `[keys.toggle]` table gives a key a second state with its own label, colours,
-  picture and action. Each short press runs the action of the state the key is in and
+  picture, icon and action. Each short press runs the action of the state the key is in and
   switches; the key shows which state it is in. The state lasts until MisterHUB stops.
+- Key looks: a key can have an `icon` (with its own `icon_color`), a label at the
+  `label_position` `"top"`, `"middle"` or `"bottom"` with a `label_size` in pixels (the key is
+  72 across), and a picture that fills it or, with `image_fit = "fit"`, shows whole. An
+  animated GIF plays on a key, and on the dial as its screen: MisterHUB draws each frame once
+  and sends them in turn as ordinary pictures.
+- Icons: `icon = "mute"` names one of about 90 common icons (play, mic, settings, folder…),
+  which the system draws with its own icon font (Segoe Fluent Icons on Windows) and, where
+  that has no such icon, from Tabler Icons. `icon = "tabler:brand-spotify"` or
+  `"tabler-filled:heart"` takes any of [Tabler Icons](https://tabler.io/icons)' 7,000 (MIT),
+  which Settings downloads on request (2.5 MB, from jsDelivr, checked against fixed SHA-256
+  sums) into `icons\tabler` beside the config. Both kinds draw the same wherever MisterHUB
+  runs.
+- Looks that follow what's going on: `[[profiles.keys.looks]]` tables, each with a `when` (as
+  for status lights) and any of `label`, `icon`, `image`, `color`, `text_color` and
+  `icon_color`. While one holds the key takes on what it sets; the first that holds wins, and
+  it lays over a toggle key's state.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active. On Quit the LEDs go back to their own effect, as the screens go back to

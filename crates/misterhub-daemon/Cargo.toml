@@ -10,7 +10,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = "3.5.4"
 enigo = "0.6.1"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif"] }
 misterhub-device = { version = "0.1.0", path = "../misterhub-device" }
 misterhub-proto = { version = "0.1.0", path = "../misterhub-proto" }
 resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }

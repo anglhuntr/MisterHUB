@@ -13,7 +13,7 @@ use windows::Win32::Networking::WinHttp::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-/// Bodies larger than this are refused.
+/// Text bodies larger than this are refused.
 const MAX_BODY: usize = 4 << 20;
 
 /// A WinHTTP handle, closed when dropped.
@@ -39,6 +39,12 @@ impl Drop for Handle {
 
 /// GET `url` and return its body as text. Anything but a 200 answer is an error.
 pub fn get(url: &str, timeout: Duration) -> anyhow::Result<String> {
+    String::from_utf8(get_bytes(url, timeout, MAX_BODY)?).context("the answer isn't text")
+}
+
+/// GET `url` and return its body, refusing one over `max` bytes. Anything but a 200 answer is
+/// an error.
+pub fn get_bytes(url: &str, timeout: Duration, max: usize) -> anyhow::Result<Vec<u8>> {
     let wide: Vec<u16> = url.encode_utf16().collect();
     let mut parts = URL_COMPONENTS {
         dwStructSize: size_of::<URL_COMPONENTS>() as u32,
@@ -125,10 +131,10 @@ pub fn get(url: &str, timeout: Duration) -> anyhow::Result<String> {
                 &mut read,
             )?;
             body.truncate(start + read as usize);
-            if body.len() > MAX_BODY {
+            if body.len() > max {
                 bail!("{host_name} sent more than expected");
             }
         }
-        String::from_utf8(body).context("the answer isn't text")
+        Ok(body)
     }
 }

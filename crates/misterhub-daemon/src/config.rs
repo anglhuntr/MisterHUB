@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 use crate::actions;
+use crate::icons::IconName;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -386,6 +387,103 @@ pub struct KeyBinding {
     /// A second state: each short press runs the action of the state the key is in, then
     /// switches to the other one, which the key then looks like.
     pub toggle: Option<KeyToggle>,
+    /// An icon (see [`crate::icons`]): `"mute"`, `"tabler:brand-spotify"`, ...
+    pub icon: Option<IconName>,
+    /// The icon's colour; the text colour when left out.
+    pub icon_color: Option<Color>,
+    /// Where the label goes. In the middle, unless there is an icon: then at the bottom.
+    pub label_position: Option<LabelPosition>,
+    /// The label's size in pixels (the key is 72 across); as large as fits when left out.
+    pub label_size: Option<u8>,
+    /// How the picture sits on the key: filling it (cut to fit), or whole inside it.
+    #[serde(default)]
+    pub image_fit: ImageFit,
+    /// Other looks, each while its condition holds: the first that holds wins.
+    #[serde(default)]
+    pub looks: Vec<KeyLook>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelPosition {
+    Top,
+    Middle,
+    Bottom,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFit {
+    #[default]
+    Fill,
+    Fit,
+}
+
+/// How a key looks while `when` holds. What it leaves out is as the key otherwise looks.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyLook {
+    pub when: When,
+    pub label: Option<String>,
+    pub image: Option<PathBuf>,
+    pub icon: Option<IconName>,
+    pub color: Option<Color>,
+    pub text_color: Option<Color>,
+    pub icon_color: Option<Color>,
+}
+
+/// What a key looks like at a moment: its own look, over which its second state (when it's in
+/// it) and the look whose condition holds are laid.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct LookNow<'a> {
+    pub label: Option<&'a str>,
+    pub image: Option<&'a Path>,
+    pub icon: Option<&'a IconName>,
+    pub color: Option<Color>,
+    pub text_color: Option<Color>,
+    pub icon_color: Option<Color>,
+}
+
+impl KeyBinding {
+    /// How the key looks in its second state (`toggled`) and with look `look` holding.
+    pub fn look_now(&self, toggled: bool, look: Option<usize>) -> LookNow<'_> {
+        let mut now = LookNow {
+            label: self.label.as_deref(),
+            image: self.image.as_deref(),
+            icon: self.icon.as_ref(),
+            color: self.color,
+            text_color: self.text_color,
+            icon_color: self.icon_color,
+        };
+        if let Some(t) = self.toggle.as_ref().filter(|_| toggled) {
+            now.lay(t.label.as_deref(), t.image.as_deref(), t.icon.as_ref());
+            now.colors(t.color, t.text_color, t.icon_color);
+        }
+        if let Some(l) = look.and_then(|i| self.looks.get(i)) {
+            now.lay(l.label.as_deref(), l.image.as_deref(), l.icon.as_ref());
+            now.colors(l.color, l.text_color, l.icon_color);
+        }
+        now
+    }
+
+    /// The first look whose condition `holds`.
+    pub fn look_holding(&self, mut holds: impl FnMut(When) -> bool) -> Option<usize> {
+        self.looks.iter().position(|l| holds(l.when))
+    }
+}
+
+impl<'a> LookNow<'a> {
+    fn lay(&mut self, label: Option<&'a str>, image: Option<&'a Path>, icon: Option<&'a IconName>) {
+        self.label = label.or(self.label);
+        self.image = image.or(self.image);
+        self.icon = icon.or(self.icon);
+    }
+
+    fn colors(&mut self, color: Option<Color>, text: Option<Color>, icon: Option<Color>) {
+        self.color = color.or(self.color);
+        self.text_color = text.or(self.text_color);
+        self.icon_color = icon.or(self.icon_color);
+    }
 }
 
 /// A key's second state. What it leaves out is as in the first state.
@@ -394,6 +492,8 @@ pub struct KeyBinding {
 pub struct KeyToggle {
     pub label: Option<String>,
     pub image: Option<PathBuf>,
+    pub icon: Option<IconName>,
+    pub icon_color: Option<Color>,
     pub color: Option<Color>,
     pub text_color: Option<Color>,
     /// What a press does in this state; the key's own action when left out.
@@ -847,6 +947,11 @@ impl Config {
                 if let Some(i) = k.toggle.as_mut().and_then(|t| t.image.as_mut()) {
                     fix(i);
                 }
+                for l in &mut k.looks {
+                    if let Some(i) = &mut l.image {
+                        fix(i);
+                    }
+                }
             }
         }
     }
@@ -890,6 +995,21 @@ impl Config {
                 }
                 if std::mem::replace(&mut seen[k.key as usize], true) {
                     bail!(ctx(format!("key {} is bound twice", k.key)));
+                }
+                if let Some(px) = k.label_size
+                    && !(6..=48).contains(&px)
+                {
+                    bail!(ctx(format!(
+                        "key {}: label_size {px} is outside 6..=48",
+                        k.key
+                    )));
+                }
+                if let Some(i) = k.looks.iter().position(|l| l.when == When::Always) {
+                    bail!(ctx(format!(
+                        "key {}: look {} is for \"always\"; set that on the key itself",
+                        k.key,
+                        i + 1
+                    )));
                 }
             }
             for level in [p.keypad.backlight, p.dial.backlight].into_iter().flatten() {
@@ -1156,6 +1276,61 @@ mod tests {
         );
         let blank = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ input = ' ' }";
         assert!(Config::parse(blank).is_err());
+    }
+
+    #[test]
+    fn key_looks_lay_over_each_other() {
+        let cfg = Config::parse(
+            r##"
+            [[profiles]]
+            name = "a"
+            [[profiles.keys]]
+            key = 2
+            label = "Mic"
+            icon = "mic"
+            label_position = "top"
+            label_size = 14
+            image_fit = "fit"
+            action = { keys = "ctrl+shift+m" }
+            [profiles.keys.toggle]
+            color = "#333333"
+            [[profiles.keys.looks]]
+            when = "mic_muted"
+            icon = "tabler-filled:microphone-off"
+            color = "#C62828"
+            [[profiles.keys.looks]]
+            when = "mic_in_use"
+            label = "Live"
+            "##,
+        )
+        .unwrap();
+        let k = cfg.profiles[0].key(2).unwrap();
+        assert_eq!(k.label_position, Some(LabelPosition::Top));
+        assert_eq!(k.image_fit, ImageFit::Fit);
+        let plain = k.look_now(false, None);
+        assert_eq!(plain.label, Some("Mic"));
+        assert_eq!(plain.icon.map(ToString::to_string).as_deref(), Some("mic"));
+        // Toggled and muted: the look's colour wins over the second state's; the label stays.
+        let muted = k.look_now(true, k.look_holding(|w| w == When::MicMuted));
+        assert_eq!(muted.color, Some(Color([0xC6, 0x28, 0x28])));
+        assert_eq!(muted.label, Some("Mic"));
+        assert_eq!(
+            muted.icon.map(ToString::to_string).as_deref(),
+            Some("tabler-filled:microphone-off")
+        );
+        // The first look that holds wins.
+        assert_eq!(k.look_holding(|_| true), Some(0));
+        assert_eq!(k.look_holding(|w| w == When::MicInUse), Some(1));
+        assert_eq!(k.look_holding(|_| false), None);
+        let bad = |extra: &str| {
+            Config::parse(&format!(
+                "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\n{extra}"
+            ))
+            .is_err()
+        };
+        assert!(bad("icon = 'no-such-icon'"));
+        assert!(bad("label_size = 80"));
+        assert!(bad("[[profiles.keys.looks]]\nwhen = 'always'\nlabel = 'x'"));
     }
 
     #[test]

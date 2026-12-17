@@ -429,3 +429,32 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 /* What an import couldn't bring over, and the backups list. */
 .modal ul.notes { margin: 4px 0 14px; padding-left: 18px; max-height: 260px; overflow: auto; color: var(--text-2); font-size: 13px; line-height: 1.45; }
 .row.backup { align-items: center; padding: 4px 0; font-size: 13px; }
+
+/* Key faces: icons and label positions, as the hub draws them (sizes in key widths). */
+.key { container-type: size; }
+.key.face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3cqh; }
+.key.face.fit { background-size: contain; }
+.key.face .icon-glyph { font-size: 64cqh; line-height: 1; font-weight: normal; text-shadow: none; }
+.key.face.has-icon.pos-top, .key.face.has-icon.pos-bottom { justify-content: space-evenly; }
+.key.face.has-icon.pos-top .icon-glyph, .key.face.has-icon.pos-bottom .icon-glyph { font-size: 50cqh; }
+.key.face.has-icon.pos-top .label, .key.face.has-icon.pos-bottom .label { font-size: 22cqh; }
+.key.face.pos-top { justify-content: flex-start; }
+.key.face.pos-bottom { justify-content: flex-end; }
+.key.face.pos-top .label { order: -1; }
+.key.face.pos-middle.has-icon .icon-glyph { position: absolute; opacity: 0.35; }
+.key.face[style*="--ls"] .label { font-size: calc(var(--ls) * 100cqw / 72); }
+.thumb.icon-thumb .icon-glyph { font-size: 30px; line-height: 1; color: var(--text); }
+.modal.wide { width: 760px; }
+.icon-picker input[type=search] { width: 100%; margin: 10px 0; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 6px; max-height: 52vh; overflow: auto; margin-bottom: 14px; }
+.icon-choice { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 4px 6px; border-radius: 8px; background: var(--card-2); border: 1px solid transparent; color: var(--text); cursor: pointer; min-width: 0; }
+.icon-choice:hover { border-color: var(--line-2); }
+.icon-choice.on { border-color: var(--accent); background: var(--accent-soft); }
+.icon-choice .icon-glyph { font-size: 26px; line-height: 1; }
+.icon-choice small { font-size: 10.5px; color: var(--text-2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon-grid .more { grid-column: 1 / -1; color: var(--text-3); font-size: 12px; padding: 6px 2px; }
+.get-pack { grid-column: 1 / -1; padding: 8px 2px 4px; }
+.get-pack p { color: var(--text-2); margin: 0 0 12px; }
+.look { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+.look-head { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.look-head select { flex: 1; }
