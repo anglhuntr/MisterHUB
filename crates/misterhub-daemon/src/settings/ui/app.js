@@ -1461,6 +1461,26 @@ function uprightBody(kind) {
   return [m.w * GRID.pitch - GRID.gap, m.h * GRID.pitch - GRID.gap - FOOT];
 }
 
+/** "Connected", with the serial, firmware and screen the service learned, for a tooltip. */
+function moduleWords(d) {
+  if (!d) return 'Connected';
+  const i = d.info || {};
+  return ['Connected', d.serial ? `Serial ${d.serial}` : null, i.firmware ? `Firmware ${i.firmware}` : null, i.about || null, i.warning || null]
+    .filter(Boolean).join('\n');
+}
+
+/** The modules MisterHUB sees, for Advanced. */
+function modulesSection() {
+  const list = S.devices || [];
+  return section('Modules',
+    list.length ? h('div', { class: 'module-list' }, list.map((d) => h('div', { class: 'module-row' },
+      h('div', { class: 'module-name' }, d.name),
+      h('div', { class: 'hint', style: { marginTop: '2px' } }, [d.serial ? `Serial ${d.serial}` : null, d.info?.firmware ? `firmware ${d.info.firmware}` : null, d.info?.about || null].filter(Boolean).join(' · ')),
+      d.info?.warning ? hint(d.info.warning, true) : null)))
+      : hint(S.devices ? 'No modules connected.' : 'Looking for modules…'),
+    hint('Firmware and screen sizes are what each module told MisterHUB when it last took it over.'));
+}
+
 function card(kind, name, box, body, foot = []) {
   const here = present(kind);
   let inner = body;
@@ -1479,7 +1499,7 @@ function card(kind, name, box, body, foot = []) {
   },
   h('div', { class: 'card-body' }, inner),
   h('div', { class: 'card-foot' },
-    h('span', { class: `dot${S.devices && here ? ' on' : ''}`, title: here ? 'Connected' : 'Not connected' }),
+    h('span', { class: `dot${S.devices && here ? ' on' : ''}`, title: here ? moduleWords(S.devices?.find((d) => d.kind === kind)) : 'Not connected' }),
     h('span', { class: 'name' }, name, here ? '' : h('span', { class: 'away-note' }, ' · not connected')),
     foot));
 }
@@ -1503,11 +1523,15 @@ function renderStage() {
     const bg = k?.color || pad.key_color || '#000000';
     const fg = k?.text_color || pad.text_color || '#FFFFFF';
     const face = !k?.plugin && !liveOf(k?.show) ? faceParts(k) : null;
+    // The key scene, this key's part of it, where the key has no picture or colour of its own.
+    const scene = pad.scene && face && !k?.image && !k?.color
+      ? { backgroundImage: cssUrl(pad.scene), backgroundSize: '500% 300%', backgroundPosition: `${(i % 5) * 25}% ${Math.floor(i / 5) * 50}%` }
+      : {};
     keys.push(h('button', {
       class: `key${face ? face.cls : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}${keyHas(k) && inheritedFrom(k) ? ' inherited' : ''}`,
       'data-key': i,
       'data-from': keyHas(k) ? inheritedFrom(k) || null : null,
-      style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null, ...(face?.style || {}) },
+      style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null, ...(face?.style || {}), ...scene },
       title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`,
       onclick: () => select({ t: 'key', i }),
       oncontextmenu: (e) => { e.preventDefault(); select({ t: 'key', i }); keyMenu(i, { left: e.clientX, bottom: e.clientY }); },
@@ -3021,6 +3045,9 @@ function keypadPanel() {
       levelField({ label: 'Brightness', value: pad.backlight, def: 'unchanged', tag: 'pad:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) }),
       imageField({ label: 'Background picture', value: pad.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }),
       hint('Shows around and between the keys.')),
+    section('Key scene',
+      imageField({ label: 'Picture across the keys', value: pad.scene, set: (v) => edit((o) => setOrDel(o, 'scene', v)) }),
+      hint('One picture spread over all 15 keys, behind their icons and labels; an animated GIF plays. Keys with a picture or colour of their own keep it. A moving scene keeps the hub busier.')),
     section('Key defaults',
       colorField({ label: 'Key background', value: pad.key_color, inherit: '#000000', tag: 'pad:kc', set: (v, s, t) => edit((o) => setOrDel(o, 'key_color', v), s, t) }),
       colorField({ label: 'Key text', value: pad.text_color, inherit: '#FFFFFF', tag: 'pad:tc', set: (v, s, t) => edit((o) => setOrDel(o, 'text_color', v), s, t) }),
@@ -3492,9 +3519,10 @@ function connectionsPanel() {
 /** What most people never need: scripts and AI assistants, backups, the config file. */
 function advancedPanel() {
   return [
-    panelHead('Advanced', 'Scripts and AI assistants, backups and the config file'),
+    panelHead('Advanced', 'Scripts and AI assistants, backups, the config file and the modules'),
     apiSection(),
     backupSection(),
+    modulesSection(),
     section('Config file', h('div', { class: 'image-field' }, h('div', { class: 'path' }, S.path)),
       h('div', { class: 'row', style: { marginTop: '10px' } },
         h('button', { class: 'btn small', onclick: () => MH.call('openConfig') }, 'Open in Notepad'),
@@ -3993,7 +4021,8 @@ async function deleteProfile() {
 }
 
 /**
- * Profiles from MasterHUB (.mhz files, or the ones it keeps on this PC) or from .misterhub
+ * Profiles from MasterHUB (.mhz files, or the ones it keeps on this PC), Stream Deck
+ * (.streamDeckProfile files) or from .misterhub
  * files. MisterHUB names them so they don't clash, and says what it couldn't bring over.
  */
 async function importProfiles(call) {

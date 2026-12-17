@@ -165,7 +165,17 @@ impl Module {
         Ok(buf)
     }
 
-    /// Firmware version string (read-only query).
+    /// The keypad's or dial's keys and screen size (read-only query).
+    ///
+    /// Like every feature read from these two, only in host mode: HubDeck found that reading
+    /// any feature report from them in their own (hardware) mode locks them up until they are
+    /// unplugged, with garbled USB strings (serials) from then on.
+    pub fn lcd_info(&self) -> Result<packet::LcdInfo, Error> {
+        packet::lcd_info(&self.get_feature(self.lcd()?.get_device_info)?).ok_or(Error::BadReply)
+    }
+
+    /// Firmware version string (read-only query). For the keypad and dial, only in host mode:
+    /// see [`Self::lcd_info`].
     pub fn firmware_version(&self) -> Result<String, Error> {
         let id = match self.model.family() {
             Family::M0 => packet::m0::GET_FW_INFO,
@@ -177,6 +187,12 @@ impl Module {
     // ---- LCD modules
 
     /// Switch an LCD module to host control, or hand it back to its stored standalone content.
+    ///
+    /// openmasterhub warns never to send "off" (hardware mode). The lock-up behind that is most
+    /// likely the one HubDeck pinned down: a feature *read* while in hardware mode. MisterHUB
+    /// sends "off" only as the vendor app does (before "on" at connect, and when it stops; many
+    /// restarts on real hardware without trouble), and reads nothing from a module until it is
+    /// on.
     ///
     /// Turning it on sends "off" first and then "on": the vendor app does exactly that for the
     /// keypad when it connects (seen in a USB capture). A lone "on" right after power-up was

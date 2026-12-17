@@ -186,6 +186,8 @@ name = "media"
 
 [profiles.keypad]
 backlight = 80
+# One picture spread over all 15 keys, behind their icons and labels (a GIF plays):
+# scene = "pictures/aurora.gif"
 key_color = "#202124"
 text_color = "#FFFFFF"
 

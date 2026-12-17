@@ -22,8 +22,9 @@ use misterhub_proto::{Family, Model};
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
-    Action, Color, Config, Follow, KeyDisplay, KnobPos, LedEffect, LedModule, Level, Light,
-    LightSwitch, Live, Orientation, Profile, SaverShow, Screen, Screensaver, WheelSide, When,
+    Action, Color, Config, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect, LedModule, Level,
+    Light, LightSwitch, Live, Orientation, Profile, SaverShow, Screen, Screensaver, WheelSide,
+    When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -172,6 +173,8 @@ struct Attached {
     /// What was last sent, so the same thing isn't sent again: sending a module what it already
     /// shows makes it flash, and redrawing everything made page flips slow.
     drawn: Drawn,
+    /// Keypad and dial: asked about its firmware and screen (once, in host mode).
+    asked_info: bool,
 }
 
 /// What a module was last sent. `None` where it isn't known (after something drew there that
@@ -189,6 +192,15 @@ struct Drawn {
     leds: Option<(Light, Vec<(u8, Color)>)>,
 }
 
+/// The one colour `img` is all over, if it is: such a picture goes to the hub as a colour
+/// command rather than a JPEG.
+fn solid(img: &DynamicImage) -> Option<[u8; 3]> {
+    let rgb = img.to_rgb8();
+    let mut px = rgb.pixels();
+    let first = px.next()?.0;
+    px.all(|p| p.0 == first).then_some(first)
+}
+
 fn hash_of(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -198,12 +210,46 @@ fn hash_of(bytes: &[u8]) -> u64 {
 
 /// An animated picture playing across the keys: each frame cut into the fifteen keys' JPEGs.
 struct KeysAnim {
+    /// Per frame, each key's picture; empty for a key the picture doesn't cover.
     frames: Vec<(Vec<Vec<u8>>, Duration)>,
     frame: usize,
     due: Instant,
     /// Whether how long a frame took to send has been logged (once).
     timed: bool,
+    /// For a key scene (not the screensaver): its parts, which each key's face is drawn over.
+    scene: Option<Arc<SceneTiles>>,
+    /// How it kept up over its first [`PACE_CHECK`], logged once then.
+    pace: Pace,
 }
+
+/// How an animation across the keys kept up: since when, frames shown, the latest a frame went
+/// out, and the slowest a frame took to send.
+#[derive(Default)]
+struct Pace {
+    since: Option<Instant>,
+    frames: u32,
+    late: Duration,
+    send: Duration,
+    told: bool,
+}
+
+const PACE_CHECK: Duration = Duration::from_secs(10);
+
+/// A key scene's frames, each cut into the 15 keys' parts, as the hub sits.
+struct SceneTiles {
+    path: PathBuf,
+    grid: (u32, u32),
+    frames: Vec<(Vec<DynamicImage>, Duration)>,
+}
+
+/// The shortest a key scene's frame shows: as on the dial.
+const SCENE_FRAME: Duration = crate::render::MIN_FRAME;
+
+/// The longest a module is waited on for input, each time round.
+const POLL_MS: u32 = 5;
+
+/// A still key scene: no frame to move on to.
+const STILL: Duration = Duration::from_secs(3600);
 
 /// Across the keys, a picture plays at most this many frames, each shown at least
 /// [`KEYS_FRAME`], so the hub keeps up.
@@ -246,6 +292,10 @@ impl Attached {
     fn take_screen(&mut self) -> anyhow::Result<()> {
         if !self.drawn.host {
             self.module.set_host_mode(true)?;
+            if !self.asked_info {
+                self.asked_info = true;
+                crate::module_info::note(&self.module);
+            }
             self.drawn.host = true;
         }
         Ok(())
@@ -271,6 +321,38 @@ impl Attached {
         self.module.show_key_jpeg(key, jpeg)?;
         self.drawn.keys[key as usize] = Some(h);
         Ok(())
+    }
+
+    /// Fill `key` with one colour by command, unless it's that already: faster than a picture.
+    /// False when the module can't, so the caller sends a picture instead.
+    fn key_color(&mut self, key: u8, rgb: [u8; 3]) -> bool {
+        let h = hash_of(&[b'c', rgb[0], rgb[1], rgb[2]]);
+        let slot = &mut self.drawn.keys[key as usize];
+        if *slot == Some(h) {
+            return true;
+        }
+        *slot = None;
+        if self.module.set_key_color(key, rgb).is_err() {
+            return false;
+        }
+        self.drawn.keys[key as usize] = Some(h);
+        true
+    }
+
+    /// Fill the whole screen with one colour by command, unless it's that already. On the
+    /// keypad it covers the keys, so they are drawn afresh after. False when the module can't.
+    fn screen_color(&mut self, rgb: [u8; 3]) -> bool {
+        let h = hash_of(&[b'c', rgb[0], rgb[1], rgb[2]]);
+        if self.drawn.screen == Some(h) {
+            return true;
+        }
+        self.drawn.screen = None;
+        self.drawn.keys = Default::default();
+        if self.module.set_screen_color(rgb).is_err() {
+            return false;
+        }
+        self.drawn.screen = Some(h);
+        true
     }
 
     /// Show `jpeg` on the whole screen, unless it's there already. On the keypad it covers the
@@ -358,6 +440,8 @@ pub struct Service {
     config_mtime: Option<SystemTime>,
     config_error: Option<String>,
     renderer: Renderer,
+    /// The last key scene loaded, cut up: kept for page turns.
+    scene: std::sync::Mutex<Option<Arc<SceneTiles>>>,
     runner: Runner,
     active: usize,
     /// The profile picked by hand (or the start profile): where the deck goes back to when no
@@ -439,6 +523,7 @@ impl Service {
             config_error: None,
             cfg,
             renderer,
+            scene: Default::default(),
             active,
             home: active,
             follow: true,
@@ -758,6 +843,7 @@ impl Service {
                 anims: Vec::new(),
                 keys_anim: None,
                 drawn: Drawn::default(),
+                asked_info: false,
             };
             log!("connected: {}", a.label());
             if a.module.model == Model::Keypad15 {
@@ -811,22 +897,48 @@ impl Service {
                 a.keys_anim = None;
                 a.take_screen()?;
                 a.set_backlight(self.screen_level.or(p.keypad.backlight).unwrap_or(100))?;
+                // Black by command when there's no picture: no full-screen JPEG to send.
                 let screen = match &p.keypad.screen {
-                    Some(path) => self.upright_screen(
-                        &imaging::load(path)
-                            .with_context(|| format!("loading {}", path.display()))?,
+                    Some(path) => Some(
+                        self.upright_screen(
+                            &imaging::load(path)
+                                .with_context(|| format!("loading {}", path.display()))?,
+                        ),
                     ),
-                    None => DynamicImage::ImageRgb8(image::RgbImage::new(
+                    None if a.screen_color([0, 0, 0]) => None,
+                    None => Some(DynamicImage::ImageRgb8(image::RgbImage::new(
                         imaging::KEYPAD_SCREEN.0,
                         imaging::KEYPAD_SCREEN.1,
-                    )),
+                    ))),
                 };
-                a.screen_jpeg(&imaging::to_jpeg(
-                    &screen,
-                    imaging::KEYPAD_SCREEN,
-                    JPEG_QUALITY,
-                )?)?;
+                if let Some(screen) = screen {
+                    a.screen_jpeg(&imaging::to_jpeg(
+                        &screen,
+                        imaging::KEYPAD_SCREEN,
+                        JPEG_QUALITY,
+                    )?)?;
+                }
                 a.shown = Default::default();
+                if let Some(path) = &p.keypad.scene {
+                    match self.scene_tiles(path) {
+                        Ok(tiles) => {
+                            let delay = tiles.frames[0].1;
+                            a.keys_anim = Some(KeysAnim {
+                                frames: tiles
+                                    .frames
+                                    .iter()
+                                    .map(|(_, d)| (vec![Vec::new(); 15], *d))
+                                    .collect(),
+                                frame: 0,
+                                due: Instant::now() + delay,
+                                timed: false,
+                                scene: Some(tiles),
+                                pace: Pace::default(),
+                            });
+                        }
+                        Err(e) => log!("key scene {}: {e:#}", path.display()),
+                    }
+                }
                 for key in 0..15u8 {
                     self.draw_key(a, key)?;
                 }
@@ -848,6 +960,7 @@ impl Service {
                         };
                         self.show_frames(a, AnimAt::Dial, frames)?;
                     }
+                    None if a.screen_color([0, 0, 0]) => {}
                     None => {
                         let black = DynamicImage::ImageRgb8(image::RgbImage::new(240, 240));
                         a.screen_jpeg(&imaging::to_jpeg(
@@ -1139,16 +1252,29 @@ impl Service {
             self.send_key(a, key, &DynamicImage::ImageRgb8(face))?;
             return Ok(());
         }
+        let (toggled, look) = (self.is_toggled(key), self.looks[key as usize]);
+        let scene = a.keys_anim.as_ref().and_then(|ka| ka.scene.clone());
+        if let Some(tiles) = scene {
+            let faces = if on_scene(p, key, toggled, look) {
+                Some(self.scene_faces(&tiles, p, key, toggled, look)?)
+            } else {
+                None
+            };
+            if let Some(ka) = &mut a.keys_anim {
+                for (i, f) in ka.frames.iter_mut().enumerate() {
+                    f.0[key as usize] = faces.as_ref().map(|v| v[i].clone()).unwrap_or_default();
+                }
+                if faces.is_some() {
+                    let jpeg = ka.frames[ka.frame].0[key as usize].clone();
+                    a.shown[key as usize] = None;
+                    return a.key_jpeg(key, &jpeg);
+                }
+            }
+        }
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false, Some(key))),
             None => {
-                let frames = key_frames(
-                    &self.renderer,
-                    p,
-                    key,
-                    self.is_toggled(key),
-                    self.looks[key as usize],
-                )?;
+                let frames = key_frames(&self.renderer, p, key, toggled, look, None)?;
                 self.show_frames(a, AnimAt::Key(key), frames)
             }
         }
@@ -1388,22 +1514,26 @@ impl Service {
     }
 
     fn send_key(&self, a: &mut Attached, key: u8, img: &DynamicImage) -> anyhow::Result<()> {
+        if let Some(rgb) = solid(img)
+            && a.key_color(key, rgb)
+        {
+            return Ok(());
+        }
         a.key_jpeg(key, &self.jpeg(img, imaging::KEY)?)
     }
 
     fn send_dial(&self, a: &mut Attached, img: &DynamicImage) -> anyhow::Result<()> {
+        if let Some(rgb) = solid(img)
+            && a.screen_color(rgb)
+        {
+            return Ok(());
+        }
         a.screen_jpeg(&self.jpeg(img, imaging::DIAL_SCREEN)?)
     }
 
     /// A key or dial picture as the module takes it: square, upright, JPEG.
-    fn jpeg(&self, img: &DynamicImage, (w, h): (u32, u32)) -> anyhow::Result<Vec<u8>> {
-        // Fill the square first, so a picture that isn't square turns as it will be shown.
-        let square = img.resize_to_fill(w, h, FilterType::Lanczos3);
-        Ok(imaging::to_jpeg(
-            &self.upright(&square),
-            (w, h),
-            JPEG_QUALITY,
-        )?)
+    fn jpeg(&self, img: &DynamicImage, size: (u32, u32)) -> anyhow::Result<Vec<u8>> {
+        jpeg_for(self.cfg.orientation, img, size)
     }
 
     /// Show the first of `frames` at `at`; when there are more, play them.
@@ -1621,6 +1751,14 @@ impl Service {
 
     /// `img`, filling [`Self::key_grid`], cut into each key's picture, ready to send.
     fn key_tiles(&self, img: &DynamicImage) -> anyhow::Result<Vec<Vec<u8>>> {
+        self.cut(img)
+            .iter()
+            .map(|tile| self.jpeg(tile, imaging::KEY))
+            .collect()
+    }
+
+    /// `img`, filling [`Self::key_grid`], cut into each key's part, by key.
+    fn cut(&self, img: &DynamicImage) -> Vec<DynamicImage> {
         let (k, _) = imaging::KEY;
         let (w, h) = self.key_grid();
         let img = img.resize_to_fill(w, h, FilterType::Triangle);
@@ -1633,9 +1771,93 @@ impl Service {
                     Orientation::Horizontal => (col, row),
                     Orientation::Vertical => (row, 4 - col),
                 };
-                self.jpeg(&img.crop_imm(x * k, y * k, k, k), imaging::KEY)
+                img.crop_imm(x * k, y * k, k, k)
             })
             .collect()
+    }
+
+    /// The key scene at `path`, cut up for the keys: kept from the last time when it's the
+    /// same, so turning a page doesn't load it again. A long one is thinned to [`KEYS_FRAMES`]
+    /// frames, as the screensaver's is, but each shows as long as the picture says, down to
+    /// [`SCENE_FRAME`]: at the screensaver's pace a scene looked choppy, and sending a frame's
+    /// keys took 8 ms on the hub.
+    fn scene_tiles(&self, path: &Path) -> anyhow::Result<Arc<SceneTiles>> {
+        let grid = self.key_grid();
+        let mut kept = self.scene.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = kept.as_ref()
+            && t.path == path
+            && t.grid == grid
+        {
+            return Ok(t.clone());
+        }
+        let started = Instant::now();
+        let frames = match load_picture(path, grid)? {
+            Picture::Still(img) => vec![(img, STILL)],
+            Picture::Moving(frames) => frames,
+        };
+        let step = frames.len().div_ceil(KEYS_FRAMES).max(1);
+        let frames: Vec<(Vec<DynamicImage>, Duration)> = frames
+            .chunks(step)
+            .map(|run| {
+                let delay: Duration = run.iter().map(|(_, d)| *d).sum();
+                (self.cut(&run[0].0), delay.max(SCENE_FRAME))
+            })
+            .collect();
+        anyhow::ensure!(!frames.is_empty(), "it has no pictures in it");
+        log!(
+            "key scene {}: {} frame(s), cut up in {} ms",
+            path.display(),
+            frames.len(),
+            started.elapsed().as_millis()
+        );
+        let tiles = Arc::new(SceneTiles {
+            path: path.to_owned(),
+            grid,
+            frames,
+        });
+        *kept = Some(tiles.clone());
+        Ok(tiles)
+    }
+
+    /// `key`'s face over its part of each of the scene's frames, ready to send. Drawn on as
+    /// many threads as the PC has cores, as a moving scene has many frames.
+    fn scene_faces(
+        &self,
+        tiles: &SceneTiles,
+        p: &Profile,
+        key: u8,
+        toggled: bool,
+        look: Option<usize>,
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        // Only what the threads need: the service itself stays on this one.
+        let (renderer, orientation) = (&self.renderer, self.cfg.orientation);
+        let one = |tile: &DynamicImage| -> anyhow::Result<Vec<u8>> {
+            let mut f = key_frames(renderer, p, key, toggled, look, Some(tile))?;
+            jpeg_for(orientation, &f.swap_remove(0).0, imaging::KEY)
+        };
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let per = tiles.frames.len().div_ceil(threads).max(1);
+        std::thread::scope(|s| {
+            let parts: Vec<_> = tiles
+                .frames
+                .chunks(per)
+                .map(|run| {
+                    s.spawn(move || {
+                        run.iter()
+                            .map(|(t, _)| one(&t[key as usize]))
+                            .collect::<anyhow::Result<Vec<_>>>()
+                    })
+                })
+                .collect();
+            let mut out = Vec::new();
+            for part in parts {
+                out.extend(
+                    part.join()
+                        .map_err(|_| anyhow::anyhow!("drawing the key scene failed"))??,
+                );
+            }
+            Ok(out)
+        })
     }
 
     /// Show a picture across the keys and, when it moves, play it there. A long one is thinned
@@ -1663,6 +1885,8 @@ impl Service {
                 frames: ready,
                 frame: 0,
                 timed: false,
+                scene: None,
+                pace: Pace::default(),
             });
         }
         Ok(())
@@ -1711,29 +1935,57 @@ impl Service {
                 let before = ka.frame;
                 ka.frame = (ka.frame + 1) % ka.frames.len();
                 let started = Instant::now();
+                let late = now.duration_since(ka.due);
                 let mut sent = 0;
                 let mut result = Ok(());
                 for key in 0..15 {
-                    // Only the keys whose part of the picture changed.
+                    // Only the keys whose part of the picture changed; for a scene, not those
+                    // it doesn't cover or that show a message.
                     let jpeg = &ka.frames[ka.frame].0[key];
+                    if jpeg.is_empty() || (ka.scene.is_some() && self.messages[key].is_some()) {
+                        continue;
+                    }
                     if *jpeg != ka.frames[before].0[key] {
                         sent += 1;
+                        a.drawn.keys[key] = None;
                         result = a.module.show_key_jpeg(key as u8, jpeg);
                         if result.is_err() {
                             break;
                         }
                     }
                 }
+                let what = if ka.scene.is_some() {
+                    "key scene"
+                } else {
+                    "screensaver"
+                };
                 if let Err(e) = result {
-                    log!("screensaver on {}: {e}", a.module.model.name());
+                    log!("{what} on {}: {e}", a.module.model.name());
                     a.keys_anim = None;
                     continue;
                 }
                 if !ka.timed && sent > 0 {
                     ka.timed = true;
                     log!(
-                        "screensaver: {sent} keys took {} ms",
+                        "{what}: {sent} keys took {} ms",
                         started.elapsed().as_millis()
+                    );
+                }
+                let pace = &mut ka.pace;
+                let since = *pace.since.get_or_insert(started);
+                pace.frames += 1;
+                pace.late = pace.late.max(late);
+                pace.send = pace.send.max(started.elapsed());
+                if !pace.told && since.elapsed() >= PACE_CHECK {
+                    pace.told = true;
+                    let wanted: Duration = ka.frames.iter().map(|f| f.1).sum();
+                    let secs = since.elapsed().as_secs_f32();
+                    log!(
+                        "{what}: {:.1} frames a second over {secs:.0} s (the picture asks for {:.1}); latest frame {} ms late, slowest sent in {} ms",
+                        pace.frames as f32 / secs,
+                        ka.frames.len() as f32 / wanted.as_secs_f32().max(0.001),
+                        pace.late.as_millis(),
+                        pace.send.as_millis()
                     );
                 }
                 // Keep time, unless the hub fell behind: then skip ahead rather than queue up.
@@ -1931,9 +2183,26 @@ impl Service {
     fn poll_input(&mut self) {
         let mut lost = Vec::new();
         let mut todo: Vec<Input> = Vec::new();
+        // Each module is waited on for input in turn: no longer, all told, than until the next
+        // animation frame is due, so frames go out on time.
+        let now = Instant::now();
+        let next = self
+            .mods
+            .iter()
+            .flat_map(|a| {
+                a.anims
+                    .iter()
+                    .map(|x| x.due)
+                    .chain(a.keys_anim.as_ref().map(|k| k.due))
+            })
+            .min()
+            .map(|d| d.saturating_duration_since(now));
+        let most = u128::from(POLL_MS) * 5;
+        let budget = next.map_or(most, |d| d.as_millis().min(most));
+        let wait = (budget / self.mods.len().max(1) as u128).min(u128::from(POLL_MS)) as i32;
         let mut touched = false;
         for (i, a) in self.mods.iter_mut().enumerate() {
-            match a.module.read_events(5) {
+            match a.module.read_events(wait) {
                 Ok(Some((_, events))) => {
                     for e in events {
                         touched |= is_touch(&e);
@@ -2449,12 +2718,36 @@ fn sample_view(kind: Live, dial: bool) -> View {
 /// The size app icons are read at for keys: more than a key needs, so they shrink cleanly.
 const APP_ICON_PX: u32 = 128;
 
+/// A key or dial picture as the module takes it, with the hub sitting as `o` says: square,
+/// upright, JPEG.
+fn jpeg_for(o: Orientation, img: &DynamicImage, (w, h): (u32, u32)) -> anyhow::Result<Vec<u8>> {
+    // Fill the square first, so a picture that isn't square turns as it will be shown.
+    let square = img.resize_to_fill(w, h, FilterType::Lanczos3);
+    let upright = match o {
+        Orientation::Horizontal => square,
+        Orientation::Vertical => square.rotate90(),
+    };
+    Ok(imaging::to_jpeg(&upright, (w, h), JPEG_QUALITY)?)
+}
+
+/// Whether `key` shows the key scene behind it: it has no picture, colour, live reading or
+/// plugin of its own.
+fn on_scene(p: &Profile, key: u8, toggled: bool, look: Option<usize>) -> bool {
+    p.key(key).is_none_or(|b| {
+        let now = b.look_now(toggled, look);
+        b.plugin.is_none() && b.show.is_none() && now.image.is_none() && now.color.is_none()
+    })
+}
+
+/// `backdrop`, when given, is the key's part of the key scene, drawn behind the icon and label
+/// of a key with no picture of its own.
 pub fn key_frames(
     renderer: &Renderer,
     p: &Profile,
     key: u8,
     toggled: bool,
     look: Option<usize>,
+    backdrop: Option<&DynamicImage>,
 ) -> anyhow::Result<Vec<(DynamicImage, Duration)>> {
     let b = p.key(key);
     let now = b.map(|b| b.look_now(toggled, look)).unwrap_or_default();
@@ -2488,13 +2781,17 @@ pub fn key_frames(
     // Icon only or label only: only when there's an icon to show instead.
     let display = b.and_then(|b| b.display).filter(|_| art.is_some());
     let face = |image: Option<&DynamicImage>| {
+        let fit = match (image, backdrop) {
+            (None, Some(_)) => ImageFit::Fill,
+            _ => b.map(|b| b.image_fit).unwrap_or_default(),
+        };
         DynamicImage::ImageRgb8(renderer.face(
             imaging::KEY,
             &Face {
                 bg,
                 fg,
-                image,
-                fit: b.map(|b| b.image_fit).unwrap_or_default(),
+                image: image.or(backdrop),
+                fit,
                 icon: art.filter(|_| display != Some(KeyDisplay::Label)),
                 icon_color: now.icon_color.unwrap_or(fg),
                 label: now.label.filter(|_| display != Some(KeyDisplay::Icon)),
@@ -2655,7 +2952,7 @@ pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<(
             image::Rgb([90, 90, 90]),
         );
         for key in 0..15u8 {
-            let face = key_frames(&renderer, p, key, false, None)?
+            let face = key_frames(&renderer, p, key, false, None, None)?
                 .swap_remove(0)
                 .0
                 .to_rgb8();

@@ -124,6 +124,16 @@ from a terminal, it prints its log there too.
   follows that level, so the base can dim with the volume. For each module the first that
   applies wins; when none does, the profile's lighting comes back. `mic_in_use` and
   `camera_in_use` are what Windows' own "in use" icon shows.
+- A key scene: `scene` under a profile's `[profiles.keypad]` spreads one picture over all 15
+  keys, behind their icons and labels; an animated GIF plays (thinned to 60 frames, each shown
+  at least a tenth of a second). Keys with a picture, colour, live reading or plugin of their
+  own keep it. A moving scene sends the hub pictures all the time, so it costs more CPU than a
+  still one. Settings › Keypad has it as **Key scene**.
+- Solid colours and module details: a key or screen that's all one colour goes to the hub as a
+  colour command, which is quicker than a picture. When MisterHUB takes the keypad or dial
+  over it asks each for its firmware and screen size, logs them, and Settings › Advanced
+  › Modules lists them (also the tooltip on each module's dot). A dial on firmware older than
+  01.00.04.00 is flagged: it shows a garbled band across pictures.
 - A screensaver: `[screensaver]` with `after` (minutes without a touch on the hub, 10 when
   left out) and `show`: `"dim"` (the default), `"off"`, `"clock"` (the time across the keys
   and on the dial) or `"picture"` (an `image` on the dial and spread across the keys; a GIF
@@ -141,6 +151,12 @@ from a terminal, it prints its log there too.
   keypad page or folder becomes a profile of its own, with keys that switch between them. What
   MisterHUB doesn't do (OBS, Discord, closing apps, lighting switches) is listed, and those
   keys are left empty. Pictures go in `imported\` beside the config.
+- **Import profiles…** also takes Stream Deck profiles (`.streamDeckProfile`, from **Export**
+  in the Stream Deck app). The 15-key Stream Deck's 5 × 3 keys match the keypad's; keys a
+  larger Stream Deck has beyond those, and the Stream Deck + dials, are left out. Pictures,
+  titles (colour and place), shortcuts, text, websites, programs, media keys, page keys and
+  multi-actions come over, and each folder becomes a profile of its own with a Back key. Plugin
+  actions and profile switches are listed as left out, to set up again in MisterHUB.
 - The hub and Settings show the same profile: picking, adding or importing one in Settings
   puts it on the hub (a new one once it's saved), and when the hub changes profile, Settings
   follows.

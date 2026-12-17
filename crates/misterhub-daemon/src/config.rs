@@ -538,6 +538,9 @@ pub struct Keypad {
     pub backlight: Option<u8>,
     /// Image behind the keys.
     pub screen: Option<PathBuf>,
+    /// A picture (an animated GIF plays) spread across all 15 keys, behind their icons and
+    /// labels. Keys with a picture or colour of their own keep it.
+    pub scene: Option<PathBuf>,
     /// Background of keys that set no colour of their own.
     pub key_color: Option<Color>,
     /// Label colour of keys that set none of their own.
@@ -1399,6 +1402,9 @@ impl Config {
         }
         for p in &mut self.profiles {
             if let Some(s) = &mut p.keypad.screen {
+                fix(s);
+            }
+            if let Some(s) = &mut p.keypad.scene {
                 fix(s);
             }
             if let Some(Screen::Image(s)) = &mut p.dial.screen {

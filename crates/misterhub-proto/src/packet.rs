@@ -262,9 +262,69 @@ pub fn fw_version(reply: &[u8]) -> Option<String> {
     Some(s.trim().to_owned())
 }
 
+/// What an LCD module says about itself: its keys and screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LcdInfo {
+    pub rows: u8,
+    pub cols: u8,
+    pub keys: u8,
+    pub screen: (u16, u16),
+    pub key: (u8, u8),
+}
+
+/// Read a device-info feature reply: `[id, 0, len, rows, cols, keys, width u16le, height
+/// u16le, ?, key width, key height]`. HubDeck's PROTOCOL.md gives the bytes from `len` on;
+/// the real keypad and dial put a zero byte before it.
+pub fn lcd_info(reply: &[u8]) -> Option<LcdInfo> {
+    let b = reply.get(..13)?;
+    Some(LcdInfo {
+        rows: b[3],
+        cols: b[4],
+        keys: b[5],
+        screen: (
+            u16::from_le_bytes([b[6], b[7]]),
+            u16::from_le_bytes([b[8], b[9]]),
+        ),
+        key: (b[11], b[12]),
+    })
+}
+/// Whether firmware `version` ("01.00.04.00") is at least `min`. False when it won't read.
+pub fn fw_at_least(version: &str, min: [u8; 4]) -> bool {
+    let parts: Vec<u8> = version
+        .split('.')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    parts.len() == 4 && parts.as_slice() >= min.as_slice()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_info_reads() {
+        // As the keypad and dial sent them (firmware 02.00.01.00 and 01.00.04.00).
+        let keypad = [
+            0x3B, 0, 0x14, 0x03, 0x05, 0x0f, 0xe0, 0x01, 0x10, 0x01, 0x01, 0x48, 0x48,
+        ];
+        assert_eq!(
+            lcd_info(&keypad),
+            Some(LcdInfo {
+                rows: 3,
+                cols: 5,
+                keys: 15,
+                screen: (480, 272),
+                key: (72, 72)
+            })
+        );
+        let dial = [0x4B, 0, 0x14, 0, 0, 0, 0xf0, 0, 0xf0, 0, 0x01, 0xf0, 0xf0];
+        assert_eq!(lcd_info(&dial).unwrap().screen, (240, 240));
+        assert_eq!(lcd_info(&dial[..5]), None);
+        assert!(fw_at_least("01.00.04.00", [1, 0, 4, 0]));
+        assert!(fw_at_least("02.00.01.00", [1, 0, 4, 0]));
+        assert!(!fw_at_least("01.00.03.00", [1, 0, 4, 0]));
+        assert!(!fw_at_least("garbled", [1, 0, 4, 0]));
+    }
 
     fn fake_jpeg(n: usize) -> Vec<u8> {
         let mut v = vec![0xFF, 0xD8, 0xFF, 0xE0];

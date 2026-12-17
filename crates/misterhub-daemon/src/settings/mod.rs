@@ -467,6 +467,8 @@ impl State {
         };
         let mut seen = Vec::new();
         let mut out = Vec::new();
+        // What the service learned from each module (Settings never asks them itself).
+        let known = crate::module_info::read();
         for f in found.unwrap_or_default() {
             let id = (f.model, f.serial.clone());
             // A misread serial would show the same module twice on the board.
@@ -481,6 +483,7 @@ impl State {
                 "name": f.model.name(),
                 "serial": f.serial,
                 "slot": misterhub_device::placement::slot(&f.path),
+                "info": f.serial.as_deref().and_then(|s| known.get(s)),
             }));
         }
         Json::Array(out)
@@ -514,8 +517,8 @@ impl State {
         let Some(files) = rfd::FileDialog::new()
             .set_title("Import profiles")
             .add_filter(
-                "Profiles (MasterHUB .mhz, MisterHUB .misterhub)",
-                &["mhz", "misterhub"],
+                "Profiles (MasterHUB .mhz, MisterHUB .misterhub, Stream Deck .streamDeckProfile)",
+                &["mhz", "misterhub", "streamDeckProfile"],
             )
             .set_parent(window)
             .pick_files()
@@ -529,8 +532,12 @@ impl State {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let got = if name.to_lowercase().ends_with(".mhz") {
+            let lower = name.to_lowercase();
+            let got = if lower.ends_with(".mhz") {
                 crate::mhz::from_mhz(&f, &self.config_dir(), &taken)
+            } else if lower.ends_with(".streamdeckprofile") {
+                crate::streamdeck::from_file(&f, &self.config_dir(), &taken)
+                    .map(crate::streamdeck::tidy)
             } else {
                 bundle::import(&f, &self.config_dir(), &taken)
             };
