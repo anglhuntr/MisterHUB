@@ -402,6 +402,19 @@ fn tabler<'a>(pack: Option<&'a Pack>, name: &str) -> Option<(&'a FontVec, char)>
 mod tests {
     use super::*;
 
+    /// Run with MISTERHUB_GET_TABLER=<folder> to download the pack there, as Settings does.
+    #[test]
+    fn the_pack_downloads() {
+        let Some(dir) = std::env::var_os("MISTERHUB_GET_TABLER") else {
+            return;
+        };
+        let dir = Path::new(&dir);
+        let started = std::time::Instant::now();
+        download_pack(dir).unwrap();
+        eprintln!("downloaded in {:?}", started.elapsed());
+        assert!(pack_installed(dir));
+    }
+
     #[test]
     fn names_parse_and_print() {
         let mute = IconName::parse("mute").unwrap();
