@@ -188,11 +188,11 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
             };
             state.set_text(match (&st.error, st.warning) {
                 (Some(_), _) => "Config error: see the log".to_owned(),
-                (None, Some(_)) => "The base keeps the PC awake: lay the hub flat".to_owned(),
+                (None, Some(_)) => "The base keeps the PC awake (see Settings)".to_owned(),
                 (None, None) => format!("{modules} · {shown}"),
             });
             let _ = tray.set_tooltip(Some(match st.warning {
-                Some(_) => "MisterHUB · the base keeps the PC awake: lay the hub flat".to_owned(),
+                Some(_) => "MisterHUB · the base keeps the PC awake".to_owned(),
                 None => format!("MisterHUB · {shown} · {modules}"),
             }));
         }

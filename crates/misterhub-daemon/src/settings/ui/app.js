@@ -394,7 +394,7 @@ function showInput(e) {
   if (e.t === 'quit') { closeWithHub(); return; }
   if (e.t === 'notice') {
     // Something to know about the hub, such as the base keeping the computer awake.
-    if (e.text) banner(e.text, 'info');
+    if (e.text) tiltBanner(e.text);
     else if ($('#banner').classList.contains('info')) banner(null);
     return;
   }
@@ -3236,6 +3236,10 @@ function generalPanel() {
           },
         })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms')));
     }), hint('For keys, knobs and the dial with something set for a hold or a double press. Empty means the usual time.')),
+    section('Hub', field('Warn when the base keeps the PC awake', seg(
+      [['on', 'On'], ['off', 'Off']], S.doc.tilt_warning === false ? 'off' : 'on',
+      (v) => commit((d) => setOrDel(d, 'tilt_warning', v === 'off' ? false : undefined), { panel: true }))),
+    hint('Standing at an angle, the base sends tilt reports that Windows counts as you using the PC, so it never sleeps. Lying flat, it stops. Turn this off if your hub stays on a stand.')),
     section('Weather',
       field('Place', h('input', {
         type: 'text', value: S.doc.weather?.place || '', placeholder: 'Berlin, or 52.52, 13.41', 'aria-label': 'Weather place',
@@ -3766,7 +3770,20 @@ function toast(text) {
 
 /** A message across the top: a warning (`info`) or an error. Its first sentence (or line) is
  * the headline; the rest says what to do. */
-function banner(text, kind = 'error') {
+/** The base keeping the PC awake (the only thing the service warns about), with a way to stop
+ * being told for a hub that stays on a stand. */
+function tiltBanner(text) {
+  banner(text, 'info', [{
+    label: 'Don’t warn me again',
+    onclick: () => {
+      commit((d) => { d.tilt_warning = false; }, { panel: true });
+      banner(null);
+      toast('Turned off. Settings ▸ General ▸ Hub turns it back on.');
+    },
+  }]);
+}
+
+function banner(text, kind = 'error', actions = null) {
   const b = $('#banner');
   if (!text) { b.hidden = true; return; }
   b.className = `banner${kind === 'info' ? ' info' : ''}`;
@@ -3775,6 +3792,7 @@ function banner(text, kind = 'error') {
   b.replaceChildren(
     h('span', { class: 'banner-icon' }, icon(kind === 'info' ? 'warn' : 'error')),
     h('div', { class: 'msg' }, h('div', { class: 'text' }, h('b', null, lead), rest ? h('span', { class: 'rest' }, rest) : null)),
+    ...(actions || []).map((a) => h('button', { class: 'btn small banner-btn', onclick: a.onclick }, a.label)),
     h('button', { class: 'icon-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => { b.hidden = true; } }, icon('x')));
   b.hidden = false;
 }
@@ -3975,7 +3993,7 @@ async function load() {
   if (['key', 'dial', 'knob', 'wheel', 'general', 'profile', 'lighting', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
-  if (!r.problem) MH.call('notice').then((t) => { if (t) banner(t, 'info'); }).catch(() => {});
+  if (!r.problem) MH.call('notice').then((t) => { if (t) tiltBanner(t); }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   loadApps();
   renderAll();

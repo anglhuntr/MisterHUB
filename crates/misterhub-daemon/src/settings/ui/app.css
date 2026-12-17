@@ -196,6 +196,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .banner .msg b { font-weight: 600; }
 .banner .msg .rest { opacity: 0.85; }
 .banner .msg b + .rest::before { content: " "; }
+.banner .banner-btn { flex: none; align-self: center; white-space: nowrap; }
 .banner .icon-btn { flex: none; align-self: center; color: inherit; opacity: 0.75; }
 .banner .icon-btn:hover { opacity: 1; }
 .banner.info { background: rgba(245, 176, 49, 0.09); border-color: rgba(245, 176, 49, 0.3); border-left-color: var(--warn); color: var(--warn-text); }

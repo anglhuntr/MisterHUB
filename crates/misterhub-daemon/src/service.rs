@@ -74,9 +74,10 @@ pub struct Status {
 }
 
 /// What MisterHUB says while the base keeps the computer awake ([`TiltWatch`]).
-pub const TILT_WARNING: &str = "The hub's base keeps reporting that it's moving, and Windows \
-    counts that as you using the PC, so the monitors won't turn off and it won't sleep. Lay the \
-    hub flat on a steady surface.";
+pub const TILT_WARNING: &str = "The hub's base keeps the PC awake. Standing at an angle, it sends \
+    a tilt report twice a second, and Windows counts each one as you using the PC, so the \
+    monitors won't turn off and it won't sleep. Lying flat, it stops. Nothing else can stop it, \
+    not even closing MisterHUB.";
 
 /// The base reports its tilt by itself whenever it thinks it's moving. Sitting at some angles
 /// it thinks so all the time and reports twice a second for good (seen 2026-12-16, with or
@@ -461,6 +462,11 @@ impl Service {
         &self.cfg.profiles[self.active]
     }
 
+    /// The tilt warning, unless the config turned it off.
+    fn shown_warning(&self) -> Option<&'static str> {
+        self.tilt.warning().filter(|_| self.cfg.tilt_warning)
+    }
+
     fn status(&self) -> Status {
         Status {
             profiles: self.cfg.profiles.iter().map(|p| p.name.clone()).collect(),
@@ -468,7 +474,7 @@ impl Service {
             modules: self.mods.len(),
             app: self.app.clone(),
             error: self.config_error.clone(),
-            warning: self.tilt.warning(),
+            warning: self.shown_warning(),
             lights: self.lights,
         }
     }
@@ -504,7 +510,7 @@ impl Service {
                 self.mods.len(),
                 self.active,
                 self.app.clone(),
-                self.tilt.warned,
+                self.shown_warning(),
                 self.lights,
             );
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
@@ -542,13 +548,13 @@ impl Service {
                 self.mods.len(),
                 self.active,
                 self.app.clone(),
-                self.tilt.warned,
+                self.shown_warning(),
                 self.lights,
             ) != before
             {
                 let _ = ctl.status.send(self.status());
                 if let Some(w) = &self.watchers {
-                    w.notice(self.tilt.warning());
+                    w.notice(self.shown_warning());
                 }
             }
             if self.mods.is_empty() {

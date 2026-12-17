@@ -43,11 +43,19 @@ pub struct Config {
     /// first that applies wins.
     #[serde(default)]
     pub status_lights: Vec<StatusLight>,
+    /// Whether to say so when the base keeps the computer awake (its tilt reports, standing at
+    /// an angle). Off for a hub that stays on a stand: nothing can stop the reports there.
+    #[serde(default = "yes")]
+    pub tilt_warning: bool,
     /// What the Settings window's Actions and Apps lists hold besides their own.
     #[serde(default)]
     #[allow(dead_code)]
     pub library: Library,
     pub profiles: Vec<Profile>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// `[library]`: your own additions to Settings' lists, and what you've hidden from them. Only
@@ -2200,6 +2208,14 @@ mod tests {
         assert_eq!(l.brightness, Some(60));
         let l = cfg.light(&cfg.profiles[1], LedModule::Base);
         assert_eq!(l.effect, Some(LedEffect::Rainbow));
+    }
+
+    #[test]
+    fn the_tilt_warning_is_on_unless_turned_off() {
+        let on = Config::parse("[[profiles]]\nname = \"a\"\n").unwrap();
+        assert!(on.tilt_warning);
+        let off = Config::parse("tilt_warning = false\n[[profiles]]\nname = \"a\"\n").unwrap();
+        assert!(!off.tilt_warning);
     }
 
     #[test]

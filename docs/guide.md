@@ -171,6 +171,13 @@ pictures on the keys and the dial so they read upright on a standing hub. It's a
 than read from the hub, as in the vendor app: the base has a tilt sensor, but on the base tested
 it reported "flat" in every position.
 
+Standing at an angle (on a stand, say), some bases send a tilt report twice a second for as long
+as they stand there, with or without MisterHUB. Windows counts each one as someone using the PC,
+so the monitors never turn off and it never sleeps; lying flat, the reports stop, and no command
+stops them otherwise. MisterHUB notices and says so in the tray and across the top of Settings.
+For a hub that stays on a stand, **Don't warn me again** on that message, or General › **Hub**,
+turns the warning off (`tilt_warning = false` in the config).
+
 Settings is light or dark like Windows, or always one or the other (General › **Appearance**,
 kept as `theme` in the config). Only the window changes: the picture of the hub stays black,
 like the hub.
