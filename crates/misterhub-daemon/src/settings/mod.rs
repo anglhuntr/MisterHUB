@@ -33,14 +33,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, w};
 use wry::http::{Request, Response, header};
-use wry::{WebContext, WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
-use crate::config::Config;
+use crate::config::{Config, Theme as ThemeChoice};
 use crate::log;
 
 const TITLE: &str = "MisterHUB Settings";
-/// Page background, also used for the title bar and the window before the page draws.
-const BACKGROUND: [u8; 3] = [0x14, 0x14, 0x17];
+/// Page background, dark and light, also used for the title bar and the window before the
+/// page draws (`--bg` in app.css).
+const DARK_BACKGROUND: [u8; 3] = [0x14, 0x14, 0x17];
+const LIGHT_BACKGROUND: [u8; 3] = [0xf3, 0xf3, 0xf6];
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const APP_CSS: &str = include_str!("ui/app.css");
@@ -70,12 +72,15 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
     }
     log!("settings: open, config {}", opts.config.display());
 
+    let choice = std::fs::read_to_string(&opts.config)
+        .map(|t| ThemeChoice::in_text(&t))
+        .unwrap_or_default();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title(TITLE)
         .with_inner_size(LogicalSize::new(1240.0, 800.0))
         .with_min_inner_size(LogicalSize::new(980.0, 640.0))
-        .with_theme(Some(Theme::Dark))
+        .with_theme(window_theme(choice))
         .with_window_icon(Icon::from_rgba(crate::tray::icon_rgba(64), 64, 64).ok())
         .build(&event_loop)
         .context("creating the settings window")?;
@@ -90,10 +95,12 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let proxy = event_loop.create_proxy();
-    let [r, g, b] = BACKGROUND;
+    let [r, g, b] = background(&window);
     let plugin_config = opts.config.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color((r, g, b, 255))
+        // The page's colours follow `prefers-color-scheme`.
+        .with_theme(page_theme(choice))
         .with_custom_protocol("misterhub".into(), move |_, req| serve(&config_dir, &req))
         .with_custom_protocol("mhplugin".into(), move |_, req| {
             plugins::serve(&plugin_config, &req)
@@ -131,6 +138,13 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
                 if webview.evaluate_script("MH.requestClose()").is_err() {
                     *flow = ControlFlow::Exit;
                 }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::ThemeChanged(_),
+                ..
+            } => {
+                // Windows went light or dark, and the window follows it.
+                follow_theme(&window, &webview);
             }
             Event::UserEvent(UserEvent::Live(j)) => {
                 let _ = webview.evaluate_script(&format!("MH.live&&MH.live({j})"));
@@ -222,6 +236,13 @@ impl State {
         }
         let result = match cmd {
             "load" => self.load(),
+            "theme" => {
+                let choice = ThemeChoice::in_text(&format!("theme = {}", args["theme"]));
+                window.set_theme(window_theme(choice));
+                let _ = webview.set_theme(page_theme(choice));
+                follow_theme(window, webview);
+                Ok(Json::Null)
+            }
             "icons" => Ok(icon_list(&self.config_dir())),
             "readyProfiles" => ready::list(),
             "save" => self.save(args),
@@ -732,9 +753,43 @@ fn audio_devices(input: bool) -> Json {
     )
 }
 
+/// The window's own theme for the setting: none follows Windows.
+fn window_theme(choice: ThemeChoice) -> Option<Theme> {
+    match choice {
+        ThemeChoice::System => None,
+        ThemeChoice::Light => Some(Theme::Light),
+        ThemeChoice::Dark => Some(Theme::Dark),
+    }
+}
+
+/// The page's colour scheme for the setting: auto follows Windows.
+fn page_theme(choice: ThemeChoice) -> wry::Theme {
+    match choice {
+        ThemeChoice::System => wry::Theme::Auto,
+        ThemeChoice::Light => wry::Theme::Light,
+        ThemeChoice::Dark => wry::Theme::Dark,
+    }
+}
+
+/// The page's background for the theme the window has now.
+fn background(window: &Window) -> [u8; 3] {
+    if window.theme() == Theme::Light {
+        LIGHT_BACKGROUND
+    } else {
+        DARK_BACKGROUND
+    }
+}
+
+/// After the theme changed: the title bar and what shows before the page draws.
+fn follow_theme(window: &Window, webview: &WebView) {
+    tint_title_bar(window);
+    let [r, g, b] = background(window);
+    let _ = webview.set_background_color((r, g, b, 255));
+}
+
 /// Colour the title bar like the page (Windows 11; ignored by older versions).
 fn tint_title_bar(window: &Window) {
-    let [r, g, b] = BACKGROUND;
+    let [r, g, b] = background(window);
     let color = COLORREF(u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
     let hwnd = HWND(window.hwnd() as _);
     unsafe {

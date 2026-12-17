@@ -1,4 +1,4 @@
-/* MisterHUB settings. Dark, with one violet accent; modules drawn as soft-lit cards. */
+/* MisterHUB settings. Dark or light, with one violet accent; modules drawn as soft-lit cards. */
 
 :root {
   --bg: #141417;
@@ -16,9 +16,93 @@
   --good: #2fd49a;
   --warn: #f5b031;
   --bad: #ff5d73;
+  --top: #18181c;
+  --hover-line: #4a4a54;
+  --hover-bg: #2c2c32;
+  --hover-soft: rgba(255, 255, 255, 0.08);
+  --field: #121215;
+  --seg: #121215;
+  --seg-on: #26262b;
+  --menu: #222227;
+  --modal: #1f1f24;
+  --toast: #2a2a30;
+  --scrim: rgba(5, 5, 8, 0.6);
+  --shadow: rgba(0, 0, 0, 0.55);
+  --stage-glow: #1f1d26;
+  --overlay: rgba(20, 20, 24, 0.7);
+  --overlay-line: rgba(255, 255, 255, 0.08);
+  --shelf-line: rgba(255, 255, 255, 0.12);
+  --tint: rgba(0, 0, 0, 0.15);
+  --tint-2: rgba(255, 255, 255, 0.02);
+  --swatch-line: rgba(255, 255, 255, 0.15);
+  --bad-text: #ffc2cb;
+  --warn-text: #ffe2a8;
+  --thumb: #0b0b0d;
+  --scroll: #34343b;
+  --pre: #101013;
   --radius: 12px;
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   color-scheme: dark;
+}
+
+/* Light, when the window is set to it (or to follow Windows, and Windows is light). Only the
+   window around the hub turns light: the hub is black, so it stays dark (below). */
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f3f3f6;
+    --bg-2: #fafafc;
+    --card: #ffffff;
+    --card-2: #ececf1;
+    --line: #e1e1e7;
+    --line-2: #cfcfd7;
+    --text: #1b1b21;
+    --text-2: #50505a;
+    --text-3: #7c7c86;
+    --accent: #8a3dd0;
+    --accent-2: #7330b4;
+    --accent-soft: rgba(138, 61, 208, 0.12);
+    --good: #0f8f62;
+    --warn: #9a6200;
+    --bad: #cc2440;
+    --top: #fbfbfd;
+    --hover-line: #b4b4be;
+    --hover-bg: #e4e4ea;
+    --hover-soft: rgba(0, 0, 0, 0.06);
+    --field: #ffffff;
+    --seg: #e6e6ec;
+    --seg-on: #ffffff;
+    --menu: #ffffff;
+    --modal: #ffffff;
+    --toast: #ffffff;
+    --scrim: rgba(30, 30, 40, 0.35);
+    --shadow: rgba(20, 20, 40, 0.16);
+    --stage-glow: #ffffff;
+    --overlay: rgba(255, 255, 255, 0.85);
+    --overlay-line: rgba(0, 0, 0, 0.1);
+    --shelf-line: rgba(0, 0, 0, 0.2);
+    --tint: rgba(0, 0, 0, 0.025);
+    --tint-2: rgba(0, 0, 0, 0.02);
+    --swatch-line: rgba(0, 0, 0, 0.2);
+    --bad-text: #9c1830;
+    --warn-text: #6b4400;
+    --thumb: #e6e6eb;
+    --scroll: #c4c4cc;
+    --pre: #f6f6f8;
+    color-scheme: light;
+  }
+  /* The hub's black parts keep the dark colours for what's written on them. */
+  .card, .key, .dial-ring, .ready-keys {
+    --text: #ececf1;
+    --text-2: #a4a4ae;
+    --text-3: #6c6c76;
+    --line: #2e2e34;
+    --line-2: #3a3a42;
+    --card: #1e1e22;
+    --card-2: #26262b;
+    --accent-soft: rgba(176, 92, 240, 0.16);
+    --hover-soft: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+  }
 }
 
 * { box-sizing: border-box; }
@@ -43,7 +127,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   height: 56px;
   padding: 0 16px 0 20px;
   border-bottom: 1px solid var(--line);
-  background: linear-gradient(180deg, #18181c, var(--bg));
+  background: linear-gradient(180deg, var(--top), var(--bg));
   flex: none;
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 15px; letter-spacing: 0.2px; }
@@ -81,7 +165,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border-radius: 8px; border: 1px solid var(--line-2);
   background: var(--card-2); cursor: pointer;
 }
-.btn:hover { border-color: #4a4a54; background: #2c2c32; }
+.btn:hover { border-color: var(--hover-line); background: var(--hover-bg); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn.primary { background: linear-gradient(180deg, var(--accent), var(--accent-2)); border-color: transparent; color: #fff; font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.08); }
@@ -101,18 +185,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .banner {
   flex: none; padding: 10px 20px; font-size: 13px;
   background: rgba(255, 93, 115, 0.12); border-bottom: 1px solid rgba(255, 93, 115, 0.35);
-  color: #ffc2cb; white-space: pre-wrap; user-select: text;
+  color: var(--bad-text); white-space: pre-wrap; user-select: text;
   display: flex; gap: 12px; align-items: flex-start;
 }
 .banner .msg { flex: 1; }
-.banner.info { background: rgba(245, 176, 49, 0.1); border-color: rgba(245, 176, 49, 0.35); color: #ffe2a8; }
+.banner.info { background: rgba(245, 176, 49, 0.1); border-color: rgba(245, 176, 49, 0.35); color: var(--warn-text); }
 
 /* ---------- layout ---------- */
 .main { flex: 1; display: flex; min-height: 0; }
 .stage {
   flex: 1; position: relative; overflow: hidden;
   background:
-    radial-gradient(1000px 600px at 50% 45%, #1f1d26 0%, transparent 70%),
+    radial-gradient(1000px 600px at 50% 45%, var(--stage-glow) 0%, transparent 70%),
     var(--bg);
 }
 .panel {
@@ -129,15 +213,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .strip.base-strip { top: auto; bottom: 6px; margin-top: 0; height: 6px; border-radius: 3px; }
 .board-turn {
   position: absolute; left: 14px; top: 12px; display: flex; padding: 2px; gap: 2px;
-  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; background: rgba(20, 20, 24, 0.7);
+  border: 1px solid var(--overlay-line); border-radius: 8px; background: var(--overlay);
 }
 .board-turn button {
   padding: 4px 10px; border: 0; border-radius: 6px; background: none;
   color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer;
 }
-.board-turn button:hover { color: var(--text-1, #fff); }
+.board-turn button:hover { color: var(--text); }
 .board-turn button.on { background: var(--accent); color: #fff; }
-.card.shelf { outline: 1px dashed rgba(255, 255, 255, 0.12); outline-offset: 6px; }
+.card.shelf { outline: 1px dashed var(--shelf-line); outline-offset: 6px; }
 /* A module drawn upright and turned the way it sits on the base; its text is turned back. */
 .card-turn { position: absolute; left: 50%; top: 50%; transform-origin: center; }
 /* Keys and the dial screen turn back as MisterHUB turns their pictures for how the hub sits
@@ -278,7 +362,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 input[type=text], input[type=number], select, textarea {
   width: 100%; height: 34px; padding: 0 10px; border-radius: 8px;
-  border: 1px solid var(--line-2); background: #121215; outline: none;
+  border: 1px solid var(--line-2); background: var(--field); outline: none;
   user-select: text;
 }
 textarea { height: auto; min-height: 58px; padding: 8px 10px; resize: vertical; line-height: 1.35; }
@@ -289,10 +373,10 @@ select { appearance: none; padding-right: 30px; cursor: pointer;
   background-position: calc(100% - 16px) 15px, calc(100% - 11px) 15px; background-size: 5px 5px; background-repeat: no-repeat; }
 input.invalid { border-color: var(--bad); }
 
-.seg { display: flex; padding: 3px; border-radius: 9px; background: #121215; border: 1px solid var(--line-2); gap: 3px; }
+.seg { display: flex; padding: 3px; border-radius: 9px; background: var(--seg); border: 1px solid var(--line-2); gap: 3px; }
 .seg button { flex: 1; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; font-size: 12.5px; white-space: nowrap; }
 .seg button:hover { color: var(--text); }
-.seg button.on { background: var(--card-2); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.5), inset 0 0 0 1px var(--line-2); }
+.seg button.on { background: var(--seg-on); color: var(--text); box-shadow: 0 1px 3px var(--shadow), inset 0 0 0 1px var(--line-2); }
 
 .color { display: flex; align-items: center; gap: 8px; }
 .swatch { position: relative; width: 34px; height: 34px; border-radius: 8px; flex: none; overflow: hidden; border: 1px solid var(--line-2); cursor: pointer; }
@@ -303,7 +387,7 @@ input.invalid { border-color: var(--bad); }
 .color input[type=text] { flex: 1; text-transform: uppercase; }
 .color input[type=text]::placeholder { text-transform: none; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.presets button { width: 20px; height: 20px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.15); cursor: pointer; padding: 0; }
+.presets button { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--swatch-line); cursor: pointer; padding: 0; }
 .presets button:hover { transform: scale(1.12); }
 
 .range { display: flex; align-items: center; gap: 10px; }
@@ -313,22 +397,22 @@ input.invalid { border-color: var(--bad); }
 
 .effects { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .effects button {
-  height: 54px; border-radius: 9px; border: 1px solid var(--line-2); background: #121215; cursor: pointer;
+  height: 54px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--field); cursor: pointer;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 12px; color: var(--text-2);
 }
 .effects button .sw { width: 34px; height: 6px; border-radius: 3px; --led-solid: var(--accent); --led: var(--accent); background: var(--led); }
-.effects button:hover { border-color: #4a4a54; color: var(--text); }
+.effects button:hover { border-color: var(--hover-line); color: var(--text); }
 .effects button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
 .effects button.inherit { border-style: dashed; }
 
 .image-field { display: flex; gap: 10px; align-items: center; }
-.thumb { width: 56px; height: 56px; border-radius: 8px; background: #0b0b0d center / cover no-repeat; border: 1px solid var(--line-2); flex: none; display: grid; place-items: center; color: var(--text-3); }
+.thumb { width: 56px; height: 56px; border-radius: 8px; background: var(--thumb) center / cover no-repeat; border: 1px solid var(--line-2); flex: none; display: grid; place-items: center; color: var(--text-3); }
 .thumb svg { width: 20px; height: 20px; }
 .image-field .path { flex: 1; min-width: 0; font-size: 12px; color: var(--text-2); word-break: break-all; }
 
 .key-preview { width: 96px; height: 96px; border-radius: 12px; pointer-events: none; font-size: 15px; }
 
-.action { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: rgba(0,0,0,0.15); }
+.action { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--tint); }
 .action + .action { margin-top: 10px; }
 .action .cap { font-size: 12px; color: var(--text-2); margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
 .action .cap svg { width: 14px; height: 14px; color: var(--text-3); }
@@ -340,15 +424,15 @@ input.invalid { border-color: var(--bad); }
 .step-tools { display: flex; flex-direction: column; gap: 2px; flex: none; }
 .step-tools .icon-btn { width: 24px; height: 24px; font-size: 13px; }
 .step-tools .icon-btn svg { width: 12px; height: 12px; }
-.action.step { padding: 8px; background: rgba(255, 255, 255, 0.02); }
+.action.step { padding: 8px; background: var(--tint-2); }
 .action.step + .action.step { margin-top: 0; }
 .recording { border-color: var(--accent) !important; box-shadow: 0 0 0 3px var(--accent-soft); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip { height: 24px; padding: 0 9px; border-radius: 12px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2); cursor: pointer; font-size: 12px; }
-.chip:hover { color: var(--text); border-color: #4a4a54; }
+.chip:hover { color: var(--text); border-color: var(--hover-line); }
 span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default; padding-right: 3px; color: var(--text); margin-bottom: 8px; }
 .chip-x { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 9px; background: transparent; color: var(--text-3); cursor: pointer; padding: 0; }
-.chip-x:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.chip-x:hover { color: var(--text); background: var(--hover-soft); }
 .chip-x svg { width: 12px; height: 12px; }
 .row > input[list] { flex: 1; min-width: 0; }
 
@@ -360,7 +444,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 /* ---------- menu, modal, toast ---------- */
 .menu {
   position: fixed; z-index: 50; min-width: 220px; padding: 6px; border-radius: 10px;
-  background: #222227; border: 1px solid var(--line-2); box-shadow: 0 16px 40px rgba(0,0,0,0.55);
+  background: var(--menu); border: 1px solid var(--line-2); box-shadow: 0 16px 40px var(--shadow);
 }
 .menu button { display: flex; width: 100%; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; }
 .menu button:hover { background: var(--card-2); }
@@ -368,8 +452,8 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .menu .shortcut { margin-left: auto; padding-left: 18px; color: var(--text-2); font-size: 12px; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 2px; }
 
-.modal-back { position: fixed; inset: 0; z-index: 60; background: rgba(5, 5, 8, 0.6); display: grid; place-items: center; }
-.modal { width: 440px; max-width: calc(100vw - 40px); border-radius: 14px; background: #1f1f24; border: 1px solid var(--line-2); box-shadow: 0 30px 70px rgba(0,0,0,0.6); padding: 22px; }
+.modal-back { position: fixed; inset: 0; z-index: 60; background: var(--scrim); display: grid; place-items: center; }
+.modal { width: 440px; max-width: calc(100vw - 40px); border-radius: 14px; background: var(--modal); border: 1px solid var(--line-2); box-shadow: 0 30px 70px var(--shadow); padding: 22px; }
 .modal h2 { margin: 0 0 8px; font-size: 16px; }
 .modal p { margin: 0 0 18px; color: var(--text-2); white-space: pre-wrap; user-select: text; }
 .modal .buttons { display: flex; justify-content: flex-end; gap: 8px; }
@@ -377,16 +461,16 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 
 .toast {
   position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 20px); z-index: 70;
-  padding: 10px 16px; border-radius: 10px; background: #2a2a30; border: 1px solid var(--line-2);
-  box-shadow: 0 12px 30px rgba(0,0,0,0.5); opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s;
+  padding: 10px 16px; border-radius: 10px; background: var(--toast); border: 1px solid var(--line-2);
+  box-shadow: 0 12px 30px var(--shadow); opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 .fatal { max-width: 560px; margin: 16vh auto 0; text-align: center; color: var(--text-2); }
-.fatal pre { text-align: left; white-space: pre-wrap; background: #101013; border: 1px solid var(--line); border-radius: 10px; padding: 14px; color: #ffc2cb; user-select: text; }
+.fatal pre { text-align: left; white-space: pre-wrap; background: var(--pre); border: 1px solid var(--line); border-radius: 10px; padding: 14px; color: var(--bad-text); user-select: text; }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: #34343b; border-radius: 5px; border: 2px solid var(--bg-2); }
+::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 5px; border: 2px solid var(--bg-2); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 .code { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font: 11px/1.45 Consolas, 'Cascadia Mono', monospace; color: var(--text); white-space: pre-wrap; word-break: break-all; user-select: text; }

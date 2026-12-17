@@ -19,6 +19,7 @@ This is an independent interoperability implementation written from the protocol
 | Hub handed back to its firmware after a crash | tested on hardware |
 | Hub goes dark when Windows sleeps, shuts down or signs out | built; not yet tested on hardware |
 | Settings window: keys, knobs, dial, wheels, lighting, profiles | tested on hardware |
+| Light theme for Settings (or dark, or like Windows) | built; not yet tested |
 | Mic mute and level, switching audio devices, monitor and hub brightness | tested on hardware |
 | Toggle keys, game hotkeys, seeking, album art | tested on hardware |
 | Timer, weather, temperature and time-zone tiles; status lights | tested on hardware |
@@ -198,6 +199,10 @@ up), kept as `orientation` in the config. The board turns to match, and MisterHU
 pictures on the keys and the dial so they read upright on a standing hub. It's a choice rather
 than read from the hub, as in the vendor app: the base has a tilt sensor, but on the base tested
 it reported "flat" in every position.
+
+Settings is light or dark like Windows, or always one or the other (General › **This window**,
+kept as `theme` in the config). Only the window changes: the picture of the hub stays black,
+like the hub.
 
 The slot table agrees with [HubDeck](https://github.com/Przemotar/hubdeck)'s, which was checked
 on hardware, wherever the vendor app's own layout agrees with itself; HubDeck's notes on the

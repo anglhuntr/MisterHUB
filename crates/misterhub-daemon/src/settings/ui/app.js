@@ -81,6 +81,17 @@ function icon(name) {
  * the key and dial pictures to read upright to match. */
 const orientation = () => (S.doc?.orientation === 'vertical' ? 'vertical' : 'horizontal');
 
+/** The Settings window's colours, from the config: 'system' (like Windows), 'light' or 'dark'. */
+const theme = () => (['light', 'dark'].includes(S.doc?.theme) ? S.doc.theme : 'system');
+
+/** Have the window take the theme the config asks for (after a change, an undo or a reload).
+ * The page's colours follow from it, through prefers-color-scheme. */
+function syncTheme() {
+  if (!S.doc || S.theme === theme()) return;
+  S.theme = theme();
+  MH.call('theme', { theme: S.theme }).catch(() => {});
+}
+
 const S = {
   doc: null,
   path: '',
@@ -592,6 +603,7 @@ function turnName(b) {
 /* ------------------------------------------------------------------ top bar */
 
 function renderTop() {
+  syncTheme();
   const nav = $('#profiles');
   nav.replaceChildren(
     ...S.doc.profiles.map((p, i) => h('button', {
@@ -2104,6 +2116,10 @@ function generalPanel() {
         (u) => commit((d) => { setOrDel(d.weather, 'units', u === 'fahrenheit' ? u : undefined); }, { panel: true }))) : null,
       hint('For Weather tiles. The place goes to Open-Meteo (open-meteo.com, no account needed), which finds it and sends back the weather every ten minutes while a tile shows it.')),
     screensaverSection(),
+    section('This window', field('Colours', seg(
+      [['system', 'Like Windows'], ['light', 'Light'], ['dark', 'Dark']], theme(),
+      (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
+      hint('Settings only: the hub keeps its own colours.')),
     section('Key labels', imageField({
       label: 'Font', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),

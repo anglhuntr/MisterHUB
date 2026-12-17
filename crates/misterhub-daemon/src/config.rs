@@ -30,6 +30,11 @@ pub struct Config {
     /// How the hub sits. Standing up, key and dial pictures are turned to read upright.
     #[serde(default)]
     pub orientation: Orientation,
+    /// How the Settings window looks. Here so the config is checked; the window reads it
+    /// from the file itself ([`Theme::in_text`]), even when the rest won't read.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub theme: Theme,
     /// Where the weather tiles show the weather for.
     pub weather: Option<Weather>,
     /// What the keypad and dial screens do when the hub is left alone a while.
@@ -172,6 +177,29 @@ pub enum Orientation {
     #[default]
     Horizontal,
     Vertical,
+}
+
+/// `theme = "system"` (follow Windows, the default), `"light"` or `"dark"`: the Settings
+/// window's colours.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// The theme `config.toml`'s text asks for, even when the rest of it can't be read, so the
+    /// window opens in the right colours either way.
+    pub fn in_text(text: &str) -> Self {
+        let table: toml::Table = text.parse().unwrap_or_default();
+        table
+            .get("theme")
+            .and_then(|v| Self::deserialize(v.clone()).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// `[api]`: HTTP on 127.0.0.1 only, with a token, for scripts and `misterhubd --mcp`.
@@ -1293,6 +1321,22 @@ mod tests {
         assert!(cfg.profiles.len() >= 2);
         assert_eq!(cfg.start_profile(), 0);
         assert_eq!(cfg.orientation, Orientation::Horizontal);
+    }
+
+    #[test]
+    fn theme() {
+        let one = "[[profiles]]\nname = \"a\"\n";
+        assert_eq!(Config::parse(one).unwrap().theme, Theme::System);
+        let cfg = Config::parse(&format!("theme = \"light\"\n{one}")).unwrap();
+        assert_eq!(cfg.theme, Theme::Light);
+        assert!(Config::parse(&format!("theme = \"pink\"\n{one}")).is_err());
+        // The window finds it even in a file that doesn't read as a config.
+        assert_eq!(
+            Theme::in_text("theme = \"dark\"\nprofiles = 3\n"),
+            Theme::Dark
+        );
+        assert_eq!(Theme::in_text("theme = \"pink\""), Theme::System);
+        assert_eq!(Theme::in_text("not toml ["), Theme::System);
     }
 
     #[test]

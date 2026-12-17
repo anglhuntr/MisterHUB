@@ -122,6 +122,9 @@ profile = "media"
 # How the hub sits: "horizontal" (lying flat, the default) or "vertical" (standing up, a quarter
 # turn anticlockwise). Standing up, key and dial pictures are turned to read upright.
 # orientation = "vertical"
+# The Settings window's colours: "system" (light or dark like Windows, the default), "light"
+# or "dark".
+# theme = "light"
 
 [lighting]
 effect = "static"
