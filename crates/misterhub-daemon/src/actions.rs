@@ -24,6 +24,8 @@ pub enum Effect {
     HubBrightness(i32),
     /// Turn the keypad to another page of the profile.
     Page(crate::config::PageTo),
+    /// Flip the lights switch.
+    Lights(crate::config::SwitchTo),
 }
 
 pub struct Runner {
@@ -149,6 +151,7 @@ impl Runner {
             Action::Toggle(_) | Action::Timer(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
             Action::Page(to) => return Ok(Effect::Page(*to)),
+            Action::Lights(to) => return Ok(Effect::Lights(*to)),
             Action::ByApp(apps) => {
                 let front = foreground::current();
                 let (exe, title) = front

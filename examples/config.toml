@@ -38,6 +38,9 @@
 #   { page = "next" }              the profile's next page of keys (after the last, the first);
 #                                  "previous", or a number: { page = 1 } (on a turn: previous
 #                                  anticlockwise)
+#   { lights = "toggle" }          the lights switch over every profile: "on", "dim", "off",
+#                                  "toggle" (off, or back on) or "cycle" (on, dim, off). Profiles
+#                                  keep their own lighting; the tray menu has the switch too
 #
 # How a key looks: label, color, text_color, image (a GIF plays), and
 #   icon = "mute"                   one of MisterHUB's common icons, drawn with the system's
@@ -45,7 +48,11 @@
 #                                   "tabler-filled:heart" from Tabler Icons, which Settings
 #                                   downloads on request
 #   icon_color = "#2FD49A"          the icon's colour (the text colour when left out)
-#   label_position = "top"          "top", "middle" or "bottom" (under an icon when left out)
+#   label_position = "top"          "top", "middle" or "bottom" (under an icon when left out).
+#                                   With an icon: "top" and "bottom" are above and below it,
+#                                   "middle" over it faded, "over_top" and "over_bottom" over it
+#   display = "icon"                with both an icon and a label, show only the "icon" or only
+#                                   the "label" (both when left out); the other is kept
 #   label_size = 14                 in pixels; the key is 72 across
 #   image_fit = "fit"               the whole picture, rather than filling the key
 #

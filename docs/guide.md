@@ -75,7 +75,9 @@ from a terminal, it prints its log there too.
   picture, icon and action. Each short press runs the action of the state the key is in and
   switches; the key shows which state it is in. The state lasts until MisterHUB stops.
 - Key looks: a key can have an `icon` (with its own `icon_color`), a label at the
-  `label_position` `"top"`, `"middle"` or `"bottom"` with a `label_size` in pixels (the key is
+  `label_position` `"top"`, `"middle"` or `"bottom"` (with an icon: above it, over it faded, or
+  below it; `"over_top"` and `"over_bottom"` put it over the icon at its top or bottom), `display`
+  `"icon"` or `"label"` to show only one of the two, with a `label_size` in pixels (the key is
   72 across), and a picture that fills it or, with `image_fit = "fit"`, shows whole. An
   animated GIF plays on a key, and on the dial as its screen: MisterHUB draws each frame once
   and sends them in turn as ordinary pictures.
@@ -92,8 +94,12 @@ from a terminal, it prints its log there too.
   it lays over a toggle key's state.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
-  one is active. On Quit the LEDs go back to their own effect, as the screens go back to
-  their logo.
+  one is active. A profile's colour with no effect of its own is a steady colour. On Quit the
+  LEDs go back to their own effect, as the screens go back to their logo.
+- The **lights switch** is over every profile: On, Dim (a quarter of the brightness) or Off
+  (status lights too). It's in the tray menu, at the top of Settings' Lighting, and a key action
+  (`{ lights = "toggle" }`, `"cycle"`, `"on"`, `"dim"`, `"off"`). It never changes a profile's
+  lighting, and MisterHUB remembers it across restarts. It covers the LEDs, not the screens.
 - Status lights show what's going on, over the lighting: `[[status_lights]]` with
   `when = "mic_muted"` (or `muted`, `mic_in_use`, `camera_in_use`, `playing`,
   `timer_running`, `timer_done`, `always`), the `lights` they take (`all`, `base`, `knobs`,
@@ -182,8 +188,11 @@ where ours came from.
 - Press, hold and press-twice actions for keys, knobs and the dial; **Several steps** builds a
   macro. The hold and double-press times are under General.
 - A key's face, or the dial's screen, can be a **Live reading** instead of a label or picture.
-- Lighting: for every profile or one, for all LED modules or one kind, with what each module
-  ends up showing.
+- Lighting: the lights switch, then for every profile or one, for all LED modules or one kind,
+  with what each module ends up showing. Looking at every profile's lighting while the profile
+  on show has its own, Settings says so and offers to clear the profile's own.
+- A key with both an icon and a title can show only one of them (**Show**), and its **Title** can
+  go below the icon, above it, or over it at the top, middle or bottom.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
 - **Based on** (Profile settings) builds a profile on another: keys, knobs, wheels, dial and
   lighting it leaves empty come from that one, so shared keys (volume, mute, the clock) live in

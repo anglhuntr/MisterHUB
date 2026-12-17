@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::autostart;
+use crate::config::LightSwitch;
 use crate::log;
 use crate::service::{Command, Status};
 
@@ -37,6 +38,24 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let settings = MenuItem::new("Settings…", true, None);
     let profiles = Submenu::new("Profile", true);
     let follow = CheckMenuItem::new("Follow the app in front", true, true, None);
+    let lights = Submenu::new("Lights", true);
+    let switch: Vec<(LightSwitch, CheckMenuItem)> = [
+        (LightSwitch::On, "On"),
+        (LightSwitch::Dim, "Dim"),
+        (LightSwitch::Off, "Off"),
+    ]
+    .into_iter()
+    .map(|(s, text)| {
+        (
+            s,
+            CheckMenuItem::new(text, true, s == LightSwitch::On, None),
+        )
+    })
+    .collect();
+    for (_, item) in &switch {
+        lights.append(item)?;
+    }
+    let mut lit = LightSwitch::On;
     let reload = MenuItem::new("Reload config", true, None);
     let edit = MenuItem::new("Edit config…", true, None);
     let open_log = MenuItem::new("Open log", ctl.log_path.is_some(), None);
@@ -53,6 +72,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     menu.append(&settings)?;
     menu.append(&profiles)?;
     menu.append(&follow)?;
+    menu.append(&lights)?;
     menu.append(&reload)?;
     menu.append(&edit)?;
     menu.append(&open_log)?;
@@ -95,6 +115,12 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 open_settings(&ctl, &active);
             } else if id == follow.id() {
                 let _ = ctl.commands.send(Command::FollowApps(follow.is_checked()));
+            } else if let Some((s, _)) = switch.iter().find(|(_, item)| item.id() == id) {
+                let _ = ctl.commands.send(Command::Lights(*s));
+                // One tick, on what was picked, until the service says otherwise.
+                for (t, item) in &switch {
+                    item.set_checked(t == s);
+                }
             } else if id == reload.id() {
                 let _ = ctl.commands.send(Command::Reload);
             } else if id == edit.id() {
@@ -142,6 +168,12 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 }
             }
             active = st.active.clone();
+            if st.lights != lit {
+                lit = st.lights;
+                for (t, item) in &switch {
+                    item.set_checked(*t == lit);
+                }
+            }
             for (n, item) in &profile_items {
                 item.set_checked(*n == active);
             }

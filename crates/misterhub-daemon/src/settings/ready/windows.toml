@@ -1,0 +1,161 @@
+# Ready-made profile: File Explorer and the desktop. Both are explorer.exe, so the hub turns to
+# it whenever a folder window or the desktop is in front (the taskbar, Start and Task View don't
+# count). Page 1 works on files, page 2 has Windows' own tools. Windows' standard shortcuts.
+[[profiles]]
+name = "Windows"
+base = "Base"
+apps = ["explorer"]
+
+[profiles.keypad]
+key_color = "#101820"
+text_color = "#E6F2FF"
+
+[profiles.lighting]
+color = "#0078D4"
+
+[[profiles.pages]]
+name = "Files"
+
+[[profiles.pages.keys]]
+key = 0
+icon = "tabler:folder-plus"
+icon_color = "#4CC2FF"
+label = "New folder"
+action = { keys = "ctrl+shift+n" }
+
+[[profiles.pages.keys]]
+key = 1
+icon = "tabler:pencil"
+icon_color = "#4CC2FF"
+label = "Rename"
+action = { keys = "f2" }
+
+[[profiles.pages.keys]]
+key = 2
+icon = "copy"
+icon_color = "#4CC2FF"
+label = "Copy"
+action = { keys = "ctrl+c" }
+
+[[profiles.pages.keys]]
+key = 3
+icon = "paste"
+icon_color = "#4CC2FF"
+label = "Paste"
+action = { keys = "ctrl+v" }
+
+[[profiles.pages.keys]]
+key = 4
+icon = "tabler:trash"
+icon_color = "#FF8A80"
+label = "Delete"
+action = { keys = "delete" }
+
+[[profiles.pages.keys]]
+key = 5
+icon = "tabler:arrow-left"
+icon_color = "#4CC2FF"
+label = "Back"
+action = { keys = "alt+left" }
+
+[[profiles.pages.keys]]
+key = 6
+icon = "tabler:arrow-up"
+icon_color = "#4CC2FF"
+label = "Up"
+action = { keys = "alt+up" }
+
+[[profiles.pages.keys]]
+key = 7
+icon = "search"
+icon_color = "#4CC2FF"
+label = "Search"
+action = { keys = "ctrl+e" }
+
+[[profiles.pages.keys]]
+key = 8
+icon = "tabler:layout-sidebar-right"
+icon_color = "#4CC2FF"
+label = "Preview"
+action = { keys = "alt+p" }
+
+[[profiles.pages.keys]]
+key = 9
+icon = "tabler:dots"
+icon_color = "#4CC2FF"
+label = "Tools"
+action = { page = "next" }
+
+[[profiles.pages]]
+name = "Tools"
+
+[[profiles.pages.keys]]
+key = 0
+icon = "home"
+icon_color = "#4CC2FF"
+label = "Desktop"
+action = { keys = "win+d" }
+
+[[profiles.pages.keys]]
+key = 1
+icon = "window"
+icon_color = "#4CC2FF"
+label = "Task view"
+action = { keys = "win+tab" }
+
+[[profiles.pages.keys]]
+key = 2
+icon = "screenshot"
+icon_color = "#4CC2FF"
+label = "Snip"
+action = { keys = "win+shift+s" }
+
+[[profiles.pages.keys]]
+key = 3
+icon = "tabler:clipboard-list"
+icon_color = "#4CC2FF"
+label = "Clipboard"
+action = { keys = "win+v" }
+
+[[profiles.pages.keys]]
+key = 4
+icon = "tabler:mood-smile"
+icon_color = "#4CC2FF"
+label = "Emoji"
+action = { keys = "win+." }
+
+[[profiles.pages.keys]]
+key = 5
+icon = "settings"
+icon_color = "#4CC2FF"
+label = "Settings"
+action = { run = ["explorer.exe", "ms-settings:"] }
+
+[[profiles.pages.keys]]
+key = 6
+icon = "tabler:activity"
+icon_color = "#4CC2FF"
+label = "Task Mgr"
+action = { keys = "ctrl+shift+esc" }
+
+[[profiles.pages.keys]]
+key = 7
+icon = "tabler:terminal-2"
+icon_color = "#4CC2FF"
+label = "Run"
+action = { keys = "win+r" }
+
+[[profiles.pages.keys]]
+key = 8
+icon = "lock"
+label = "Lock"
+color = "#0078D4"
+action = { keys = "win+l" }
+
+[[profiles.pages.keys]]
+key = 9
+icon = "tabler:arrow-back-up"
+icon_color = "#4CC2FF"
+label = "Files"
+action = { page = 1 }
+

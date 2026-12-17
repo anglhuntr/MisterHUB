@@ -245,6 +245,11 @@ impl Watchers {
         self.send(json!({ "t": "profile", "name": name }));
     }
 
+    /// The lights switch was flipped.
+    pub fn lights(&self, s: crate::config::LightSwitch) {
+        self.send(json!({ "t": "lights", "mode": s.name() }));
+    }
+
     /// The hub turned to page `n` (from 0) of its profile.
     pub fn page(&self, n: usize) {
         self.send(json!({ "t": "page", "page": n }));

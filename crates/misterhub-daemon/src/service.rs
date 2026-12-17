@@ -22,8 +22,8 @@ use misterhub_proto::{Family, Model};
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
-    Action, Color, Config, Follow, KnobPos, LedEffect, LedModule, Level, Live, Orientation,
-    Profile, SaverShow, Screen, Screensaver, WheelSide, When,
+    Action, Color, Config, Follow, KeyDisplay, KnobPos, LedEffect, LedModule, Level, Light,
+    LightSwitch, Live, Orientation, Profile, SaverShow, Screen, Screensaver, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -54,6 +54,8 @@ pub enum Command {
     Sleep(&'static str, std::sync::mpsc::Sender<()>),
     /// The computer woke up: light the hub again.
     Wake,
+    /// The lights switch, from the tray or Settings.
+    Lights(LightSwitch),
 }
 
 /// What the tray shows.
@@ -68,6 +70,7 @@ pub struct Status {
     pub error: Option<String>,
     /// Something the user should know about the hub, such as [`TILT_WARNING`].
     pub warning: Option<&'static str>,
+    pub lights: LightSwitch,
 }
 
 /// What MisterHUB says while the base keeps the computer awake ([`TiltWatch`]).
@@ -162,6 +165,31 @@ struct Attached {
     anims: Vec<Anim>,
     /// Keypad: a screensaver picture playing across all its keys.
     keys_anim: Option<KeysAnim>,
+    /// What was last sent, so the same thing isn't sent again: sending a module what it already
+    /// shows makes it flash, and redrawing everything made page flips slow.
+    drawn: Drawn,
+}
+
+/// What a module was last sent. `None` where it isn't known (after something drew there that
+/// isn't kept track of): the next draw sends.
+#[derive(Default)]
+struct Drawn {
+    /// Keypad: each key's picture, as a hash of its JPEG.
+    keys: [Option<u64>; 15],
+    /// Keypad: the whole-screen picture; dial: its screen.
+    screen: Option<u64>,
+    /// Keypad and dial: MisterHUB has the screen (host mode), and the backlight level.
+    host: bool,
+    backlight: Option<u8>,
+    /// LED module: the lighting last set (setting it again restarts the effect).
+    leds: Option<(Light, Vec<(u8, Color)>)>,
+}
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
 }
 
 /// An animated picture playing across the keys: each frame cut into the fifteen keys' JPEGs.
@@ -210,6 +238,57 @@ struct LedState {
 }
 
 impl Attached {
+    /// Take the screen over from the module's own display, once.
+    fn take_screen(&mut self) -> anyhow::Result<()> {
+        if !self.drawn.host {
+            self.module.set_host_mode(true)?;
+            self.drawn.host = true;
+        }
+        Ok(())
+    }
+
+    fn set_backlight(&mut self, level: u8) -> anyhow::Result<()> {
+        if self.drawn.backlight != Some(level) {
+            self.drawn.backlight = None;
+            self.module.set_backlight(level)?;
+            self.drawn.backlight = Some(level);
+        }
+        Ok(())
+    }
+
+    /// Show `jpeg` on `key`, unless it's there already.
+    fn key_jpeg(&mut self, key: u8, jpeg: &[u8]) -> anyhow::Result<()> {
+        let h = hash_of(jpeg);
+        let slot = &mut self.drawn.keys[key as usize];
+        if *slot == Some(h) {
+            return Ok(());
+        }
+        *slot = None;
+        self.module.show_key_jpeg(key, jpeg)?;
+        self.drawn.keys[key as usize] = Some(h);
+        Ok(())
+    }
+
+    /// Show `jpeg` on the whole screen, unless it's there already. On the keypad it covers the
+    /// keys, so they are drawn afresh after.
+    fn screen_jpeg(&mut self, jpeg: &[u8]) -> anyhow::Result<()> {
+        let h = hash_of(jpeg);
+        if self.drawn.screen == Some(h) {
+            return Ok(());
+        }
+        self.drawn.screen = None;
+        self.drawn.keys = Default::default();
+        self.module.show_screen_jpeg(jpeg)?;
+        self.drawn.screen = Some(h);
+        Ok(())
+    }
+
+    /// Something drew on the screens without keeping track: send everything next time.
+    fn forget_drawn(&mut self) {
+        self.drawn.keys = Default::default();
+        self.drawn.screen = None;
+    }
+
     /// Note how the LEDs are before the service first changes them, to put them back later.
     fn remember_leds(&mut self) {
         if self.leds_before.is_some() {
@@ -231,9 +310,10 @@ impl Attached {
     /// Screens dark and LEDs off, while the computer sleeps or is off.
     fn go_dark(&mut self) -> anyhow::Result<()> {
         match self.module.model {
-            Model::Keypad15 | Model::DialEncoder => self.module.set_backlight(0)?,
+            Model::Keypad15 | Model::DialEncoder => self.set_backlight(0)?,
             Model::Base | Model::Knob3 | Model::Slider5 => {
                 self.remember_leds();
+                self.drawn.leds = None;
                 let all = if self.module.model == Model::Base {
                     0
                 } else {
@@ -248,6 +328,7 @@ impl Attached {
 
     /// Put the LEDs back the way they were before the service changed them, if it did.
     fn restore_leds(&mut self) -> anyhow::Result<()> {
+        self.drawn.leds = None;
         let Some(s) = self.leds_before.take() else {
             return Ok(());
         };
@@ -320,6 +401,8 @@ pub struct Service {
     touched: Instant,
     /// The screensaver is on: the clock it last drew.
     saver: Option<String>,
+    /// The lights switch over every profile's lighting.
+    lights: LightSwitch,
     mods: Vec<Attached>,
 }
 
@@ -369,6 +452,7 @@ impl Service {
             countdown: Countdown::default(),
             touched: Instant::now(),
             saver: None,
+            lights: crate::state::lights(),
             mods: Vec::new(),
         })
     }
@@ -385,6 +469,7 @@ impl Service {
             app: self.app.clone(),
             error: self.config_error.clone(),
             warning: self.tilt.warning(),
+            lights: self.lights,
         }
     }
 
@@ -418,6 +503,7 @@ impl Service {
                 self.active,
                 self.app.clone(),
                 self.tilt.warned,
+                self.lights,
             );
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_scan = Some(Instant::now());
@@ -455,6 +541,7 @@ impl Service {
                 self.active,
                 self.app.clone(),
                 self.tilt.warned,
+                self.lights,
             ) != before
             {
                 let _ = ctl.status.send(self.status());
@@ -519,6 +606,7 @@ impl Service {
             }
             Command::Reload => self.reload(status),
             Command::FollowApps(on) => self.set_follow(on),
+            Command::Lights(s) => self.set_lights(s),
             Command::Api(call, reply) => {
                 let answer = self.answer(call);
                 let _ = reply.send(answer);
@@ -553,6 +641,10 @@ impl Service {
         crate::guard::tell("lit");
         // Look at the window in front afresh.
         self.last_window = None;
+        // The modules may have lost what they showed while the computer slept.
+        for a in &mut self.mods {
+            a.drawn = Drawn::default();
+        }
         self.setup_all();
     }
 
@@ -623,6 +715,7 @@ impl Service {
                 status: None,
                 anims: Vec::new(),
                 keys_anim: None,
+                drawn: Drawn::default(),
             };
             log!("connected: {}", a.label());
             if a.module.model == Model::Keypad15 {
@@ -665,7 +758,7 @@ impl Service {
         let m = &a.module;
         match m.model {
             Model::Keypad15 | Model::DialEncoder if self.saver.is_some() => {
-                a.module.set_host_mode(true)?;
+                a.take_screen()?;
                 if let Some(s) = &self.cfg.screensaver {
                     self.draw_saver(a, s)?;
                 }
@@ -673,9 +766,8 @@ impl Service {
             Model::Keypad15 => {
                 a.anims.clear();
                 a.keys_anim = None;
-                let m = &a.module;
-                m.set_host_mode(true)?;
-                m.set_backlight(self.screen_level.or(p.keypad.backlight).unwrap_or(100))?;
+                a.take_screen()?;
+                a.set_backlight(self.screen_level.or(p.keypad.backlight).unwrap_or(100))?;
                 let screen = match &p.keypad.screen {
                     Some(path) => self.upright_screen(
                         &imaging::load(path)
@@ -686,7 +778,7 @@ impl Service {
                         imaging::KEYPAD_SCREEN.1,
                     )),
                 };
-                m.show_screen_jpeg(&imaging::to_jpeg(
+                a.screen_jpeg(&imaging::to_jpeg(
                     &screen,
                     imaging::KEYPAD_SCREEN,
                     JPEG_QUALITY,
@@ -698,9 +790,8 @@ impl Service {
             }
             Model::DialEncoder => {
                 a.anims.clear();
-                let m = &a.module;
-                m.set_host_mode(true)?;
-                m.set_backlight(self.screen_level.or(p.dial.backlight).unwrap_or(100))?;
+                a.take_screen()?;
+                a.set_backlight(self.screen_level.or(p.dial.backlight).unwrap_or(100))?;
                 a.shown_dial = None;
                 if p.dial.plugin.is_some() {
                     return self.draw_plugin_dial(a);
@@ -716,7 +807,7 @@ impl Service {
                     }
                     None => {
                         let black = DynamicImage::ImageRgb8(image::RgbImage::new(240, 240));
-                        a.module.show_screen_jpeg(&imaging::to_jpeg(
+                        a.screen_jpeg(&imaging::to_jpeg(
                             &black,
                             imaging::DIAL_SCREEN,
                             JPEG_QUALITY,
@@ -743,8 +834,8 @@ impl Service {
     /// the module goes back to how the service found it.
     fn setup_lights(&self, a: &mut Attached, module: LedModule) -> anyhow::Result<()> {
         let p = self.profile();
-        let light = self.cfg.light(p, module);
-        let knob_colors: Vec<(u8, Color)> = match module {
+        let mut light = self.cfg.light(p, module);
+        let mut knob_colors: Vec<(u8, Color)> = match module {
             LedModule::Knobs => p
                 .knobs
                 .iter()
@@ -752,9 +843,28 @@ impl Service {
                 .collect(),
             _ => Vec::new(),
         };
+        // The lights switch, over whatever the profile says.
+        match self.lights {
+            LightSwitch::On => {}
+            LightSwitch::Dim => {
+                light.brightness = Some(self.lights.scale(light.brightness.unwrap_or(100)));
+            }
+            LightSwitch::Off => {
+                light = Light {
+                    effect: Some(LedEffect::Off),
+                    ..Light::default()
+                };
+                knob_colors.clear();
+            }
+        }
         if light.is_empty() && knob_colors.is_empty() {
             return a.restore_leds();
         }
+        let wanted = (light, knob_colors.clone());
+        if a.drawn.leds.as_ref() == Some(&wanted) {
+            return Ok(());
+        }
+        a.drawn.leds = None;
         a.remember_leds();
         let m = &a.module;
         // The base has one LED zone, addressed as 0; the others take "all".
@@ -763,6 +873,21 @@ impl Service {
         } else {
             ALL_LEDS
         };
+        if light.effect.is_none() && light.color.is_none() && knob_colors.is_empty() {
+            // Only a brightness: the modules keep their own effect, at that brightness.
+            let level = light.brightness.unwrap_or(100);
+            match &a.leds_before {
+                Some(s) => {
+                    for (zone, &mode) in s.modes.iter().enumerate() {
+                        m.set_led_mode(zone as u8, mode)?;
+                        m.set_led_brightness(zone as u8, level)?;
+                    }
+                }
+                None => m.set_led_brightness(all, level)?,
+            }
+            a.drawn.leds = Some(wanted);
+            return Ok(());
+        }
         // A colour on its own means a steady colour, as in the vendor app.
         let effect = light.effect.unwrap_or(LedEffect::Static);
         m.set_led_mode(all, effect.mode())?;
@@ -773,6 +898,7 @@ impl Service {
         for (index, c) in knob_colors {
             m.set_led_color(index, c.0)?;
         }
+        a.drawn.leds = Some(wanted);
         Ok(())
     }
 
@@ -1218,16 +1344,12 @@ impl Service {
         }
     }
 
-    fn send_key(&self, a: &Attached, key: u8, img: &DynamicImage) -> anyhow::Result<()> {
-        a.module
-            .show_key_jpeg(key, &self.jpeg(img, imaging::KEY)?)?;
-        Ok(())
+    fn send_key(&self, a: &mut Attached, key: u8, img: &DynamicImage) -> anyhow::Result<()> {
+        a.key_jpeg(key, &self.jpeg(img, imaging::KEY)?)
     }
 
-    fn send_dial(&self, a: &Attached, img: &DynamicImage) -> anyhow::Result<()> {
-        a.module
-            .show_screen_jpeg(&self.jpeg(img, imaging::DIAL_SCREEN)?)?;
-        Ok(())
+    fn send_dial(&self, a: &mut Attached, img: &DynamicImage) -> anyhow::Result<()> {
+        a.screen_jpeg(&self.jpeg(img, imaging::DIAL_SCREEN)?)
     }
 
     /// A key or dial picture as the module takes it: square, upright, JPEG.
@@ -1260,10 +1382,15 @@ impl Service {
             return Ok(());
         };
         match at {
-            AnimAt::Key(k) => a.module.show_key_jpeg(k, first)?,
-            AnimAt::Dial => a.module.show_screen_jpeg(first)?,
+            AnimAt::Key(k) => a.key_jpeg(k, first)?,
+            AnimAt::Dial => a.screen_jpeg(first)?,
         }
         if ready.len() > 1 {
+            // The frames after aren't kept track of.
+            match at {
+                AnimAt::Key(k) => a.drawn.keys[k as usize] = None,
+                AnimAt::Dial => a.drawn.screen = None,
+            }
             a.anims.push(Anim {
                 at,
                 due: Instant::now() + *delay,
@@ -1346,21 +1473,23 @@ impl Service {
         };
         // A status light comes back at the first check after.
         a.status = None;
-        if level == 0 {
+        if level == 0 || self.lights == LightSwitch::Off {
             return a.go_dark();
         }
         a.remember_leds();
+        a.drawn.leds = None;
         let all = if a.module.model == Model::Base {
             0
         } else {
             ALL_LEDS
         };
         // As dim as the screens, or dimmer if the lights were set dimmer still.
-        let set = self
-            .cfg
-            .light(self.profile(), led_module(a.module.model))
-            .brightness
-            .unwrap_or(100);
+        let set = self.lights.scale(
+            self.cfg
+                .light(self.profile(), led_module(a.module.model))
+                .brightness
+                .unwrap_or(100),
+        );
         a.module.set_led_brightness(all, level.min(set))?;
         Ok(())
     }
@@ -1371,13 +1500,15 @@ impl Service {
         a.keys_anim = None;
         a.shown = Default::default();
         a.shown_dial = None;
+        // The screensaver draws across the keys without keeping track.
+        a.forget_drawn();
         let level = match s.show {
             SaverShow::Off => Some(0),
             SaverShow::Dim => Some(s.brightness.unwrap_or(10)),
             SaverShow::Clock | SaverShow::Picture => s.brightness,
         };
         if let Some(l) = level {
-            a.module.set_backlight(l)?;
+            a.set_backlight(l)?;
         }
         let keypad = a.module.model == Model::Keypad15;
         match s.show {
@@ -1646,6 +1777,7 @@ impl Service {
                 .cfg
                 .status_lights
                 .iter()
+                .filter(|_| self.lights != LightSwitch::Off)
                 .filter(|s| s.lights.covers(module))
                 .find(|s| holds(s.when, self))
                 .map(|s| StatusLook {
@@ -1668,6 +1800,10 @@ impl Service {
                             .unwrap_or(100),
                     },
                 });
+            let look = look.map(|l| StatusLook {
+                brightness: self.lights.scale(l.brightness),
+                ..l
+            });
             if look != a.status {
                 wanted.push((i, look));
             }
@@ -1684,6 +1820,7 @@ impl Service {
             let result = match look {
                 Some(l) => {
                     a.remember_leds();
+                    a.drawn.leds = None;
                     let m = &a.module;
                     m.set_led_mode(all, l.effect.mode())
                         .and_then(|()| m.set_led_brightness(all, l.brightness))
@@ -1875,6 +2012,7 @@ impl Service {
             Effect::None => {}
             Effect::VolumeChanged => self.refresh_live(false),
             Effect::SwitchProfile(name) => self.switch_profile(&name),
+            Effect::Lights(to) => self.set_lights(to.from(self.lights)),
             Effect::Page(to) => {
                 let p = self.profile();
                 self.show_page(to.from(p.page, p.page_count()));
@@ -1893,9 +2031,9 @@ impl Service {
                     .unwrap_or_else(|| p.keypad.backlight.or(p.dial.backlight).unwrap_or(100));
                 let level = (i32::from(now) + delta).clamp(0, 100) as u8;
                 self.screen_level = Some(level);
-                for a in &self.mods {
+                for a in &mut self.mods {
                     if matches!(a.module.model, Model::Keypad15 | Model::DialEncoder) {
-                        a.module.set_backlight(level)?;
+                        a.set_backlight(level)?;
                     }
                 }
             }
@@ -1941,12 +2079,18 @@ impl Service {
         if !p.show_page(n) {
             return;
         }
-        log!("page {} of {}", n + 1, p.page_count());
+        let count = p.page_count();
         if let Some(w) = &self.watchers {
             w.page(n);
         }
         self.gestures.reset();
+        let started = Instant::now();
         self.setup_all();
+        log!(
+            "page {} of {count} ({} ms)",
+            n + 1,
+            started.elapsed().as_millis()
+        );
     }
 
     /// A profile picked by hand (tray, a key, the settings window): it becomes home, and stays
@@ -1977,6 +2121,32 @@ impl Service {
             w.profile(&self.cfg.profiles[i].name);
         }
         self.setup_all();
+    }
+
+    /// Flip the lights switch: the LED modules show the profile's lighting, dimmed, or nothing.
+    fn set_lights(&mut self, s: LightSwitch) {
+        if s == self.lights {
+            return;
+        }
+        self.lights = s;
+        log!("lights: {}", s.name());
+        if let Err(e) = crate::state::set_lights(s) {
+            log!("keeping the lights switch: {e:#}");
+        }
+        if let Some(w) = &self.watchers {
+            w.lights(s);
+        }
+        let mut mods = std::mem::take(&mut self.mods);
+        for a in mods
+            .iter_mut()
+            .filter(|a| matches!(a.module.model, Model::Base | Model::Knob3 | Model::Slider5))
+        {
+            if let Err(e) = self.setup(a) {
+                log!("lights on {}: {e:#}", a.label());
+            }
+        }
+        self.mods = mods;
+        self.refresh_status();
     }
 
     fn set_follow(&mut self, on: bool) {
@@ -2221,21 +2391,28 @@ pub fn key_frames(
         Some(path) => Some(load_picture(path, imaging::KEY)?),
         None => None,
     };
+    // Icon only or label only: only when there's an icon to show instead.
+    let display = b.and_then(|b| b.display).filter(|_| now.icon.is_some());
     let face = |image: Option<&DynamicImage>| {
-        DynamicImage::ImageRgb8(renderer.face(
-            imaging::KEY,
-            &Face {
-                bg,
-                fg,
-                image,
-                fit: b.map(|b| b.image_fit).unwrap_or_default(),
-                icon: now.icon.and_then(|i| renderer.icons.glyph(i)),
-                icon_color: now.icon_color.unwrap_or(fg),
-                label: now.label,
-                position: b.and_then(|b| b.label_position),
-                size: b.and_then(|b| b.label_size),
-            },
-        ))
+        DynamicImage::ImageRgb8(
+            renderer.face(
+                imaging::KEY,
+                &Face {
+                    bg,
+                    fg,
+                    image,
+                    fit: b.map(|b| b.image_fit).unwrap_or_default(),
+                    icon: now
+                        .icon
+                        .filter(|_| display != Some(KeyDisplay::Label))
+                        .and_then(|i| renderer.icons.glyph(i)),
+                    icon_color: now.icon_color.unwrap_or(fg),
+                    label: now.label.filter(|_| display != Some(KeyDisplay::Icon)),
+                    position: b.and_then(|b| b.label_position),
+                    size: b.and_then(|b| b.label_size),
+                },
+            ),
+        )
     };
     Ok(match picture {
         None => vec![(face(None), Duration::ZERO)],
@@ -2376,8 +2553,8 @@ fn knob_plugin(p: &Profile, index: u8) -> Option<KnobPos> {
 }
 
 /// `--preview`: write every profile's faces and screens as PNGs.
-pub fn preview(cfg: &Config, dir: &Path) -> anyhow::Result<()> {
-    let renderer = Renderer::new(cfg.font.as_deref())?;
+pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<()> {
+    let renderer = renderer_for(cfg, config_path)?;
     std::fs::create_dir_all(dir)?;
     for p in &cfg.profiles {
         // One sheet per profile: the 3 × 5 keys as they sit on the pad, 8 px apart.

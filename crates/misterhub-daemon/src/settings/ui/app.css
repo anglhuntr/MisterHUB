@@ -321,6 +321,8 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .page-tabs button.on { background: var(--accent); color: #fff; }
 .page-tabs button.add { color: var(--text-3); }
 .page-tabs button.add:hover { color: var(--text); }
+.notice { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--hover-bg); border: 1px solid var(--hover-line); font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.notice .row { margin-top: 8px; }
 .card.shelf { outline: 1px dashed var(--shelf-line); outline-offset: 6px; }
 /* A module drawn upright and turned the way it sits on the base; its text is turned back. */
 .card-turn { position: absolute; left: 50%; top: 50%; transform-origin: center; }
@@ -629,6 +631,13 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .key.face.pos-bottom { justify-content: flex-end; }
 .key.face.pos-top .label { order: -1; }
 .key.face.pos-middle.has-icon .icon-glyph { position: absolute; opacity: 0.35; }
+/* A title over the icon, at its top or bottom, on a darkened band. */
+.key.face.pos-over_top .label, .key.face.pos-over_bottom .label {
+  position: absolute; left: 0; right: 0; padding: 3cqh 0; background: rgba(0, 0, 0, 0.55);
+  text-align: center; font-size: 20cqh; white-space: pre; z-index: 1;
+}
+.key.face.pos-over_top .label { top: 0; }
+.key.face.pos-over_bottom .label { bottom: 0; }
 .key.face[style*="--ls"] .label { font-size: calc(var(--ls) * 100cqw / 72); }
 .thumb.icon-thumb .icon-glyph { font-size: 30px; line-height: 1; color: var(--text); }
 .modal.wide { width: 760px; }

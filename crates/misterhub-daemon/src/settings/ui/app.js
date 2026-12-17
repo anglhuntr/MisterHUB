@@ -233,12 +233,17 @@ const MEDIA = [
   ['play_pause', 'Play / pause'], ['next', 'Next track'], ['previous', 'Previous track'], ['stop', 'Stop'],
   ['mute', 'Mute'], ['volume_up', 'Volume up'], ['volume_down', 'Volume down'],
 ];
+/** What a `lights` action can do to the lights switch. */
+const LIGHT_SWITCH_ACTIONS = [['toggle', 'Lights off, or back on'], ['cycle', 'Lights on, dim, off'], ['on', 'Lights on'], ['dim', 'Lights dim'], ['off', 'Lights off']];
+/** The lights switch's positions. */
+const LIGHT_SWITCH = [['on', 'On'], ['dim', 'Dim'], ['off', 'Off']];
+
 const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'],
-  ['seek', 'Seek in media'], ['timer', 'Timer'], ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
+  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
 const LIVE = [
@@ -403,6 +408,12 @@ function showInput(e) {
     followHub();
     return;
   }
+  if (e.t === 'lights') {
+    S.lights = e.mode;
+    renderStage();
+    if (S.sel.t === 'lighting') renderPanel();
+    return;
+  }
   if (e.t === 'page') {
     // The hub turned the page: show that page here too, unless something is being typed.
     S.onHubPage = e.page;
@@ -546,7 +557,9 @@ function keyName(e) {
 function lightAt(l, m) {
   l = l || {};
   const own = l[m] || {};
-  return { effect: own.effect ?? l.effect, color: own.color ?? l.color, brightness: own.brightness ?? l.brightness };
+  const color = own.color ?? l.color;
+  // A colour without an effect is a steady colour here, whatever the level below says.
+  return { effect: own.effect ?? l.effect ?? (color ? 'static' : undefined), color, brightness: own.brightness ?? l.brightness };
 }
 /** What the service sets on `m` under profile `p` (profile lighting, then its bases', over the top-level one). */
 function lightFor(p, m) {
@@ -561,8 +574,10 @@ function ledLook(l, override) {
   let effect = l.effect ?? (color ? 'static' : null);
   const own = !effect && l.brightness === undefined;
   if (!effect) effect = 'rainbow'; // the modules' own effect, out of the box
+  // The lights switch, over every profile.
+  if (S.lights === 'off') effect = 'off';
   const c = color || '#FFFFFF';
-  const level = l.brightness ?? 100;
+  const level = S.lights === 'dim' ? Math.max(1, Math.round((l.brightness ?? 100) * 0.25)) : l.brightness ?? 100;
   const style = { '--led': c, '--led-solid': c, '--led-glow': `${c}99`, opacity: effect === 'off' ? 1 : 0.4 + 0.6 * (level / 100) };
   let cls = '';
   if (effect === 'off') { style['--led'] = '#2a2a2f'; style['--led-glow'] = 'transparent'; }
@@ -707,6 +722,7 @@ function describeAction(a) {
   if (a.run !== undefined) return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
   if (a.profile) return `Go to ${a.profile}`;
   if (a.page !== undefined) return a.page === 'next' ? 'Next page' : a.page === 'previous' ? 'Previous page' : `Page ${a.page}`;
+  if (a.lights) return LIGHT_SWITCH_ACTIONS.find(([v]) => v === a.lights)?.[1] || 'Lights switch';
   if (a.by_app) { const apps = Object.keys(a.by_app).filter((k) => k !== OTHER_APP); return apps.length ? `By app: ${apps.join(', ')}` : 'Depends on the app'; }
   if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
   if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
@@ -837,6 +853,10 @@ function libraryGroups() {
   if (others.length) {
     groups.push(['Profiles', others.map((p) => ({ name: `Go to ${p.name}`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
   }
+  groups.push(['Lights', [
+    { name: 'Lights off / on', icon: 'tabler:bulb', label: 'Lights', action: { lights: 'toggle' } },
+    { name: 'Lights on, dim, off', icon: 'tabler:sun-low', label: 'Lights', action: { lights: 'cycle' } },
+  ]]);
   groups.push(['Pages', [
     { name: 'Next page', icon: 'forward', label: 'More', action: { page: 'next' } },
     { name: 'Previous page', icon: 'back', label: 'Back', action: { page: 'previous' } },
@@ -1158,7 +1178,9 @@ function layout(kinds) {
     width = Math.max(width, right(mods[kind]));
     height = Math.max(height, bottom(mods[kind]));
   }
-  return { plate, mods, width, height, turn: t };
+  // Base cells a module sits on: their slot outlines would show through it.
+  const covered = (i, j) => Object.values(seen).some((r) => i >= r.x && i < r.x + r.w && j >= r.y && j < r.y + r.h);
+  return { plate, mods, width, height, turn: t, covered };
 }
 
 /** The size a module's drawing is made at: upright, below its name bar. */
@@ -1289,6 +1311,7 @@ function renderStage() {
   const sockets = [];
   for (let j = 0; j < plate.rows; j++) {
     for (let i = 0; i < plate.cols; i++) {
+      if (L.covered(i, j)) continue;
       sockets.push(h('div', {
         class: 'socket',
         style: { left: `${GRID.pad + i * GRID.pitch}px`, top: `${GRID.pad + j * GRID.pitch}px`, width: `${GRID.pitch - GRID.gap}px`, height: `${GRID.pitch - GRID.gap}px` },
@@ -1625,6 +1648,7 @@ function defaultAction(t) {
     case 'run': return { run: '' };
     case 'profile': return { profile: S.doc.profiles.find((_, i) => i !== S.p)?.name ?? P().name };
     case 'page': return { page: 'next' };
+    case 'lights': return { lights: 'toggle' };
     case 'macro': return { macro: [{ keys: '' }] };
     case 'app_volume': return { app_volume: 2 };
     case 'mic': return { mic: 'mute' };
@@ -1742,6 +1766,11 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       'aria-label': 'Profile', onchange: (e) => set({ profile: e.target.value }, true),
     }, others.map((n) => h('option', { value: n, selected: n === a.profile }, n)))),
     others.length < 2 ? hint('Add another profile to switch to.') : null);
+  } else if (t === 'lights') {
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'Lights switch', onchange: (e) => set({ lights: e.target.value }, true),
+    }, LIGHT_SWITCH_ACTIONS.map(([v, l]) => h('option', { value: v, selected: a.lights === v }, l)))),
+    hint('The switch over every profile’s lighting: profiles keep their colours and effects.'));
   } else if (t === 'page') {
     const n = Math.max(pageCount(P()), typeof a.page === 'number' ? a.page : 0);
     kids.push(h('div', { class: 'field' }, h('select', {
@@ -2133,6 +2162,7 @@ function keyPanel(i) {
         },
       })),
       iconField({ value: k.icon, set: (v) => edit((kk) => setOrDel(kk, 'icon', v)) }),
+      layoutFields(k, edit),
       colorField({
         label: 'Background', value: k.color, inherit: pad.key_color || '#000000', tag: `key${i}:color`,
         set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'color', v), structural, tag),
@@ -2149,8 +2179,6 @@ function keyPanel(i) {
         set: (f, a, s, t) => edit((kk) => setOrDel(kk, f, a), s, t),
       })),
       k.plugin || k.show ? null : section('Title and picture',
-        field('Title position', seg([['auto', 'Auto'], ['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']],
-          k.label_position || 'auto', (v) => edit((kk) => setOrDel(kk, 'label_position', v === 'auto' ? undefined : v)))),
         field('Title size', h('select', {
           'aria-label': 'Title size',
           onchange: (e) => edit((kk) => setOrDel(kk, 'label_size', e.target.value ? Number(e.target.value) : undefined)),
@@ -2311,11 +2339,43 @@ function iconEl(name, color) {
   return g ? h('span', { class: 'icon-glyph', 'aria-hidden': 'true', style: { fontFamily: g.font, color: color || null } }, g.ch) : null;
 }
 
+/** Where a title goes on a key with an icon, and on one without. */
+const TITLE_WITH_ICON = [
+  ['bottom', 'Below the icon'], ['top', 'Above the icon'],
+  ['over_top', 'Over the icon, at the top'], ['middle', 'Over the icon, in the middle (faded)'], ['over_bottom', 'Over the icon, at the bottom'],
+];
+const TITLE_ALONE = [['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']];
+
+/** What a key shows (icon, title or both) and where its title goes. */
+function layoutFields(k, edit) {
+  if (!k.label && !k.icon) return null;
+  const both = k.icon && k.label;
+  const display = both ? k.display || 'both' : 'both';
+  const showField = both ? field('Show', seg([['both', 'Icon and title'], ['icon', 'Icon only'], ['label', 'Title only']], display,
+    (v) => edit((kk) => setOrDel(kk, 'display', v === 'both' ? undefined : v)))) : null;
+  if (!k.label || display === 'icon') return showField;
+  const withIcon = k.icon && display !== 'label';
+  const choices = withIcon ? TITLE_WITH_ICON : TITLE_ALONE;
+  const now = k.label_position || (withIcon ? 'bottom' : 'middle');
+  // A position from the other list (over the icon, without one): show the nearest.
+  const shown = choices.some(([v]) => v === now) ? now : now === 'over_top' ? 'top' : now === 'over_bottom' ? 'bottom' : 'middle';
+  const auto = withIcon ? 'bottom' : 'middle';
+  const where = withIcon
+    ? field('Title', h('select', {
+      'aria-label': 'Where the title goes',
+      onchange: (e) => edit((kk) => setOrDel(kk, 'label_position', e.target.value === auto ? undefined : e.target.value)),
+    }, choices.map(([v, l]) => h('option', { value: v, selected: v === shown }, l))))
+    : field('Title', seg(choices, shown, (v) => edit((kk) => setOrDel(kk, 'label_position', v === auto ? undefined : v))));
+  return [showField, where];
+}
+
 /** A key's icon and label laid out as the hub lays them, and the classes that place them. */
 function faceParts(k) {
-  const pos = k?.label_position || (k?.icon ? 'bottom' : 'middle');
-  const ic = k?.icon ? iconEl(k.icon, k.icon_color) : null;
-  const label = k?.label ? h('span', { class: 'label' }, k.label) : null;
+  // Icon only or title only, when the key has an icon to choose between.
+  const display = k?.icon ? k?.display : undefined;
+  const ic = k?.icon && display !== 'label' ? iconEl(k.icon, k.icon_color) : null;
+  const label = k?.label && display !== 'icon' ? h('span', { class: 'label' }, k.label) : null;
+  const pos = k?.label_position || (ic ? 'bottom' : 'middle');
   return {
     cls: ` face pos-${pos}${ic ? ' has-icon' : ''}${k?.image_fit === 'fit' ? ' fit' : ''}`,
     style: k?.label_size ? { '--ls': k.label_size } : null,
@@ -2404,7 +2464,7 @@ async function pickIcon(current) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'label_position', 'label_size', 'image_fit', 'looks'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'display', 'label_position', 'label_size', 'image_fit', 'looks'];
 
 /** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
 function keyCopy(k) {
@@ -2688,14 +2748,41 @@ function lightingPanel() {
   });
 
   const any = !!S.doc.lighting || S.doc.profiles.some((pp) => pp.lighting);
+  // Looking at every profile's lighting while this one sets its own: say what wins.
+  const own = (q) => { const l = q?.lighting; return !!l && ['effect', 'color', 'brightness', 'base', 'knobs', 'sliders'].some((k) => l[k] !== undefined); };
+  const holderOf = own(p) ? p : baseOf(p) && own(baseOf(p)) ? baseOf(p) : null;
+  const overridden = scope === 'all' && holderOf;
   return [
     panelHead('Lighting', 'Base, knob and slider LEDs'),
+    section('Lights',
+      field(null, seg(LIGHT_SWITCH, S.lights || 'on', (v) => {
+        S.lights = v;
+        MH.call('setLights', { mode: v }).catch((e) => toast(`Couldn’t set the lights: ${e.message || e}`));
+        renderStage(); renderPanel();
+      })),
+      hint(S.lights === 'off'
+        ? 'Off for every profile, status lights too. Profiles keep their lighting for when you turn the lights back on.'
+        : S.lights === 'dim'
+          ? 'Every profile’s lighting at a quarter of its brightness. Profiles keep their own settings.'
+          : 'A switch over every profile: Dim or Off never changes a profile’s colours or effects. The tray menu and a key (Lights, in the list) can flip it too.')),
     section('Applies to',
       field(null, seg([['all', 'Every profile'], ['profile', `Only “${p.name}”`]], scope, (v) => { S.lightScope = v; renderPanel(); })),
       field(null, seg(LED_MODULES, m, (v) => { S.lightModule = v; S.sel = { t: 'lighting', m: v === 'all' ? undefined : v }; renderStage(); renderPanel(); })),
       hint(scope === 'all'
         ? (m === 'all' ? 'Shared by every LED module in every profile.' : `Only the ${m}, in every profile.`)
-        : `Only while “${p.name}” is active; overrides the every-profile settings.${p.base ? ` What’s left at Default comes from “${p.base}”.` : ''}`)),
+        : `Only while “${p.name}” is active; overrides the every-profile settings.${p.base ? ` What’s left at Default comes from “${p.base}”.` : ''}`),
+      overridden ? h('div', { class: 'notice' },
+        holderOf === p
+          ? `“${p.name}” has lighting of its own, which wins over these while it’s on: change it under Only “${p.name}”.`
+          : `“${p.name}” takes its lighting from “${holderOf.name}”, which wins over these while it’s on.`,
+        h('div', { class: 'row' }, h('button', {
+          class: 'btn small',
+          onclick: () => {
+            const name = holderOf.name;
+            commit((d) => { delete d.profiles.find((q) => q.name === name).lighting; }, { panel: true });
+            toast(`“${name}” uses every profile’s lighting now.`);
+          },
+        }, `Use these in “${holderOf.name}”${holderOf === p ? '' : ' and the profiles built on it'}`))) : null),
     section('Effect', effects),
     section('Colour',
       colorField({
@@ -3589,12 +3676,24 @@ async function load() {
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   if (!r.problem) MH.call('notice').then((t) => { if (t) banner(t, 'info'); }).catch(() => {});
+  MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   renderAll();
 }
 
+/** How many polls in a row a module may be missing before the board says it's gone: a busy
+ * module sometimes doesn't answer one. */
+const MISSES_BEFORE_GONE = 3;
 async function pollDevices() {
   try {
-    const list = await MH.call('devices');
+    const found = await MH.call('devices');
+    const id = (d) => `${d.kind}@${d.slot || d.serial}`;
+    const here = new Set(found.map(id));
+    S.misses ||= {};
+    for (const k of Object.keys(S.misses)) if (here.has(k)) delete S.misses[k];
+    // Keep a module that was here until it has missed a few polls.
+    const held = (S.devices || []).filter((d) => !here.has(id(d)) && (S.misses[id(d)] = (S.misses[id(d)] || 0) + 1) < MISSES_BEFORE_GONE);
+    for (const d of S.devices || []) if (!held.includes(d) && !here.has(id(d))) delete S.misses[id(d)];
+    const list = [...found, ...held];
     if (JSON.stringify(list) !== JSON.stringify(S.devices)) {
       S.devices = list;
       renderStage();

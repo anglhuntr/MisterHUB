@@ -29,6 +29,7 @@ mod power;
 mod render;
 mod service;
 mod settings;
+mod state;
 mod temps;
 mod tray;
 mod volume;
@@ -185,7 +186,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     }
     let cfg = Config::load(&path)?;
     if let Some(dir) = &args.preview {
-        service::preview(&cfg, dir)?;
+        service::preview(&cfg, &path, dir)?;
         for size in [32, 128] {
             let out = dir.join(format!("tray-icon-{size}.png"));
             image::RgbaImage::from_raw(size, size, tray::icon_rgba(size))
@@ -231,6 +232,11 @@ fn run(args: Args) -> anyhow::Result<()> {
                     None => service::Command::SwitchProfile(name.to_owned()),
                 };
                 let _ = commands.send(to);
+            }
+            if m["t"] == "lights"
+                && let Some(s) = m["mode"].as_str().and_then(config::LightSwitch::from_name)
+            {
+                let _ = commands.send(service::Command::Lights(s));
             }
         })
     };

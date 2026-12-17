@@ -29,7 +29,7 @@ games), {\"seek\": 10} (seconds, in what's playing), \
 {\"scroll\": 3}, {\"run\": \"notepad.exe\"} or {\"run\": [\"program\", \"arg\"]}, \
 {\"profile\": \"name\"}, {\"macro\": [{\"keys\": \"ctrl+a\"}, {\"wait\": 100}, {\"keys\": \
 \"ctrl+c\"}]}, {\"by_app\": {\"spotify\": {\"keys\": \"alt+shift+b\"}, \"*\": {\"media\": \
-\"next\"}}} (by the app in front; \"*\" is any other), {\"page\": \"next\"}, \"previous\" or a \
+\"next\"}}} (by the app in front; \"*\" is any other), {\"lights\": \"toggle\"} (the switch over every profile's LEDs: \"on\", \"dim\", \"off\", \"toggle\" or \"cycle\"; profiles keep their own lighting), {\"page\": \"next\"}, \"previous\" or a \
 number from 1. A profile has \"keys\", or up to 10 \"pages\" each with its own \"keys\" (and \
 an optional \"name\"); knobs, wheels and the dial are the same on every page. A profile with \
 \"base\": \"Base\" takes whatever it leaves out from that profile (page by page); get_config \

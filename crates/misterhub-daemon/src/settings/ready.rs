@@ -61,6 +61,12 @@ const READY: &[Ready] = &[
         about: "Map, research, production, logistics, blueprints, trains and more, one key each; rotate on a knob and zoom on the dial. Built on Base; follows Factorio.",
         toml: include_str!("ready/factorio.toml"),
     },
+    Ready {
+        id: "windows",
+        title: "Windows",
+        about: "Turns on by itself in File Explorer and on the desktop: new folder, rename, copy, paste, delete and back on the keys, with Windows' own tools (snip, clipboard, emoji, Task Manager) on page 2. Built on Base.",
+        toml: include_str!("ready/windows.toml"),
+    },
 ];
 
 /// The ready-made profiles, as Settings edits profiles.

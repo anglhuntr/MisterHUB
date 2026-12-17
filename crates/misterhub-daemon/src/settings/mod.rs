@@ -248,6 +248,8 @@ impl State {
             "readyProfiles" => ready::list(),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
+            "getLights" => Ok(json!(crate::state::lights().name())),
+            "setLights" => set_lights(&args["mode"]),
             "windows" => Ok(open_apps()),
             "audioDevices" => Ok(audio_devices(args["input"].as_bool().unwrap_or(false))),
             "timeZones" => Ok(Json::Array(
@@ -819,6 +821,18 @@ fn focus_existing() {
             let _ = SetForegroundWindow(hwnd);
         }
     }
+}
+
+/// Flip the lights switch: kept in the state file, and told to a running MisterHUB at once
+/// (one started later reads the file).
+fn set_lights(mode: &Json) -> anyhow::Result<Json> {
+    let s = mode
+        .as_str()
+        .and_then(crate::config::LightSwitch::from_name)
+        .context("lights: on, dim or off")?;
+    crate::state::set_lights(s)?;
+    live::request(&json!({ "t": "lights", "mode": s.name() }));
+    Ok(Json::Null)
 }
 
 #[cfg(test)]

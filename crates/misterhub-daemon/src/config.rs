@@ -290,18 +290,24 @@ pub enum LedModule {
 }
 
 impl Lighting {
-    /// This level's settings for `module`: its own section first, then the shared fields.
+    /// This level's settings for `module`: its own section first, then the shared fields. A
+    /// colour set without an effect is a steady colour, here: the level below doesn't change
+    /// it into another effect.
     fn for_module(&self, module: LedModule) -> Light {
         let own = match module {
             LedModule::Base => self.base,
             LedModule::Knobs => self.knobs,
             LedModule::Sliders => self.sliders,
         };
-        own.unwrap_or_default().or(Light {
+        let l = own.unwrap_or_default().or(Light {
             effect: self.effect,
             color: self.color,
             brightness: self.brightness,
-        })
+        });
+        Light {
+            effect: l.effect.or(l.color.map(|_| LedEffect::Static)),
+            ..l
+        }
     }
 
     fn levels(&self) -> impl Iterator<Item = Option<u8>> {
@@ -484,6 +490,9 @@ pub struct KeyBinding {
     pub icon_color: Option<Color>,
     /// Where the label goes. In the middle, unless there is an icon: then at the bottom.
     pub label_position: Option<LabelPosition>,
+    /// What shows of a key with both an icon and a label: both when left out, or only one.
+    /// The other is kept, for when it's wanted again.
+    pub display: Option<KeyDisplay>,
     /// The label's size in pixels (the key is 72 across); as large as fits when left out.
     pub label_size: Option<u8>,
     /// How the picture sits on the key: filling it (cut to fit), or whole inside it.
@@ -494,12 +503,26 @@ pub struct KeyBinding {
     pub looks: Vec<KeyLook>,
 }
 
+/// Where a key's label goes. With an icon, `Top` and `Bottom` are above and below it (the icon
+/// shrinks to make room), `Middle` is over a faded icon, and `OverTop` / `OverBottom` are over
+/// the icon at full size, at its top or bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LabelPosition {
     Top,
     Middle,
     Bottom,
+    OverTop,
+    OverBottom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyDisplay {
+    /// Only the icon.
+    Icon,
+    /// Only the label.
+    Label,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -865,6 +888,75 @@ pub enum Action {
     /// Turn the keypad to another page of the profile: `page = "next"` or `"previous"` (going
     /// round), or `page = 2` (counted from 1).
     Page(PageTo),
+    /// The lights switch over every profile: `lights = "off"`, `"dim"`, `"on"`, `"toggle"`
+    /// (off, or back on) or `"cycle"` (on, dim, off).
+    Lights(SwitchTo),
+}
+
+/// The lights switch over every profile's lighting: the LEDs show the profile's colours and
+/// effects, the same dimmed, or nothing. Kept between runs in [`crate::state`], never in a
+/// profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightSwitch {
+    #[default]
+    On,
+    Dim,
+    Off,
+}
+
+impl LightSwitch {
+    /// How much of its brightness a dimmed light keeps, in percent.
+    pub const DIM_PERCENT: u16 = 25;
+
+    /// A brightness (0..=100) as the switch lets it show.
+    pub fn scale(self, level: u8) -> u8 {
+        match self {
+            LightSwitch::On => level,
+            LightSwitch::Dim => (u16::from(level) * Self::DIM_PERCENT / 100).max(1) as u8,
+            LightSwitch::Off => 0,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LightSwitch::On => "on",
+            LightSwitch::Dim => "dim",
+            LightSwitch::Off => "off",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [LightSwitch::On, LightSwitch::Dim, LightSwitch::Off]
+            .into_iter()
+            .find(|s| s.name() == name)
+    }
+}
+
+/// What the `lights` action does to the switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchTo {
+    On,
+    Dim,
+    Off,
+    Toggle,
+    Cycle,
+}
+
+impl SwitchTo {
+    pub fn from(self, now: LightSwitch) -> LightSwitch {
+        match (self, now) {
+            (SwitchTo::On, _) => LightSwitch::On,
+            (SwitchTo::Dim, _) => LightSwitch::Dim,
+            (SwitchTo::Off, _) => LightSwitch::Off,
+            (SwitchTo::Toggle, LightSwitch::Off) => LightSwitch::On,
+            (SwitchTo::Toggle, _) => LightSwitch::Off,
+            (SwitchTo::Cycle, LightSwitch::On) => LightSwitch::Dim,
+            (SwitchTo::Cycle, LightSwitch::Dim) => LightSwitch::Off,
+            (SwitchTo::Cycle, LightSwitch::Off) => LightSwitch::On,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -2038,6 +2130,54 @@ mod tests {
         assert!(bare.light(&bare.profiles[0], LedModule::Knobs).is_empty());
         let err = Config::parse("[lighting]\nbrightness=101\n[[profiles]]\nname='a'").unwrap_err();
         assert!(format!("{err:#}").contains("over 100"));
+    }
+
+    #[test]
+    fn a_colour_on_its_own_is_steady_whatever_every_profile_says() {
+        let cfg = Config::parse(
+            r##"
+            [lighting]
+            effect = "rainbow"
+            brightness = 60
+            [[profiles]]
+            name = "purple"
+            [profiles.lighting]
+            color = "#8E24AA"
+            [[profiles]]
+            name = "plain"
+            "##,
+        )
+        .unwrap();
+        let l = cfg.light(&cfg.profiles[0], LedModule::Base);
+        assert_eq!(l.effect, Some(LedEffect::Static));
+        assert_eq!(l.brightness, Some(60));
+        let l = cfg.light(&cfg.profiles[1], LedModule::Base);
+        assert_eq!(l.effect, Some(LedEffect::Rainbow));
+    }
+
+    #[test]
+    fn the_lights_switch() {
+        assert_eq!(LightSwitch::Dim.scale(100), 25);
+        assert_eq!(LightSwitch::Dim.scale(2), 1);
+        assert_eq!(LightSwitch::Off.scale(100), 0);
+        assert_eq!(LightSwitch::On.scale(70), 70);
+        let mut s = LightSwitch::On;
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            s = SwitchTo::Cycle.from(s);
+            seen.push(s);
+        }
+        assert_eq!(seen, [LightSwitch::Dim, LightSwitch::Off, LightSwitch::On]);
+        assert_eq!(SwitchTo::Toggle.from(LightSwitch::Dim), LightSwitch::Off);
+        assert_eq!(SwitchTo::Toggle.from(LightSwitch::Off), LightSwitch::On);
+        let cfg = Config::parse(
+            "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={lights='cycle'}",
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.profiles[0].keys[0].action,
+            Some(Action::Lights(SwitchTo::Cycle))
+        );
     }
 
     #[test]

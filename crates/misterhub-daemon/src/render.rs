@@ -223,8 +223,12 @@ impl Renderer {
         // The part of the key the icon has: all of it, or what the label's band leaves.
         let mut icon_area = (0.0, hf);
         let mut middle_label = None;
+        let mut over_label = None;
         if let Some(text) = label {
-            if position == LabelPosition::Middle {
+            if matches!(position, LabelPosition::OverTop | LabelPosition::OverBottom) {
+                // Drawn after the icon, over it.
+                over_label = Some(text);
+            } else if position == LabelPosition::Middle {
                 if f.image.is_some() {
                     // Darken the picture under the label so the text stays readable.
                     darken(&mut img, 0, h);
@@ -250,7 +254,7 @@ impl Renderer {
         if let Some((font, ch)) = f.icon {
             let (y0, y1) = icon_area;
             let room = (wf - 2.0 * pad).min(y1 - y0 - pad);
-            let full = label.is_none() || middle_label.is_some();
+            let full = label.is_none() || middle_label.is_some() || over_label.is_some();
             let target = if full { room * 0.72 } else { room * 0.9 };
             // Faint behind a label in the middle, so the text reads.
             let alpha = if middle_label.is_some() { 0.35 } else { 1.0 };
@@ -268,6 +272,19 @@ impl Renderer {
             let max_px = f.size.map_or(40.0, f32::from);
             let px = self.fit_px(text, wf - 2.0 * pad, hf - 2.0 * pad, max_px);
             self.draw_text_at(&mut img, text, wf / 2.0, hf / 2.0, px, f.fg);
+        }
+        if let Some(text) = over_label {
+            // Over the icon, on a darkened band so it reads.
+            let max_px = f.size.map_or(16.0, f32::from);
+            let px = self.fit_px(text, wf - 2.0 * pad, hf * 0.4, max_px);
+            let band = (self.measure(text, px).1 + pad).ceil().min(hf);
+            let (y0, y1) = if position == LabelPosition::OverTop {
+                (0.0, band)
+            } else {
+                (hf - band, hf)
+            };
+            darken(&mut img, y0 as u32, y1 as u32);
+            self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, f.fg);
         }
         img
     }
