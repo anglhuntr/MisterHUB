@@ -249,8 +249,19 @@ const ACTIONS = [
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
-  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
+  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'],
+  ['obs', 'OBS Studio'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
+  ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
+/** What an OBS action can do. */
+const OBS_DO = [
+  ['record', 'Start or stop recording'], ['stream', 'Start or stop streaming'], ['pause', 'Pause or resume recording'],
+  ['replay', 'Save the replay buffer'], ['virtualcam', 'Start or stop the virtual camera'],
+  ['scene', 'Switch scene'], ['mute', 'Mute or unmute a source'],
+];
+/** Home Assistant services most keys want. */
+const HA_SERVICES = ['light.toggle', 'light.turn_on', 'light.turn_off', 'switch.toggle', 'scene.turn_on', 'script.turn_on',
+  'input_boolean.toggle', 'fan.toggle', 'cover.toggle', 'media_player.media_play_pause', 'media_player.volume_up', 'media_player.volume_down'];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
 const LIVE = [
   ['clock', 'Clock', '12:34', 'Tue 16'], ['volume', 'Volume', '42%', 'VOL'], ['app_volume', 'Volume of the app in front', '65%', 'App'],
@@ -801,6 +812,19 @@ function describeAction(a) {
   if (a.seek !== undefined) return `Seek ${a.seek > 0 ? '+' : ''}${a.seek} s`;
   if (a.timer !== undefined) return a.timer === 'stop' ? 'Stop the timer' : `Timer ${a.timer} min`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
+  if (a.obs !== undefined) {
+    if (typeof a.obs === 'string') return { record: 'Record', stream: 'Stream', pause: 'Pause recording', replay: 'Save replay', virtualcam: 'Virtual camera' }[a.obs] || 'OBS';
+    return a.obs.scene !== undefined ? `Scene ${a.obs.scene}` : `Mute ${a.obs.mute}`;
+  }
+  if (a.home_assistant) {
+    const c = a.home_assistant;
+    const words = (s) => (s || '').split('.').pop().replace(/_/g, ' ');
+    return c.service ? `${words(c.service)}${c.entity ? ` ${words(c.entity)}` : ''}` : 'Home Assistant';
+  }
+  if (a.midi) {
+    const m = a.midi;
+    return m.note !== undefined ? `MIDI note ${m.note}` : m.cc !== undefined ? `MIDI CC ${m.cc} = ${m.value ?? ''}` : `MIDI program ${m.program}`;
+  }
   return '…';
 }
 
@@ -1911,6 +1935,9 @@ function defaultAction(t) {
     case 'brightness': return { brightness: 10 };
     case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
+    case 'obs': return { obs: 'record' };
+    case 'home_assistant': return { home_assistant: { service: 'light.toggle' } };
+    case 'midi': return { midi: { note: 60 } };
     case 'by_app': {
       const app = (P().apps || []).map(normalApp).find(Boolean) || 'spotify';
       return { by_app: { [app]: { keys: '' } } };
@@ -1981,6 +2008,88 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       h('datalist', { id: 'open-apps-keys' }, (S.openApps || []).map((w) => h('option', { value: w.exe }, w.title)))),
     h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, keysInput), rec), problem),
     hint('Pressed in this app even while you’re in another: MisterHUB brings its window forward for a moment, presses the keys, and puts your window back. Name the program as in a profile’s apps (zoom, ms-teams).'));
+  } else if (t === 'obs') {
+    const v = a.obs;
+    const kind = typeof v === 'string' ? v : v?.scene !== undefined ? 'scene' : 'mute';
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'What OBS does',
+      onchange: (e) => { const k = e.target.value; set({ obs: k === 'scene' ? { scene: '' } : k === 'mute' ? { mute: '' } : k }, true); },
+    }, OBS_DO.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
+    if (kind === 'scene' || kind === 'mute') {
+      const list = kind === 'scene' ? 'scenes' : 'inputs';
+      kids.push(h('div', { class: 'field' }, h('input', {
+        type: 'text', value: v[kind] || '', list: `obs-${list}`, placeholder: kind === 'scene' ? 'Scene name' : 'Mic/Aux', spellcheck: 'false',
+        'aria-label': kind === 'scene' ? 'Scene' : 'Source',
+        oninput: (e) => set({ obs: { [kind]: e.target.value } }, false, tag),
+      }), h('datalist', { id: `obs-${list}` }, (S.obsLists?.[list] || []).map((n) => h('option', { value: n })))));
+      loadObsLists();
+    }
+    kids.push(hint(S.doc.obs ? 'Sent to OBS through its WebSocket server.' : 'Turn OBS on under Settings › Connections first.', !S.doc.obs));
+  } else if (t === 'home_assistant') {
+    const v = a.home_assistant || {};
+    const store = (patch, structural = false) => {
+      const next = { ...v, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
+      set({ home_assistant: next }, structural, tag);
+    };
+    const problem = h('div', { class: 'hint bad' });
+    kids.push(field('Service', h('input', {
+      type: 'text', class: 'mono', value: v.service || '', list: 'ha-services', placeholder: 'light.toggle', spellcheck: 'false', 'aria-label': 'Service',
+      oninput: (e) => store({ service: e.target.value.trim() }),
+    }), h('datalist', { id: 'ha-services' }, HA_SERVICES.map((s) => h('option', { value: s })))),
+    field('Entity', h('input', {
+      type: 'text', class: 'mono', value: v.entity || '', list: 'ha-entities', placeholder: 'light.desk', spellcheck: 'false', 'aria-label': 'Entity',
+      oninput: (e) => store({ entity: e.target.value.trim() || undefined }),
+    }), h('datalist', { id: 'ha-entities' }, (S.haEntities || []).map((x) => h('option', { value: x.id }, x.name)))),
+    field('Extra data', h('input', {
+      type: 'text', class: 'mono', value: v.data ? JSON.stringify(v.data) : '', placeholder: '{"brightness_pct": 50}', spellcheck: 'false', 'aria-label': 'Extra data',
+      oninput: (e) => {
+        const raw = e.target.value.trim();
+        if (!raw) { problem.textContent = ''; store({ data: undefined }); return; }
+        try {
+          const d = JSON.parse(raw);
+          const ok = d && typeof d === 'object' && !Array.isArray(d) && Object.values(d).every((x) => typeof x === 'boolean' || typeof x === 'string'
+            || Number.isInteger(x) || (Array.isArray(x) && x.every(Number.isInteger)));
+          problem.textContent = ok ? '' : 'Use whole numbers, text, true or false, or lists of whole numbers.';
+          if (ok) store({ data: d });
+        } catch { problem.textContent = 'That isn’t JSON yet, e.g. {"brightness_pct": 50}.'; }
+      },
+    }), problem),
+    hint(S.doc.home_assistant ? 'Called on your Home Assistant. Extra data is what the service takes besides the entity, e.g. {"brightness_step_pct": 10} for light.turn_on on a turn.' : 'Set up Home Assistant under Settings › Connections first.', !S.doc.home_assistant));
+    loadHaEntities();
+  } else if (t === 'midi') {
+    const v = a.midi || {};
+    const kind = v.cc !== undefined ? 'cc' : v.program !== undefined ? 'program' : 'note';
+    const store = (patch, structural = false) => {
+      const next = { ...v, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
+      set({ midi: next }, structural, tag);
+    };
+    const num = (label, key, min, max, placeholder) => field(label, h('input', {
+      type: 'number', min, max, value: v[key] ?? '', placeholder, 'aria-label': label,
+      onchange: (e) => {
+        const raw = e.target.value.trim();
+        const n = Math.round(Number(raw));
+        if (raw && (Number.isNaN(n) || n < min || n > max)) { toast(`Use ${min} to ${max}.`); e.target.value = v[key] ?? ''; return; }
+        store({ [key]: raw ? n : undefined });
+      },
+    }));
+    loadMidiOutputs();
+    kids.push(field('Output', h('select', {
+      'aria-label': 'MIDI output',
+      onchange: (e) => store({ device: e.target.value || undefined }, true),
+    }, [h('option', { value: '', selected: !v.device }, 'The first one'), ...(S.midiOutputs || [])
+      .concat(v.device && !(S.midiOutputs || []).includes(v.device) ? [v.device] : [])
+      .map((o) => h('option', { value: o, selected: o === v.device }, o))])),
+    field('Send', seg([['note', 'Note'], ['cc', 'Control change'], ['program', 'Program']], kind, (k) => {
+      const keep = { device: v.device, channel: v.channel };
+      set({ midi: { ...Object.fromEntries(Object.entries(keep).filter(([, x]) => x !== undefined)), ...(k === 'note' ? { note: 60 } : k === 'cc' ? { cc: 1, value: 127 } : { program: 0 }) } }, true);
+    })),
+    kind === 'note' ? h('div', { class: 'row' }, h('div', { class: 'grow' }, num('Note', 'note', 0, 127, '60')), h('div', { class: 'grow' }, num('Velocity', 'velocity', 1, 127, '100')))
+      : kind === 'cc' ? h('div', { class: 'row' }, h('div', { class: 'grow' }, num('Controller', 'cc', 0, 127, '1')), h('div', { class: 'grow' }, num('Value', 'value', 0, 127, '127')))
+        : num('Program', 'program', 0, 127, '0'),
+    num('Channel', 'channel', 1, 16, '1'),
+    hint(kind === 'note' ? 'Plays the note for a moment. 60 is middle C.' : 'To reach a music app, send to a virtual port such as loopMIDI and pick that port in the app.'));
   } else if (t === 'seek') {
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('input', {
@@ -2315,7 +2424,7 @@ function panelHead(title, sub, extra) {
 /* ------------------------------------------------------------------ panels */
 
 /** What opens as a sheet over the hub, like a settings window, rather than under it. */
-const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['plugins', 'Plugins'], ['advanced', 'Advanced']];
+const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['connections', 'Connections'], ['plugins', 'Plugins'], ['advanced', 'Advanced']];
 
 function renderPanel(reset = false) {
   const panel = $('#panel');
@@ -2331,6 +2440,7 @@ function renderPanel(reset = false) {
     case 'wheel': kids = wheelPanel(sel.side); break;
     case 'lighting': kids = lightingPanel(); break;
     case 'general': kids = generalPanel(); break;
+    case 'connections': kids = connectionsPanel(); break;
     case 'plugins': kids = pluginsPanel(); break;
     case 'advanced': kids = advancedPanel(); break;
     case 'profile': kids = profilePanel(); break;
@@ -3281,6 +3391,104 @@ function generalPanel() {
   ];
 }
 
+/* ------------------------------------------------------------ connections */
+
+/** Asked once a session, when an editor or the Connections page first wants them. */
+function loadObsLists(force = false) {
+  if (!S.doc.obs || (S.obsAsked && !force)) return;
+  S.obsAsked = true;
+  MH.call('obsLists', { address: S.doc.obs.address || '' }).then((r) => { S.obsLists = r; renderPanel(); }).catch(() => {});
+}
+function loadHaEntities(force = false) {
+  if (!S.doc.home_assistant?.url || (S.haAsked && !force)) return;
+  S.haAsked = true;
+  MH.call('haEntities', { url: S.doc.home_assistant.url }).then((r) => { S.haEntities = r; renderPanel(); }).catch(() => {});
+}
+function loadMidiOutputs() {
+  if (S.midiAsked) return;
+  S.midiAsked = true;
+  MH.call('midiOutputs').then((r) => { S.midiOutputs = r; renderPanel(); }).catch(() => {});
+}
+function loadSecrets(force = false) {
+  if (S.secrets && !force) return;
+  S.secrets ||= {};
+  Promise.all(['obs', 'home_assistant'].map((name) => MH.call('secretHas', { name }).then((has) => { S.secrets[name] = has; })))
+    .then(() => renderPanel()).catch(() => {});
+}
+
+/** A password or token field: typed here, sent to MisterHUB's encrypted store, never shown again. */
+function secretField(label, name, placeholder) {
+  const input = h('input', { type: 'password', placeholder: S.secrets?.[name] ? 'Saved; type to replace it' : placeholder, autocomplete: 'off', 'aria-label': label });
+  const save = async (value) => {
+    try {
+      await MH.call('secretSet', { name, value });
+      input.value = '';
+      S.secrets[name] = !!value;
+      toast(value ? `${label} saved.` : `${label} forgotten.`);
+      renderPanel();
+    } catch (e) { toast(`Couldn’t save it: ${e}`); }
+  };
+  return [field(label, h('div', { class: 'row' }, h('div', { class: 'grow' }, input),
+    h('button', { class: 'btn small', onclick: () => { if (input.value.trim()) save(input.value.trim()); } }, 'Save'),
+    S.secrets?.[name] ? h('button', { class: 'btn small', onclick: () => save('') }, 'Forget') : null)), input];
+}
+
+async function tryConnection(command, args, what) {
+  try { toast(await MH.call(command, args)); } catch (e) { toast(`${what}: ${e}`); }
+}
+
+function connectionsPanel() {
+  loadSecrets();
+  loadMidiOutputs();
+  const onOff = (key, fresh) => seg([['off', 'Off'], ['on', 'On']], S.doc[key] ? 'on' : 'off',
+    (v) => commit((d) => { if (v === 'on') d[key] = fresh(); else delete d[key]; }, { panel: true }));
+
+  const obs = S.doc.obs;
+  const [obsPassword] = secretField('Password', 'obs', 'From OBS’s connect info');
+  const obsKids = [field('Use OBS Studio', onOff('obs', () => ({})))];
+  if (obs) {
+    obsKids.push(field('Address', h('input', {
+      type: 'text', class: 'mono', value: obs.address || '', placeholder: 'ws://127.0.0.1:4455', spellcheck: 'false', 'aria-label': 'OBS address',
+      oninput: (e) => commit((d) => setOrDel(d.obs, 'address', e.target.value.trim() || undefined), { panel: false, tag: 'obs:address' }),
+    })), obsPassword,
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => tryConnection('obsTest', { address: obs.address || '' }, 'OBS') }, 'Test'),
+      h('button', { class: 'btn small', onclick: () => loadObsLists(true) }, 'Fetch scenes')));
+  }
+  obsKids.push(hint('In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes and mute sources, and look different while OBS records or streams.'));
+
+  const ha = S.doc.home_assistant;
+  const [haToken, haInput] = secretField('Access token', 'home_assistant', 'A long-lived access token');
+  const haKids = [field('Use Home Assistant', onOff('home_assistant', () => ({ url: 'http://homeassistant.local:8123' })))];
+  if (ha) {
+    haKids.push(field('Address', h('input', {
+      type: 'text', class: 'mono', value: ha.url || '', placeholder: 'http://homeassistant.local:8123', spellcheck: 'false', 'aria-label': 'Home Assistant address',
+      oninput: (e) => commit((d) => { d.home_assistant.url = e.target.value.trim(); }, { panel: false, tag: 'ha:url' }),
+    })), haToken,
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => tryConnection('haTest', { url: ha.url || '', token: haInput.value.trim() || null }, 'Home Assistant') }, 'Test'),
+      h('button', { class: 'btn small', onclick: () => loadHaEntities(true) }, 'Fetch entities')));
+    if (ha.url?.startsWith('http://') && !/^http:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/:]+\.local\b|homeassistant\b)/.test(ha.url)) {
+      haKids.push(hint('This address isn’t on your home network and isn’t https://, so the token would cross the internet unencrypted. Use https:// for a remote address.', true));
+    }
+  }
+  haKids.push(hint('Make the token in Home Assistant: your profile › Security › Long-lived access tokens › Create token. MisterHUB keeps it encrypted for your Windows account, not in the config file, so sharing a config or profile never shares it.'));
+
+  const outs = S.midiOutputs;
+  const midiSel = h('select', { 'aria-label': 'MIDI output to test' }, (outs || []).map((o) => h('option', { value: o }, o)));
+  const midiKids = [
+    outs?.length ? field('MIDI outputs on this PC', h('div', { class: 'row' }, h('div', { class: 'grow' }, midiSel),
+      h('button', { class: 'btn small', onclick: () => MH.call('midiTest', { device: midiSel.value }).then(() => toast('Played middle C.')).catch((e) => toast(`MIDI: ${e}`)) }, 'Play a note')))
+      : hint(outs ? 'This PC has no MIDI outputs.' : 'Looking for MIDI outputs…'),
+    hint('Keys and knobs can send notes, control changes and program changes. To reach a music app, install a virtual port such as loopMIDI, send to it, and pick it as an input in the app.'),
+  ];
+
+  return [
+    panelHead('Connections', 'OBS Studio, Home Assistant and MIDI'),
+    section('OBS Studio', ...obsKids),
+    section('Home Assistant', ...haKids),
+    section('MIDI', ...midiKids),
+  ];
+}
+
 /** What most people never need: scripts and AI assistants, backups, the config file. */
 function advancedPanel() {
   return [
@@ -3368,6 +3576,7 @@ const WHEN = [
   ['mic_muted', 'The microphone is muted'], ['muted', 'The sound is muted'],
   ['mic_in_use', 'An app is using a microphone (on air)'], ['camera_in_use', 'An app is using a camera'],
   ['playing', 'Something is playing'], ['timer_running', 'The timer is going'], ['timer_done', 'The timer just ran out'],
+  ['obs_recording', 'OBS is recording'], ['obs_streaming', 'OBS is streaming'],
   ['always', 'Always'],
 ];
 const LIGHTS = [['all', 'All LEDs'], ['base', 'The base'], ['knobs', 'The knobs'], ['sliders', 'The sliders']];
@@ -4115,7 +4324,7 @@ async function load() {
   const want = r.startProfile ?? S.doc.profile;
   const i = S.doc.profiles.findIndex((p) => p.name === want);
   S.p = i >= 0 ? i : 0;
-  if (['key', 'dial', 'knob', 'wheel', 'general', 'profile', 'lighting', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
+  if (['key', 'dial', 'knob', 'wheel', 'general', 'profile', 'lighting', 'connections', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   if (!r.problem) MH.call('notice').then((t) => { if (t) tiltBanner(t); }).catch(() => {});

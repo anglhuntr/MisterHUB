@@ -429,9 +429,11 @@ impl Service {
         let renderer = renderer_for(&cfg, &config_path)?;
         let active = cfg.start_profile();
         let deck = Deck::new(&config_path);
+        let mut runner = Runner::new()?;
+        runner.connect(&cfg);
         Ok(Self {
             deck,
-            runner: Runner::new()?,
+            runner,
             config_mtime: mtime(&config_path),
             config_path,
             config_error: None,
@@ -684,6 +686,7 @@ impl Service {
                 // Look at the window in front again: the app rules may have changed.
                 self.last_window = None;
                 self.in_call = None;
+                self.runner.connect(&cfg);
                 self.cfg = cfg;
                 self.gestures.reset();
                 self.renderer = renderer;
@@ -1762,6 +1765,8 @@ impl Service {
             When::Playing => self.live.get().media.as_ref().is_some_and(|m| m.playing),
             When::TimerRunning => self.countdown.ends.is_some(),
             When::TimerDone => self.countdown.just_done(),
+            When::ObsRecording => crate::obs::recording(),
+            When::ObsStreaming => crate::obs::streaming(),
         }
     }
 

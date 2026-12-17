@@ -31,6 +31,10 @@ pub enum Effect {
 pub struct Runner {
     enigo: Enigo,
     volume: Option<Volume>,
+    /// OBS's WebSocket address, from `[obs]`.
+    obs: Option<String>,
+    /// Home Assistant's address, from `[home_assistant]`.
+    home_assistant: Option<String>,
 }
 
 impl Runner {
@@ -44,7 +48,19 @@ impl Runner {
                 None
             }
         };
-        Ok(Self { enigo, volume })
+        Ok(Self {
+            enigo,
+            volume,
+            obs: None,
+            home_assistant: None,
+        })
+    }
+
+    /// Take the addresses of other programs from a newly loaded config.
+    pub fn connect(&mut self, cfg: &crate::config::Config) {
+        self.obs = cfg.obs.as_ref().map(|o| o.address.clone());
+        self.home_assistant = cfg.home_assistant.as_ref().map(|h| h.url.clone());
+        crate::obs::watch(self.obs.as_deref());
     }
 
     pub fn volume(&self) -> Option<&Volume> {
@@ -167,6 +183,15 @@ impl Runner {
                 }
             }
             Action::Seek(secs) => crate::live::seek(*secs)?,
+            Action::Midi(m) => crate::midi::send(m),
+            Action::HomeAssistant(c) => match &self.home_assistant {
+                Some(url) => crate::home_assistant::call(url, c),
+                None => log!("Home Assistant isn't set up: add it in Settings › Connections"),
+            },
+            Action::Obs(what) => crate::obs::act(
+                self.obs.as_deref().unwrap_or(crate::obs::DEFAULT_ADDRESS),
+                what,
+            ),
             // The service switches toggle keys and runs the timer itself.
             Action::Toggle(_) | Action::Timer(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),

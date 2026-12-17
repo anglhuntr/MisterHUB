@@ -37,6 +37,12 @@ pub struct Config {
     pub theme: Theme,
     /// Where the weather tiles show the weather for.
     pub weather: Option<Weather>,
+    /// `[obs]`: OBS Studio's WebSocket server, for `obs` actions. Its password is kept apart
+    /// (see [`crate::secrets`]).
+    pub obs: Option<ObsServer>,
+    /// `[home_assistant]`: where Home Assistant is, for `home_assistant` actions. Its token is
+    /// kept apart (see [`crate::secrets`]).
+    pub home_assistant: Option<HomeAssistant>,
     /// What the keypad and dial screens do when the hub is left alone a while.
     pub screensaver: Option<Screensaver>,
     /// LEDs that show what's going on, over the profiles' lighting. For each LED module the
@@ -125,7 +131,30 @@ pub enum When {
     TimerRunning,
     /// The `timer` countdown just ran out (for a minute).
     TimerDone,
+    /// OBS is recording (with `[obs]` set).
+    ObsRecording,
+    /// OBS is streaming (with `[obs]` set).
+    ObsStreaming,
     Always,
+}
+
+/// `[obs]`: where OBS's WebSocket server listens.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsServer {
+    #[serde(default = "obs_address")]
+    pub address: String,
+}
+
+fn obs_address() -> String {
+    crate::obs::DEFAULT_ADDRESS.to_owned()
+}
+
+/// `[home_assistant]`: Home Assistant's address, e.g. `url = "http://homeassistant.local:8123"`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeAssistant {
+    pub url: String,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -954,6 +983,88 @@ pub enum Action {
     /// = "alt+a" }`. MisterHUB brings the app's window forward, presses them, and puts the
     /// window you were in back.
     AppKeys(AppKeys),
+    /// Send MIDI: `midi = { note = 60 }`, `{ cc = 7, value = 100 }` or `{ program = 5 }`, to the
+    /// first output (or `device = "loopMIDI"`) on `channel` 1 (or 1 to 16).
+    Midi(Midi),
+    /// Call a Home Assistant service: `home_assistant = { service = "light.toggle", entity =
+    /// "light.desk" }`, with any extra `data = { brightness_pct = 50 }`.
+    HomeAssistant(HaCall),
+    /// Tell OBS to do something: `obs = "record"`, `"stream"`, `"pause"` (the recording),
+    /// `"replay"` (save the replay buffer), `"virtualcam"`; `obs = { scene = "Gaming" }`;
+    /// `obs = { mute = "Mic/Aux" }`.
+    Obs(ObsDo),
+}
+
+/// A MIDI message: see [`Action::Midi`]. Exactly one of `note`, `cc` and `program`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Midi {
+    /// Part of the output's name; the first output when left out.
+    pub device: Option<String>,
+    #[serde(default = "midi_channel")]
+    pub channel: u8,
+    /// A note (0..=127, 60 is middle C), played for a moment.
+    pub note: Option<u8>,
+    #[serde(default = "midi_velocity")]
+    pub velocity: u8,
+    /// A control change: the controller (0..=127) and its `value`.
+    pub cc: Option<u8>,
+    pub value: Option<u8>,
+    /// A program change (0..=127).
+    pub program: Option<u8>,
+}
+
+fn midi_channel() -> u8 {
+    1
+}
+
+fn midi_velocity() -> u8 {
+    100
+}
+
+/// A Home Assistant service call: see [`Action::HomeAssistant`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HaCall {
+    /// `domain.service`, e.g. `light.toggle`.
+    pub service: String,
+    pub entity: Option<String>,
+    #[serde(default)]
+    pub data: BTreeMap<String, HaValue>,
+}
+
+/// A value in a service call's data.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum HaValue {
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    Ints(Vec<i64>),
+}
+
+/// What an `obs` action does: see [`Action::Obs`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ObsDo {
+    Verb(ObsVerb),
+    Scene { scene: String },
+    Mute { mute: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObsVerb {
+    /// Start or stop recording.
+    Record,
+    /// Start or stop streaming.
+    Stream,
+    /// Pause or resume the recording.
+    Pause,
+    /// Save the replay buffer.
+    Replay,
+    /// Start or stop the virtual camera.
+    Virtualcam,
 }
 
 /// Keys for one app, wherever it is: see [`Action::AppKeys`].
@@ -1564,6 +1675,50 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
             AppRule::parse(&k.app)?;
             crate::actions::parse_combo(&k.keys)?;
         }
+        Action::Midi(m) => {
+            let kinds = [m.note.is_some(), m.cc.is_some(), m.program.is_some()];
+            if kinds.iter().filter(|&&k| k).count() != 1 {
+                return Err("MIDI: give one of note, cc or program".into());
+            }
+            if !(1..=16).contains(&m.channel) {
+                return Err(format!("MIDI channel {}: use 1 to 16", m.channel));
+            }
+            if m.cc.is_some() && m.value.is_none() {
+                return Err("MIDI: a cc needs a value".into());
+            }
+            let big = [m.note, m.cc, m.value, m.program, Some(m.velocity)];
+            if let Some(n) = big.into_iter().flatten().find(|&n| n > 127) {
+                return Err(format!("MIDI value {n}: use 0 to 127"));
+            }
+        }
+        Action::HomeAssistant(c) => {
+            let part = |s: &str| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            };
+            match c.service.split_once('.') {
+                Some((d, s)) if part(d) && part(s) => {}
+                _ => {
+                    return Err(format!(
+                        "Home Assistant service {:?}: use domain.service, like light.toggle",
+                        c.service
+                    ));
+                }
+            }
+            if let Some(e) = &c.entity
+                && !matches!(e.split_once('.'), Some((d, o)) if part(d) && part(o))
+            {
+                return Err(format!(
+                    "Home Assistant entity {e:?}: use domain.name, like light.desk"
+                ));
+            }
+        }
+        Action::Obs(ObsDo::Scene { scene: name } | ObsDo::Mute { mute: name })
+            if name.trim().is_empty() =>
+        {
+            return Err("OBS: name the scene or source".into());
+        }
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
             return Err(format!("a timer of {m} minutes: use 1 to 1440"));
@@ -1910,6 +2065,65 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn obs_home_assistant_and_midi() {
+        let cfg = Config::parse(
+            r##"
+            [obs]
+            [home_assistant]
+            url = "http://ha.local:8123"
+            [[profiles]]
+            name = "a"
+            keys = [
+              { key = 0, action = { obs = "record" } },
+              { key = 1, action = { obs = { scene = "Gaming" } } },
+              { key = 2, action = { home_assistant = { service = "light.turn_on", entity = "light.desk", data = { brightness_pct = 40, rgb_color = [255, 0, 0] } } } },
+              { key = 3, action = { midi = { cc = 7, value = 100, channel = 2, device = "loop" } } },
+              { key = 4, action = { midi = { note = 60 } }, looks = [{ when = "obs_recording", color = "#C62828" }] },
+            ]
+            "##,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.obs.as_ref().unwrap().address,
+            crate::obs::DEFAULT_ADDRESS
+        );
+        let p = &cfg.profiles[0];
+        assert_eq!(
+            p.key(0).unwrap().action,
+            Some(Action::Obs(ObsDo::Verb(ObsVerb::Record)))
+        );
+        assert_eq!(
+            p.key(1).unwrap().action,
+            Some(Action::Obs(ObsDo::Scene {
+                scene: "Gaming".into()
+            }))
+        );
+        let Some(Action::HomeAssistant(c)) = &p.key(2).unwrap().action else {
+            panic!()
+        };
+        assert_eq!(c.data["rgb_color"], HaValue::Ints(vec![255, 0, 0]));
+        let Some(Action::Midi(m)) = &p.key(4).unwrap().action else {
+            panic!()
+        };
+        assert_eq!((m.note, m.channel, m.velocity), (Some(60), 1, 100));
+        for bad in [
+            "obs = 'dance'",
+            "obs = { scene = ' ' }",
+            "home_assistant = { service = 'toggle' }",
+            "home_assistant = { service = 'light.toggle', entity = 'desk' }",
+            "midi = { note = 60, cc = 1, value = 2 }",
+            "midi = { cc = 1 }",
+            "midi = { note = 128 }",
+            "midi = { note = 60, channel = 17 }",
+            "midi = {}",
+        ] {
+            let text =
+                format!("[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={{ {bad} }}");
+            assert!(Config::parse(&text).is_err(), "{bad}");
+        }
     }
 
     #[test]

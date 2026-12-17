@@ -61,6 +61,22 @@ from a terminal, it prints its log there too.
   and holds them a moment, for games that ignore ordinary shortcuts. `{ seek = 10 }` jumps
   ten seconds on in what's playing (on a turn, back when turned back), where the player lets
   others seek.
+- OBS Studio (28 or later, with Tools › WebSocket Server Settings › Enable WebSocket server):
+  `{ obs = "record" }` starts or stops recording; also `"stream"`, `"pause"` (the recording),
+  `"replay"` (saves the replay buffer) and `"virtualcam"`; `{ obs = { scene = "Gaming" } }`
+  switches scene and `{ obs = { mute = "Mic/Aux" } }` mutes or unmutes a source. `[obs]` in
+  the config turns it on (`address = "ws://127.0.0.1:4455"` is the usual one), and key looks
+  can use `when = "obs_recording"` or `"obs_streaming"`.
+- Home Assistant: `{ home_assistant = { service = "light.toggle", entity = "light.desk" } }`
+  calls a service, with any extra `data = { brightness_step_pct = 10 }`. `[home_assistant]`
+  gives its address (`url = "http://homeassistant.local:8123"`).
+- The OBS password and the Home Assistant token are set in **Settings › Connections**. MisterHUB
+  keeps them encrypted for your Windows account in `%LOCALAPPDATA%\MisterHUB\secrets.bin`,
+  never in the config, so sharing a config or a profile never shares them.
+- MIDI: `{ midi = { note = 60 } }` plays middle C for a moment; `{ midi = { cc = 7, value = 100
+  } }` sends a control change and `{ midi = { program = 5 } }` a program change. Add `channel`
+  (1 to 16) and `device` (part of the output's name; the first output otherwise). To reach a
+  music app, send to a virtual port such as loopMIDI.
 - More tiles: a clock can show another time zone (`zone = "Tokyo Standard Time"`, any of
   Windows' own; the key's label names the place). `{ timer = 25 }` starts a 25-minute
   countdown, or pauses and resumes it, and `{ timer = "stop" }` clears it; the `timer` reading

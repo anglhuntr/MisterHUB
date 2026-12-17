@@ -249,6 +249,68 @@ impl State {
             "readyProfiles" => ready::list(),
             "galleryList" => gallery::list(),
             "galleryGet" => gallery::get(args["id"].as_str().unwrap_or("")),
+            // Secrets go in and are asked about, but never come back out to the page.
+            "secretSet" => secret_name(&args["name"]).and_then(|n| {
+                crate::secrets::set(n, args["value"].as_str().map(str::trim))?;
+                Ok(Json::Null)
+            }),
+            "secretHas" => {
+                secret_name(&args["name"]).map(|n| json!(crate::secrets::get(n).is_some()))
+            }
+            "midiOutputs" => Ok(json!(crate::midi::outputs())),
+            "midiTest" => {
+                let device = args["device"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_owned);
+                crate::midi::send(&crate::config::Midi {
+                    device,
+                    channel: 1,
+                    note: Some(60),
+                    velocity: 100,
+                    cc: None,
+                    value: None,
+                    program: None,
+                });
+                Ok(Json::Null)
+            }
+            "haTest" => crate::home_assistant::test(
+                args["url"].as_str().unwrap_or(""),
+                args["token"].as_str(),
+            )
+            .map(Json::String),
+            "haEntities" => crate::home_assistant::entities(args["url"].as_str().unwrap_or(""))
+                .map(|list| {
+                    Json::Array(
+                        list.into_iter()
+                            .map(|(id, name)| json!({ "id": id, "name": name }))
+                            .collect(),
+                    )
+                }),
+            "obsTest" => crate::obs::ask(obs_address(&args["address"]), "GetVersion", Json::Null)
+                .map(|v| {
+                    json!(format!(
+                        "OBS {} answered",
+                        v["obsVersion"].as_str().unwrap_or("")
+                    ))
+                }),
+            "obsLists" => (|| -> anyhow::Result<Json> {
+                let at = obs_address(&args["address"]);
+                let names = |v: &Json, list: &str, field: &str| -> Vec<String> {
+                    v[list]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|s| s[field].as_str().map(str::to_owned))
+                        .collect()
+                };
+                let scenes = crate::obs::ask(at, "GetSceneList", Json::Null)?;
+                let inputs = crate::obs::ask(at, "GetInputList", Json::Null)?;
+                let mut scenes = names(&scenes, "scenes", "sceneName");
+                // OBS lists scenes bottom first.
+                scenes.reverse();
+                Ok(json!({ "scenes": scenes, "inputs": names(&inputs, "inputs", "inputName") }))
+            })(),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
             "getLights" => Ok(json!(crate::state::lights().name())),
@@ -841,6 +903,24 @@ fn focus_existing() {
             let _ = SetForegroundWindow(hwnd);
         }
     }
+}
+
+/// The secrets the page may set or ask about; nothing else.
+fn secret_name(name: &Json) -> anyhow::Result<&'static str> {
+    match name.as_str() {
+        Some("obs") => Ok(crate::secrets::OBS),
+        Some("home_assistant") => Ok(crate::secrets::HOME_ASSISTANT),
+        other => Err(anyhow::anyhow!("no secret called {other:?}")),
+    }
+}
+
+/// OBS's address as the page gives it, or the usual one.
+fn obs_address(address: &Json) -> &str {
+    address
+        .as_str()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .unwrap_or(crate::obs::DEFAULT_ADDRESS)
 }
 
 /// Flip the lights switch: kept in the state file, and told to a running MisterHUB at once

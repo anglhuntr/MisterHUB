@@ -1,4 +1,4 @@
-//! A plain HTTP(S) GET through Windows' own WinHTTP, which follows the system's proxy settings
+//! Plain HTTP(S) requests through Windows' own WinHTTP, which follows the system's proxy settings
 //! and needs nothing shipped with MisterHUB.
 
 use std::time::Duration;
@@ -45,6 +45,29 @@ pub fn get(url: &str, timeout: Duration) -> anyhow::Result<String> {
 /// GET `url` and return its body, refusing one over `max` bytes. Anything but a 200 answer is
 /// an error.
 pub fn get_bytes(url: &str, timeout: Duration, max: usize) -> anyhow::Result<Vec<u8>> {
+    let (status, body) = request("GET", url, &[], None, timeout, max)?;
+    if status != 200 {
+        bail!("{} answered {status}", host_of(url));
+    }
+    Ok(body)
+}
+
+/// The host part of `url`, for messages.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// Send `method` to `url` with `headers` (`("Authorization", "Bearer x")`) and `body`, and
+/// return the answer's status and body, refusing a body over `max` bytes.
+pub fn request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+    max: usize,
+) -> anyhow::Result<(u32, Vec<u8>)> {
     let wide: Vec<u16> = url.encode_utf16().collect();
     let mut parts = URL_COMPONENTS {
         dwStructSize: size_of::<URL_COMPONENTS>() as u32,
@@ -87,10 +110,11 @@ pub fn get_bytes(url: &str, timeout: Duration, max: usize) -> anyhow::Result<Vec
         } else {
             WINHTTP_OPEN_REQUEST_FLAGS(0)
         };
+        let verb = HSTRING::from(method);
         let request = Handle::new(
             WinHttpOpenRequest(
                 connection.0,
-                w!("GET"),
+                &verb,
                 &path,
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -99,7 +123,21 @@ pub fn get_bytes(url: &str, timeout: Duration, max: usize) -> anyhow::Result<Vec
             ),
             "opening the request",
         )?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).context("sending the request")?;
+        let extra: String = headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}\r\n"))
+            .collect();
+        let extra: Vec<u16> = extra.encode_utf16().collect();
+        let len = body.map_or(0, |b| b.len() as u32);
+        WinHttpSendRequest(
+            request.0,
+            (!extra.is_empty()).then_some(extra.as_slice()),
+            body.map(|b| b.as_ptr().cast()),
+            len,
+            len,
+            0,
+        )
+        .context("sending the request")?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).context("waiting for an answer")?;
         let mut status = 0u32;
         let mut len = size_of::<u32>() as u32;
@@ -111,9 +149,6 @@ pub fn get_bytes(url: &str, timeout: Duration, max: usize) -> anyhow::Result<Vec
             &mut len,
             std::ptr::null_mut(),
         )?;
-        if status != 200 {
-            bail!("{host_name} answered {status}");
-        }
         let mut body = Vec::new();
         loop {
             let mut available = 0u32;
@@ -135,6 +170,15 @@ pub fn get_bytes(url: &str, timeout: Duration, max: usize) -> anyhow::Result<Vec
                 bail!("{host_name} sent more than expected");
             }
         }
-        Ok(body)
+        Ok((status, body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hosts_for_messages() {
+        assert_eq!(super::host_of("https://a.b:8123/api/x?y"), "a.b:8123");
+        assert_eq!(super::host_of("plain"), "plain");
     }
 }

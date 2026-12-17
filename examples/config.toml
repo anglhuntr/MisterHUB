@@ -29,6 +29,12 @@
 #                                  { brightness = { monitor = 2, step = 10 } }
 #   { hub_brightness = -10 }       the keypad and dial screens 10 % darker, until MisterHUB stops
 #   { game_keys = "shift+f5" }     keys as games read them (scan codes), held a moment
+#   { obs = "record" }             OBS: "record", "stream", "pause", "replay", "virtualcam",
+#                                  { scene = "Gaming" } or { mute = "Mic/Aux" } (needs [obs])
+#   { home_assistant = { service = "light.toggle", entity = "light.desk" } }
+#                                  a Home Assistant service (needs [home_assistant])
+#   { midi = { note = 60 } }       MIDI: a note, { cc = 7, value = 100 } or { program = 5 },
+#                                  with channel = 1..16 and device = "loopMIDI" if wanted
 #   { seek = 10 }                  10 seconds on in what's playing (on a turn: back anticlockwise)
 #   { timer = 25 }                 start a 25-minute countdown, or pause / resume it;
 #                                  { timer = "stop" } clears it
