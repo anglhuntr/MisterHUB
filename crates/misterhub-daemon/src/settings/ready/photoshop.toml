@@ -1,0 +1,103 @@
+# Ready-made profile: Adobe Photoshop's default shortcuts. Tools, transform, deselect, layer
+# via copy and the colour keys are from Adobe's shortcut sheet; redo, zoom and fit on screen
+# are Photoshop's usual defaults, still to be checked against Adobe's list.
+[[profiles]]
+name = "Photoshop"
+base = "Base"
+apps = ["photoshop"]
+
+[profiles.keypad]
+key_color = "#0F1A2A"
+text_color = "#E3F2FD"
+
+[profiles.lighting]
+color = "#4FC3F7"
+effect = "static"
+
+[[profiles.keys]]
+key = 0
+icon = "tabler:arrows-move"
+icon_color = "#4FC3F7"
+label = "Move"
+action = { keys = "v" }
+
+[[profiles.keys]]
+key = 1
+icon = "tabler:marquee-2"
+icon_color = "#4FC3F7"
+label = "Marquee"
+action = { keys = "m" }
+
+[[profiles.keys]]
+key = 2
+icon = "tabler:lasso"
+icon_color = "#4FC3F7"
+label = "Lasso"
+action = { keys = "l" }
+
+[[profiles.keys]]
+key = 3
+icon = "tabler:wand"
+icon_color = "#4FC3F7"
+label = "Quick select"
+action = { keys = "w" }
+
+[[profiles.keys]]
+key = 4
+icon = "tabler:crop"
+icon_color = "#4FC3F7"
+label = "Crop"
+action = { keys = "c" }
+
+[[profiles.keys]]
+key = 5
+icon = "tabler:transform"
+label = "Transform"
+color = "#4FC3F7"
+text_color = "#0F1A2A"
+action = { keys = "ctrl+t" }
+
+[[profiles.keys]]
+key = 6
+icon = "tabler:square-off"
+icon_color = "#FFD54F"
+label = "Deselect"
+action = { keys = "ctrl+d" }
+
+[[profiles.keys]]
+key = 7
+icon = "tabler:copy-plus"
+icon_color = "#FFD54F"
+label = "Copy layer"
+action = { keys = "ctrl+j" }
+
+[[profiles.keys]]
+key = 8
+icon = "tabler:arrows-exchange"
+icon_color = "#FFD54F"
+label = "Swap"
+action = { keys = "x" }
+
+[[profiles.keys]]
+key = 9
+icon = "tabler:color-swatch"
+icon_color = "#FFD54F"
+label = "Defaults"
+action = { keys = "d" }
+
+[profiles.dial]
+label = "Zoom"
+screen = "clock"
+turn = { clockwise = { keys = "ctrl+plus" }, anticlockwise = { keys = "ctrl+-" } }
+press = { keys = "ctrl+0" }
+
+[profiles.knobs.left]
+label = "Brush size"
+turn = { clockwise = { keys = "]" }, anticlockwise = { keys = "[" } }
+
+[profiles.knobs.middle]
+label = "Hardness"
+turn = { clockwise = { keys = "shift+]" }, anticlockwise = { keys = "shift+[" } }
+
+[profiles.knobs.right]
+turn = { clockwise = { keys = "shift+ctrl+z" }, anticlockwise = { keys = "ctrl+z" } }

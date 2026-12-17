@@ -610,7 +610,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .key.face .icon-glyph { font-size: 64cqh; line-height: 1; font-weight: normal; text-shadow: none; }
 .key.face.has-icon.pos-top, .key.face.has-icon.pos-bottom { justify-content: space-evenly; }
 .key.face.has-icon.pos-top .icon-glyph, .key.face.has-icon.pos-bottom .icon-glyph { font-size: 50cqh; }
-.key.face.has-icon.pos-top .label, .key.face.has-icon.pos-bottom .label { font-size: 22cqh; }
+.key.face.has-icon.pos-top .label, .key.face.has-icon.pos-bottom .label { font-size: 22cqh; white-space: pre; }
 .key.face.pos-top { justify-content: flex-start; }
 .key.face.pos-bottom { justify-content: flex-end; }
 .key.face.pos-top .label { order: -1; }

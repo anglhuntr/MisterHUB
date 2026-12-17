@@ -1,0 +1,94 @@
+# Ready-made profile: Factorio's default keys, from wiki.factorio.com/Controls. Each key sends
+# one key press.
+[[profiles]]
+name = "Factorio"
+base = "Base"
+apps = ["factorio"]
+
+[profiles.keypad]
+key_color = "#1C1710"
+text_color = "#FFF3E0"
+
+[profiles.lighting]
+color = "#FFA726"
+effect = "static"
+
+[[profiles.keys]]
+key = 0
+icon = "tabler:map"
+label = "Map"
+color = "#FFA726"
+text_color = "#1C1710"
+action = { keys = "tab" }
+
+[[profiles.keys]]
+key = 1
+icon = "tabler:flask"
+icon_color = "#FFA726"
+label = "Research"
+action = { keys = "t" }
+
+[[profiles.keys]]
+key = 2
+icon = "tabler:chart-bar"
+icon_color = "#FFA726"
+label = "Stats"
+action = { keys = "p" }
+
+[[profiles.keys]]
+key = 3
+icon = "tabler:topology-star-3"
+icon_color = "#FFA726"
+label = "Logistics"
+action = { keys = "l" }
+
+[[profiles.keys]]
+key = 4
+icon = "tabler:template"
+icon_color = "#FFA726"
+label = "Blueprints"
+action = { keys = "b" }
+
+[[profiles.keys]]
+key = 5
+icon = "train"
+icon_color = "#8BC34A"
+label = "Trains"
+action = { keys = "o" }
+
+[[profiles.keys]]
+key = 6
+icon = "eye"
+icon_color = "#8BC34A"
+label = "Alt view"
+action = { keys = "alt" }
+
+[[profiles.keys]]
+key = 7
+icon = "robot"
+icon_color = "#8BC34A"
+label = "Roboport"
+action = { keys = "alt+f" }
+
+[[profiles.keys]]
+key = 8
+icon = "tabler:backpack"
+icon_color = "#8BC34A"
+label = "Character"
+action = { keys = "e" }
+
+[[profiles.keys]]
+key = 9
+icon = "pause"
+icon_color = "#8BC34A"
+label = "Pause"
+action = { keys = "pause" }
+
+[profiles.dial]
+label = "Zoom"
+screen = "cpu"
+turn = { scroll = 1 }
+
+[profiles.knobs.right]
+label = "Rotate"
+turn = { clockwise = { keys = "r" }, anticlockwise = { keys = "shift+r" } }

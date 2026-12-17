@@ -73,6 +73,8 @@
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
+# A knob, wheel or the dial can take label = "Brush size": Settings names it that on the
+# picture of the hub (the hub itself doesn't show it).
 #
 # Keys (`action`), the dial and the knobs (`press`) can also have `hold` (held down) and
 # `double` (pressed twice quickly). With only a press action, it fires the moment the control

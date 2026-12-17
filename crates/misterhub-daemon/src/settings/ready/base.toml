@@ -1,0 +1,69 @@
+# Ready-made profile: the base the other ready-made profiles are built on. Its bottom row
+# (mic, volume, what's playing, the clock, speakers), dial, knobs and wheels show in every
+# profile built on it, unless that profile sets its own.
+[[profiles]]
+name = "Base"
+
+[profiles.keypad]
+key_color = "#15171C"
+text_color = "#E8EAED"
+
+[profiles.lighting]
+color = "#B0BEC5"
+effect = "static"
+
+[[profiles.keys]]
+key = 10
+icon = "mic"
+icon_color = "#9AA4B2"
+label = "Mic"
+action = { mic = "mute" }
+
+[[profiles.keys.looks]]
+when = "mic_muted"
+icon = "mic-off"
+icon_color = "#FFFFFF"
+label = "Muted"
+color = "#B3261E"
+
+[[profiles.keys]]
+key = 11
+show = "volume"
+action = { media = "mute" }
+
+[[profiles.keys]]
+key = 12
+show = "now_playing"
+action = { media = "play_pause" }
+
+[[profiles.keys]]
+key = 13
+show = "clock"
+
+[[profiles.keys]]
+key = 14
+icon = "headphones"
+icon_color = "#9AA4B2"
+label = "Output"
+action = { output = "next" }
+
+[profiles.dial]
+screen = "volume"
+turn = { volume = 2 }
+press = { media = "mute" }
+
+[profiles.knobs.left]
+turn = { volume = 1 }
+press = { media = "mute" }
+
+[profiles.knobs.middle]
+turn = { app_volume = 2 }
+
+[profiles.knobs.right]
+turn = { scroll = 1 }
+
+[profiles.wheels.left]
+turn = { volume = 2 }
+
+[profiles.wheels.right]
+turn = { scroll = 1 }

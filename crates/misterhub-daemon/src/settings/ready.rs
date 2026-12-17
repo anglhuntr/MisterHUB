@@ -37,6 +37,30 @@ const READY: &[Ready] = &[
         about: "Copy, paste, undo and redo, save and find, snipping, files, the desktop and lock. The knobs scroll, undo and change tabs; the dial zooms.",
         toml: include_str!("ready/desktop.toml"),
     },
+    Ready {
+        id: "base",
+        title: "Base",
+        about: "The bottom row of keys (mic, volume, what's playing, the clock, speakers), the dial and knobs for volume, and the wheels. Music, Photoshop and Factorio are built on it: change it once and they all follow.",
+        toml: include_str!("ready/base.toml"),
+    },
+    Ready {
+        id: "music",
+        title: "Music",
+        about: "Play, skip and seek in Spotify and Apple Music, with Spotify's Like, search, shuffle and repeat. The dial shows the cover. Built on Base; follows Spotify and Apple Music.",
+        toml: include_str!("ready/music.toml"),
+    },
+    Ready {
+        id: "photoshop",
+        title: "Photoshop",
+        about: "Tools, transform, deselect and colours on the keys; brush size, hardness and undo on the knobs; zoom on the dial. Built on Base; follows Photoshop.",
+        toml: include_str!("ready/photoshop.toml"),
+    },
+    Ready {
+        id: "factorio",
+        title: "Factorio",
+        about: "Map, research, production, logistics, blueprints, trains and more, one key each; rotate on a knob and zoom on the dial. Built on Base; follows Factorio.",
+        toml: include_str!("ready/factorio.toml"),
+    },
 ];
 
 /// The ready-made profiles, as Settings edits profiles.
@@ -56,19 +80,39 @@ mod tests {
     use super::*;
     use crate::config::Config;
 
+    /// The ready-made profile the others are built on; Settings adds it with them.
+    const BASE: &str = include_str!("ready/base.toml");
+
     /// Run with MISTERHUB_READY_JSON=<file> to write the list as Settings gets it, for trying
     /// Settings in a browser.
     #[test]
     fn each_is_a_good_config_with_one_profile() {
         for r in READY {
-            let cfg = Config::parse(r.toml).unwrap_or_else(|e| panic!("{}: {e:#}", r.id));
-            assert_eq!(cfg.profiles.len(), 1, "{}", r.id);
+            let one: toml::Table = toml::from_str(r.toml).unwrap();
+            let built_on_base = one["profiles"][0].get("base").is_some();
+            let text = if built_on_base {
+                format!("{BASE}\n{}", r.toml)
+            } else {
+                r.toml.to_owned()
+            };
+            let cfg = Config::parse(&text).unwrap_or_else(|e| panic!("{}: {e:#}", r.id));
+            assert_eq!(cfg.profiles.len(), 1 + built_on_base as usize, "{}", r.id);
+            if built_on_base {
+                assert_eq!(
+                    one["profiles"][0]["base"].as_str(),
+                    Some("Base"),
+                    "{}",
+                    r.id
+                );
+                // Built on Base, every key shows something.
+                assert_eq!(cfg.profiles[1].keys.len(), 15, "{}", r.id);
+            }
         }
         let list = list().unwrap();
         assert_eq!(list.as_array().unwrap().len(), READY.len());
         for r in list.as_array().unwrap() {
             assert!(r["profile"]["name"].is_string());
-            assert!(r["profile"]["keys"].as_array().unwrap().len() >= 10);
+            assert!(r["profile"]["keys"].as_array().unwrap().len() >= 5);
         }
         if let Some(f) = std::env::var_os("MISTERHUB_READY_JSON") {
             std::fs::write(f, list.to_string()).unwrap();

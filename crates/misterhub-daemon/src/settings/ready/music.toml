@@ -1,0 +1,104 @@
+# Ready-made profile: Spotify and Apple Music. Playing, skipping and seeking go through
+# Windows' media controls, so they work the same in both; Like, shuffle, repeat and search are
+# Spotify's own shortcuts (Apple Music documents none for them). Keys from
+# support.spotify.com/us/article/keyboard-shortcuts and Apple's Music for Windows guide.
+[[profiles]]
+name = "Music"
+base = "Base"
+apps = ["spotify", "applemusic"]
+
+[profiles.keypad]
+key_color = "#1E1428"
+text_color = "#F6E7F0"
+
+[profiles.lighting]
+color = "#FF5C8A"
+effect = "breathing"
+
+[[profiles.keys]]
+key = 0
+icon = "previous"
+icon_color = "#FF5C8A"
+label = "Previous"
+action = { media = "previous" }
+
+[[profiles.keys]]
+key = 1
+icon = "play"
+label = "Play"
+color = "#FF5C8A"
+text_color = "#1E1428"
+action = { media = "play_pause" }
+
+[[profiles.keys.looks]]
+when = "playing"
+icon = "pause"
+label = "Pause"
+
+[[profiles.keys]]
+key = 2
+icon = "next"
+icon_color = "#FF5C8A"
+label = "Next"
+action = { media = "next" }
+
+[[profiles.keys]]
+key = 3
+icon = "heart"
+icon_color = "#FFB86B"
+label = "Like"
+action = { by_app = { spotify = { keys = "alt+shift+b" } } }
+
+[[profiles.keys]]
+key = 4
+icon = "search"
+icon_color = "#FFB86B"
+label = "Search"
+action = { by_app = { spotify = { keys = "ctrl+k" } } }
+
+[[profiles.keys]]
+key = 5
+icon = "tabler:rewind-backward-10"
+icon_color = "#FF5C8A"
+label = "Back 10 s"
+action = { seek = -10 }
+
+[[profiles.keys]]
+key = 6
+icon = "shuffle"
+icon_color = "#FFB86B"
+label = "Shuffle"
+action = { by_app = { spotify = { keys = "ctrl+s" } } }
+
+[[profiles.keys]]
+key = 7
+icon = "tabler:rewind-forward-10"
+icon_color = "#FF5C8A"
+label = "On 10 s"
+action = { seek = 10 }
+
+[[profiles.keys]]
+key = 8
+icon = "repeat"
+icon_color = "#FFB86B"
+label = "Repeat"
+action = { by_app = { spotify = { keys = "ctrl+r" } } }
+
+[[profiles.keys]]
+key = 9
+icon = "tabler:playlist"
+icon_color = "#FFB86B"
+label = "This song"
+action = { by_app = { spotify = { keys = "alt+shift+j" }, applemusic = { keys = "ctrl+l" } } }
+
+[profiles.dial]
+screen = "now_playing"
+press = { media = "play_pause" }
+double = { media = "next" }
+
+[profiles.knobs.middle]
+turn = { seek = 5 }
+press = { media = "play_pause" }
+
+[profiles.knobs.right]
+turn = { app_volume = 2 }

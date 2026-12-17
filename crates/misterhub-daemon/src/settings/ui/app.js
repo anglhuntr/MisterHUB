@@ -664,14 +664,15 @@ function describeAction(a) {
 
 /** A few words for what turning a knob or wheel does, to name it on the board. */
 function turnName(b) {
+  if (b?.label) return b.label;
   if (b?.plugin) return pluginAction(b.plugin.action)?.action.name || 'Plugin';
   const t = b?.turn;
   if (!t) return b?.press ? describeAction(b.press) : null;
   if (t.clockwise || t.anticlockwise) {
     const c = t.clockwise, a = t.anticlockwise;
     if (c?.keys === 'ctrl+tab' && a?.keys === 'ctrl+shift+tab') return 'Tabs';
-    if (c?.keys === 'ctrl+y' && a?.keys === 'ctrl+z') return 'Undo / redo';
-    if (c?.keys === 'ctrl+=' && a?.keys === 'ctrl+-') return 'Zoom';
+    if ((c?.keys === 'ctrl+y' || c?.keys === 'shift+ctrl+z' || c?.keys === 'ctrl+shift+z') && a?.keys === 'ctrl+z') return 'Undo / redo';
+    if ((c?.keys === 'ctrl+=' || c?.keys === 'ctrl+plus') && a?.keys === 'ctrl+-') return 'Zoom';
     return c ? describeAction(c) : describeAction(a);
   }
   if (t.volume !== undefined) return 'Volume';
@@ -685,6 +686,16 @@ function turnName(b) {
   if (t.brightness !== undefined) return 'Brightness';
   if (t.hub_brightness !== undefined) return 'Hub screens';
   return describeAction(t);
+}
+
+/** A name for what a knob, wheel or the dial does, shown on the board (not on the hub). */
+function nameField(obj, ensure, tag) {
+  const own = obj();
+  return field('Name', h('input', {
+    type: 'text', value: own?.label || '', placeholder: turnName({ ...own, label: undefined }) || 'What it does',
+    'aria-label': 'Name',
+    oninput: (e) => commit(() => setOrDel(ensure(), 'label', e.target.value.trim() || undefined), { panel: false, tag }),
+  }));
 }
 
 /* ------------------------------------------------------------------ the action list */
@@ -1244,6 +1255,26 @@ function renderStage() {
     off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.'
       : 'Drag an action onto a key, knob, wheel or the dial, or click one to change it.'));
   fitBoard();
+  fitLabels(stage);
+}
+
+/**
+ * Shrink the labels under (or over) icons to one line that fits the key, as the hub draws
+ * them, rather than letting a long word break in two.
+ */
+function fitLabels(root) {
+  requestAnimationFrame(() => {
+    for (const el of root.querySelectorAll('.key.face.has-icon:not(.pos-middle) .label')) {
+      el.style.fontSize = '';
+      const room = el.parentElement.clientWidth * 0.84;
+      let px = parseFloat(getComputedStyle(el).fontSize);
+      const least = px * 0.45;
+      while (el.scrollWidth > room && px > least) {
+        px -= 0.5;
+        el.style.fontSize = `${px}px`;
+      }
+    }
+  });
 }
 
 /** The control a board element stands for, or null. */
@@ -2329,7 +2360,7 @@ function dialPanel() {
     panelHead('Dial', `Round screen, turn and press · profile ${P().name}`),
     baseNote(),
     dial.plugin ? plugin : null,
-    dial.plugin ? null : section('Turn', turnEditor({
+    dial.plugin ? null : section('Turn', nameField(() => partOf(P(), 'dial'), () => { const p = P(); p.dial ||= {}; return p.dial; }, 'dial:label'), turnEditor({
       id: 'dial', obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
       labels: ['Clockwise', 'Anticlockwise'],
     })),
@@ -2367,7 +2398,7 @@ function knobPanel(pos) {
     panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
     baseNote(),
     knob.plugin ? plugin : null,
-    knob.plugin ? null : section('Turn', turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
+    knob.plugin ? null : section('Turn', nameField(() => partOf(P(), 'knobs')?.[pos], ensure, `knob:${pos}:label`), turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
     knob.plugin ? null : section('Press', actionEditor({
       caption: null, tag: `knob:${pos}:press`, get: () => partOf(P(), 'knobs')?.[pos]?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
@@ -2390,7 +2421,7 @@ function wheelPanel(side) {
   return [
     panelHead(WHEELS[side], `Scroll wheel module · profile ${P().name}`),
     baseNote(),
-    section('Roll', turnEditor({ id: `wheel:${side}`, obj: () => partOf(P(), 'wheels')?.[side], ensure, labels: ['Roll down (towards you)', 'Roll up (away from you)'] })),
+    section('Roll', nameField(() => partOf(P(), 'wheels')?.[side], ensure, `wheel:${side}:label`), turnEditor({ id: `wheel:${side}`, obj: () => partOf(P(), 'wheels')?.[side], ensure, labels: ['Roll down (towards you)', 'Roll up (away from you)'] })),
   ];
 }
 
@@ -2955,25 +2986,33 @@ async function readyProfile() {
     return;
   }
   await iconList();
-  const picked = await modal({
+  // A ready-made profile built on another ready-made one (Music on Base) shows that one's keys too.
+  const baseOfReady = (r) => list.find((b) => r.profile.base && b.profile.name === r.profile.base)?.profile;
+  const shown = modal({
     title: 'Add a ready-made profile',
     wide: true,
     buttons: [{ label: 'Cancel', value: null }],
-    body: (done) => h('div', { class: 'ready-list' }, list.map((r) => h('button', {
-      class: 'ready', onclick: () => done(r),
-    },
-    h('div', { class: 'ready-keys' }, Array.from({ length: 15 }, (_, i) => {
-      const k = (r.profile.keys || []).find((x) => x.key === i);
-      const f = k && !k.show ? faceParts(k) : null;
-      return h('div', {
-        class: `key mini${f ? f.cls : ''}`,
-        style: { backgroundColor: k?.color || r.profile.keypad?.key_color || '#202124', color: k?.text_color || '#fff' },
-      }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
+    body: (done) => h('div', { class: 'ready-list' }, list.map((r) => {
+      const base = baseOfReady(r);
+      return h('button', { class: 'ready', onclick: () => done(r) },
+        h('div', { class: 'ready-keys' }, Array.from({ length: 15 }, (_, i) => {
+          const k = (r.profile.keys || []).find((x) => x.key === i) || (base?.keys || []).find((x) => x.key === i);
+          const f = k && !k.show ? faceParts(k) : null;
+          const pad = r.profile.keypad || base?.keypad || {};
+          return h('div', {
+            class: `key mini${f ? f.cls : ''}`,
+            style: { backgroundColor: k?.color || pad.key_color || '#202124', color: k?.text_color || pad.text_color || '#fff' },
+          }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
+        })),
+        h('div', { class: 'ready-text' }, h('strong', null, r.title), h('p', null, r.about)));
     })),
-    h('div', { class: 'ready-text' }, h('strong', null, r.title), h('p', null, r.about))))),
   });
+  fitLabels(document);
+  const picked = await shown;
   if (!picked) return;
   const taken = new Set(S.doc.profiles.flatMap((p) => (p.apps || []).map((a) => a.toLowerCase())));
+  const base = baseOfReady(picked);
+  const addBase = base && !S.doc.profiles.some((p) => p.name === base.name);
   commit((d) => {
     const made = clone(picked.profile);
     made.name = uniqueName(made.name);
@@ -2982,13 +3021,18 @@ async function readyProfile() {
       made.apps = made.apps.filter((a) => !taken.has(a.toLowerCase()));
       if (!made.apps.length) delete made.apps;
     }
+    // Bring the profile it's built on, unless there's one by that name already.
+    if (addBase) d.profiles.push(clone(base));
+    else if (made.base && !base) delete made.base;
     d.profiles.push(made);
     S.p = d.profiles.length - 1;
   }, { panel: true });
   S.sel = { t: 'none' };
   renderAll();
   showPicked();
-  toast(`Added “${P().name}”. Change any key by clicking it.`);
+  toast(addBase
+    ? `Added “${P().name}”, and “${base.name}” with the keys it shares. Change any key by clicking it.`
+    : `Added “${P().name}”. Change any key by clicking it.`);
 }
 
 /** Short names for live readings on the small key pictures. */

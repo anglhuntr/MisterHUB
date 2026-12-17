@@ -586,6 +586,9 @@ pub struct PluginAction {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dial {
+    /// What turning it does, for Settings, as for knobs.
+    #[allow(dead_code)]
+    pub label: Option<String>,
     pub backlight: Option<u8>,
     pub screen: Option<Screen>,
     /// For a clock on the screen: a Windows time zone, e.g. `zone = "Tokyo Standard Time"`.
@@ -601,6 +604,9 @@ pub struct Dial {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Knob {
+    /// What it does, in a word or two ("Brush size"), for Settings; the hub doesn't show it.
+    #[allow(dead_code)]
+    pub label: Option<String>,
     pub turn: Option<Turn>,
     pub press: Option<Action>,
     pub hold: Option<Action>,
@@ -614,6 +620,9 @@ pub struct Knob {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wheel {
+    /// What it does, for Settings, as for knobs.
+    #[allow(dead_code)]
+    pub label: Option<String>,
     /// "Clockwise" is rolling the wheel down, toward you.
     pub turn: Option<Turn>,
 }
