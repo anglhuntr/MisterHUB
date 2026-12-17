@@ -14,10 +14,12 @@ mod autostart;
 mod config;
 mod foreground;
 mod gestures;
+mod guard;
 mod live;
 mod logging;
 mod mcp;
 mod plugins;
+mod power;
 mod render;
 mod service;
 mod settings;
@@ -86,8 +88,21 @@ fn main() {
     } else if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
         HAS_CONSOLE.store(true, Ordering::SeqCst);
     }
-    // A plugin that runs as a web page: its arguments are Stream Deck's, not ours.
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if raw.get(1).is_some_and(|a| a == guard::FLAG) {
+        if let Some(p) = logging::default_path() {
+            let _ = logging::init(&p);
+        }
+        guard::run();
+        return;
+    }
+    // Whatever panics says why in the log, not only on a console nobody sees.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log!("crashed: {info}");
+        default_hook(info);
+    }));
+    // A plugin that runs as a web page: its arguments are Stream Deck's, not ours.
     if raw.get(1).is_some_and(|a| a == settings::page::FLAG) {
         if let Some(p) = logging::default_path() {
             let _ = logging::init(&p);
@@ -180,6 +195,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Err(e) => log!("moving the old Start with Windows entry: {e:#}"),
     }
     let _instance = single_instance()?;
+    guard::start();
     log!(
         "misterhubd {} starting; config {}",
         env!("CARGO_PKG_VERSION"),
@@ -194,6 +210,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     }
     let (cmd_tx, cmd_rx) = mpsc::channel::<service::Command>();
     let api_commands = cmd_tx.clone();
+    power::watch(cmd_tx.clone());
     let (status_tx, status_rx) = mpsc::channel();
     let watchers = settings::live::Watchers::new();
     let worker = {
@@ -203,7 +220,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         std::thread::Builder::new()
             .name("service".into())
             .spawn(move || {
-                let result = Service::new(cfg, path).and_then(|s| {
+                // Whatever ends the service ends the tray too, a crash included.
+                let _stop_tray = StopOnDrop(stop.clone());
+                Service::new(cfg, path).and_then(|s| {
                     s.run(Control {
                         stop: stop.clone(),
                         commands: cmd_rx,
@@ -212,10 +231,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                         api_commands,
                         watchers,
                     })
-                });
-                // Whatever ended the service ends the tray too.
-                stop.store(true, Ordering::SeqCst);
-                result
+                })
             })?
     };
 
@@ -237,8 +253,19 @@ fn run(args: Args) -> anyhow::Result<()> {
     let service_result = worker
         .join()
         .map_err(|_| anyhow!("the service thread panicked"))?;
+    // A clean stop: the service has handed the hub back (or left it dark) itself.
+    guard::tell("done");
     log!("stopped");
     service_result.and(tray_result)
+}
+
+/// Sets the flag when dropped, also while unwinding from a panic.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Held for the life of the process; a second misterhubd finds it and gives up.

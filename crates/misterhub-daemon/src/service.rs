@@ -47,6 +47,11 @@ pub enum Command {
     FollowApps(bool),
     /// From the local API, which waits for the answer.
     Api(Call, std::sync::mpsc::Sender<Answer>),
+    /// The computer is going to sleep, shutting down or signing out (the reason): put the
+    /// hub's screens and lights out, then answer.
+    Sleep(&'static str, std::sync::mpsc::Sender<()>),
+    /// The computer woke up: light the hub again.
+    Wake,
 }
 
 /// What the tray shows.
@@ -105,6 +110,42 @@ struct LedState {
 }
 
 impl Attached {
+    /// Note how the LEDs are before the service first changes them, to put them back later.
+    fn remember_leds(&mut self) {
+        if self.leds_before.is_some() {
+            return;
+        }
+        let m = &self.module;
+        match m
+            .led_brightness()
+            .and_then(|b| Ok((b, m.stored_led_modes()?)))
+        {
+            Ok((brightness, modes)) => self.leds_before = Some(LedState { brightness, modes }),
+            Err(e) => log!(
+                "reading the lights on {}: {e} (they won't be restored)",
+                self.label()
+            ),
+        }
+    }
+
+    /// Screens dark and LEDs off, while the computer sleeps or is off.
+    fn go_dark(&mut self) -> anyhow::Result<()> {
+        match self.module.model {
+            Model::Keypad15 | Model::DialEncoder => self.module.set_backlight(0)?,
+            Model::Base | Model::Knob3 | Model::Slider5 => {
+                self.remember_leds();
+                let all = if self.module.model == Model::Base {
+                    0
+                } else {
+                    ALL_LEDS
+                };
+                self.module.set_led_mode(all, 0)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Put the LEDs back the way they were before the service changed them, if it did.
     fn restore_leds(&mut self) -> anyhow::Result<()> {
         let Some(s) = self.leds_before.take() else {
@@ -162,6 +203,8 @@ pub struct Service {
     deck: Deck,
     /// Settings windows that show presses as they happen.
     watchers: Option<Watchers>,
+    /// The computer is asleep or going away: the hub stays dark and nothing is drawn.
+    asleep: bool,
     mods: Vec<Attached>,
 }
 
@@ -197,6 +240,7 @@ impl Service {
             api: None,
             api_failed: None,
             watchers: None,
+            asleep: false,
             mods: Vec::new(),
         })
     }
@@ -231,6 +275,14 @@ impl Service {
         while !ctl.stop.load(Ordering::SeqCst)
             && ctl.exit_after.is_none_or(|d| started.elapsed() < d)
         {
+            if self.asleep {
+                // Only listen for waking up (or for being told to stop).
+                while let Ok(cmd) = ctl.commands.try_recv() {
+                    self.command(cmd, &ctl.status);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
             let before = (self.mods.len(), self.active, self.app.clone());
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_scan = Some(Instant::now());
@@ -244,15 +296,7 @@ impl Service {
             let places = self.deck.tick();
             self.redraw_places(&places);
             while let Ok(cmd) = ctl.commands.try_recv() {
-                match cmd {
-                    Command::SwitchProfile(name) => self.switch_profile(&name),
-                    Command::Reload => self.reload(&ctl.status),
-                    Command::FollowApps(on) => self.set_follow(on),
-                    Command::Api(call, reply) => {
-                        let answer = self.answer(call);
-                        let _ = reply.send(answer);
-                    }
-                }
+                self.command(cmd, &ctl.status);
             }
             if last_config_check.elapsed() >= Duration::from_secs(1) {
                 last_config_check = Instant::now();
@@ -278,6 +322,11 @@ impl Service {
         }
 
         self.api = None;
+        if self.asleep {
+            // Windows is going away: leave the hub dark rather than lit by its own firmware.
+            log!("stopping; the hub stays dark");
+            return Ok(());
+        }
         log!("stopping: handing the screens and lights back");
         for a in &mut self.mods {
             if a.module.model.family() != Family::M0 {
@@ -287,6 +336,51 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    fn command(&mut self, cmd: Command, status: &Sender<Status>) {
+        match cmd {
+            Command::Sleep(why, done) => {
+                self.go_dark(why);
+                let _ = done.send(());
+            }
+            Command::Wake => self.wake(),
+            // While asleep, nothing else is done until waking.
+            _ if self.asleep => {}
+            Command::SwitchProfile(name) => self.switch_profile(&name),
+            Command::Reload => self.reload(status),
+            Command::FollowApps(on) => self.set_follow(on),
+            Command::Api(call, reply) => {
+                let answer = self.answer(call);
+                let _ = reply.send(answer);
+            }
+        }
+    }
+
+    /// Put every module's screens and lights out until [`Self::wake`].
+    fn go_dark(&mut self, why: &str) {
+        log!("{why}: putting the hub's screens and lights out");
+        self.asleep = true;
+        crate::guard::tell("dark");
+        self.gestures.reset();
+        self.steps.clear();
+        for a in &mut self.mods {
+            if let Err(e) = a.go_dark() {
+                log!("putting out {}: {e:#}", a.label());
+            }
+        }
+    }
+
+    fn wake(&mut self) {
+        if !self.asleep {
+            return;
+        }
+        log!("the computer woke up: lighting the hub again");
+        self.asleep = false;
+        crate::guard::tell("lit");
+        // Look at the window in front afresh.
+        self.last_window = None;
+        self.setup_all();
     }
 
     /// Re-read the config file. On error keep the current config and report the problem.
@@ -458,19 +552,7 @@ impl Service {
         if light.is_empty() && knob_colors.is_empty() {
             return a.restore_leds();
         }
-        let m = &a.module;
-        if a.leds_before.is_none() {
-            match m
-                .led_brightness()
-                .and_then(|b| Ok((b, m.stored_led_modes()?)))
-            {
-                Ok((brightness, modes)) => a.leds_before = Some(LedState { brightness, modes }),
-                Err(e) => log!(
-                    "reading the lights on {}: {e} (they won't be restored)",
-                    a.label()
-                ),
-            }
-        }
+        a.remember_leds();
         let m = &a.module;
         // The base has one LED zone, addressed as 0; the others take "all".
         let all = if module == LedModule::Base {

@@ -16,6 +16,7 @@ This is an independent interoperability implementation written from the protocol
 | Background service `misterhubd`: profiles, key labels, actions, live volume dial | tested on hardware |
 | Base / knob LEDs: effect, colour, brightness, per-knob colour, per profile | tested on hardware; sliders untested (no module) |
 | Tray icon, start with Windows, config reload | tested on hardware, including start at sign-in |
+| Hub goes dark when Windows sleeps, shuts down or signs out; handed back after a crash | in testing |
 | Settings window: keys, knobs, dial, wheels, lighting, profiles | tested on hardware |
 | Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
