@@ -18,7 +18,7 @@ The right-click menu shows how many modules are connected and has:
 - **Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
   picked up on their own within a second; a config with errors is ignored and the old one kept,
   with the reason in the log.
-- **Open log**: `%LOCALAPPDATA%\MisterHUB\misterhubd.log` (or `--log <file>`).
+- **Open log**: `%LOCALAPPDATA%\MisterHUB\MisterHUB.log` (or `--log <file>`).
 - **Start with Windows**: adds or removes `MisterHUB` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from
   (with `--background`).

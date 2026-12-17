@@ -17,17 +17,30 @@ pub fn quiet() {
     STDOUT.store(false, Ordering::SeqCst);
 }
 
-/// Log file used when `--log` is not given: `%LOCALAPPDATA%\MisterHUB\misterhubd.log`.
+/// Log file used when `--log` is not given: `%LOCALAPPDATA%\MisterHUB\MisterHUB.log`.
 pub fn default_path() -> Option<PathBuf> {
-    crate::dirs::local().map(|d| d.join("misterhubd.log"))
+    let dir = crate::dirs::local()?;
+    let path = dir.join("MisterHUB.log");
+    // Versions before 0.1.0 wrote misterhubd.log: carried over once, with its older half.
+    if !path.exists() {
+        for (old, new) in [
+            ("misterhubd.log", "MisterHUB.log"),
+            ("misterhubd.log.old", "MisterHUB.log.old"),
+        ] {
+            let _ = std::fs::rename(dir.join(old), dir.join(new));
+        }
+    }
+    Some(path)
 }
 
-/// Start appending to `path`. Logs over 1 MiB are moved to `<name>.old` first.
-pub fn init(path: &Path) -> std::io::Result<()> {
+/// Start appending to `path`. With `rotate`, a log over 1 MiB is moved to `<name>.old` first:
+/// only the service does that, as a Settings window or helper moving it would leave the
+/// running service writing into the moved file.
+pub fn init(path: &Path, rotate: bool) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20) {
+    if rotate && std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20) {
         let _ = std::fs::rename(path, path.with_extension("log.old"));
     }
     let f = OpenOptions::new().create(true).append(true).open(path)?;

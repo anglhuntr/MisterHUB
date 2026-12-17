@@ -77,6 +77,30 @@ pub struct Status {
 /// Scans (one a second) before a module whose serial won't read is opened anyway.
 const UNNAMED_SCANS: u8 = 5;
 
+/// A module that wouldn't take its setup, by where it's plugged in: tried again after a wait
+/// that doubles each time, up to a minute, so a stuck one doesn't fill the log.
+#[derive(Clone, Copy)]
+struct Failing {
+    times: u32,
+    next: Instant,
+}
+
+impl Failing {
+    fn after(prev: Option<Failing>) -> Failing {
+        let times = prev.map_or(1, |f| f.times.saturating_add(1));
+        let wait = Duration::from_secs((1u64 << times.min(7).saturating_sub(1)).min(60));
+        Failing {
+            times,
+            next: Instant::now() + wait,
+        }
+    }
+
+    /// Whether to write this failure to the log: the first three, then one a few minutes.
+    fn worth_logging(&self) -> bool {
+        self.times <= 3 || self.times.is_multiple_of(10)
+    }
+}
+
 /// What MisterHUB says while the base keeps the computer awake ([`TiltWatch`]).
 pub const TILT_WARNING: &str = "The hub's base keeps the PC awake. Standing at an angle, it sends \
     a tilt report twice a second, and Windows counts each one as you using the PC, so the \
@@ -513,6 +537,8 @@ pub struct Service {
     tilt: TiltWatch,
     /// Modules whose serial won't read, by where they're plugged in: how many scans in a row.
     unnamed: HashMap<std::ffi::CString, u8>,
+    /// Modules whose setup failed, by where they're plugged in.
+    failing: HashMap<std::ffi::CString, Failing>,
     /// The keypad's and dial's brightness as set from the hub, over what profiles say.
     screen_level: Option<u8>,
     /// Toggle keys in their second state: profile name and key.
@@ -578,6 +604,7 @@ impl Service {
             asleep: false,
             tilt: TiltWatch::default(),
             unnamed: HashMap::new(),
+            failing: HashMap::new(),
             screen_level: None,
             toggled: Default::default(),
             looks: [None; 15],
@@ -841,7 +868,17 @@ impl Service {
             }
         };
         let mut unnamed = HashMap::new();
+        // Forget failures of modules that were unplugged.
+        self.failing
+            .retain(|path, _| found.iter().any(|f| &f.path == path));
         for mut f in found {
+            if self
+                .failing
+                .get(&f.path)
+                .is_some_and(|w| Instant::now() < w.next)
+            {
+                continue;
+            }
             // A module still being set up has no serial yet, and one busy drawing sometimes
             // answers with its product name: wait for the next scan. One whose serial stays
             // garbled (seen until the hub was replugged) opens anyway after a few scans, known
@@ -889,12 +926,17 @@ impl Service {
                 self.settle_looks();
             }
             if let Err(e) = self.setup(&mut a) {
-                log!("setting up {}: {e:#}", a.label());
-                // The module wouldn't take it: let go, and start afresh on the next scan.
+                // The module wouldn't take it: let go, and start afresh after a wait.
                 if device_trouble(&e) {
-                    log!("letting go of {}; will try again", a.label());
+                    self.failed(&a, &e);
                     continue;
                 }
+                log!("setting up {}: {e:#}", a.label());
+            }
+            if let Some(w) = self.failing.remove(&a.module.path)
+                && w.times > 1
+            {
+                log!("{} works again", a.label());
             }
             self.mods.push(a);
         }
@@ -909,15 +951,32 @@ impl Service {
         mods.retain_mut(|a| match self.setup(a) {
             Ok(()) => true,
             Err(e) => {
-                log!("setting up {}: {e:#}", a.label());
                 let keep = !device_trouble(&e);
-                if !keep {
-                    log!("letting go of {}; will try again", a.label());
+                if keep {
+                    log!("setting up {}: {e:#}", a.label());
+                } else {
+                    self.failed(a, &e);
                 }
                 keep
             }
         });
         self.mods = mods;
+    }
+
+    /// Note that `a` wouldn't take its setup and is let go, and when to try it again.
+    fn failed(&mut self, a: &Attached, e: &anyhow::Error) {
+        let w = Failing::after(self.failing.get(&a.module.path).copied());
+        self.failing.insert(a.module.path.clone(), w);
+        if w.worth_logging() {
+            log!("setting up {}: {e:#}", a.label());
+            log!("letting go of {}; will try again", a.label());
+        }
+        if w.times == 3 {
+            log!(
+                "{} keeps failing; trying again less often. If it stays like this, unplug the hub and plug it back in.",
+                a.label()
+            );
+        }
     }
 
     /// Put a module into the state the active profile describes.
@@ -2199,7 +2258,7 @@ impl Service {
             .collect();
         let dial_view = dial.map(|l| self.view(l, true, None));
         let mut mods = std::mem::take(&mut self.mods);
-        for a in &mut mods {
+        mods.retain_mut(|a| {
             let result = match a.module.model {
                 Model::Keypad15 => key_views.iter().try_for_each(|(k, v)| {
                     if force || a.shown[*k as usize].as_deref() != Some(&v.signature()) {
@@ -2216,10 +2275,19 @@ impl Service {
                 },
                 _ => Ok(()),
             };
-            if let Err(e) = result {
-                log!("drawing live readings on {}: {e:#}", a.label());
+            match result {
+                // The module stopped taking pictures: let it go, to be set up afresh.
+                Err(e) if device_trouble(&e) => {
+                    self.failed(a, &e.context("drawing live readings"));
+                    false
+                }
+                Err(e) => {
+                    log!("drawing live readings on {}: {e:#}", a.label());
+                    true
+                }
+                Ok(()) => true,
             }
-        }
+        });
         self.mods = mods;
     }
 
@@ -3138,6 +3206,29 @@ pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<(
 }
 
 /// Whether an error came from talking to a module (rather than, say, a picture that won't load).
+#[test]
+fn a_failing_module_is_tried_less_often() {
+    let mut w = None;
+    let mut waits = Vec::new();
+    for _ in 0..9 {
+        let now = Instant::now();
+        let f = Failing::after(w);
+        waits.push((f.next - now).as_secs_f32().round() as u64);
+        w = Some(f);
+    }
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    let logged: Vec<u32> = (1..=30)
+        .filter(|&times| {
+            Failing {
+                times,
+                next: Instant::now(),
+            }
+            .worth_logging()
+        })
+        .collect();
+    assert_eq!(logged, [1, 2, 3, 10, 20, 30]);
+}
+
 fn device_trouble(e: &anyhow::Error) -> bool {
     e.chain()
         .any(|c| c.downcast_ref::<misterhub_device::Error>().is_some())

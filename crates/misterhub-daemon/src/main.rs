@@ -97,7 +97,7 @@ struct Args {
     /// Config file [default: %APPDATA%\MisterHUB\config.toml, created on first run]
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Log file [default: %LOCALAPPDATA%\MisterHUB\misterhubd.log]
+    /// Log file [default: %LOCALAPPDATA%\MisterHUB\MisterHUB.log]
     #[arg(long)]
     log: Option<PathBuf>,
     /// Run without the tray icon (stop with Ctrl+C).
@@ -142,7 +142,7 @@ fn main() {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if raw.get(1).is_some_and(|a| a == guard::FLAG) {
         if let Some(p) = logging::default_path() {
-            let _ = logging::init(&p);
+            let _ = logging::init(&p, false);
         }
         guard::run();
         return;
@@ -156,7 +156,7 @@ fn main() {
     // A plugin that runs as a web page: its arguments are Stream Deck's, not ours.
     if raw.get(1).is_some_and(|a| a == settings::page::FLAG) {
         if let Some(p) = logging::default_path() {
-            let _ = logging::init(&p);
+            let _ = logging::init(&p, false);
         }
         if let Err(e) = settings::page::run(&raw[2..]) {
             log!("plugin page: {e:#}");
@@ -222,13 +222,14 @@ fn run(args: Args) -> anyhow::Result<()> {
             None => Config::default_path().context("no --config given and %APPDATA% is not set")?,
         };
         if let Some(p) = &args.log {
-            logging::init(p)?;
+            logging::init(p, false)?;
         }
         return mcp::run(&path);
     }
     let log_path = args.log.clone().or_else(logging::default_path);
+    let service = !args.settings && args.preview.is_none();
     if let Some(p) = &log_path
-        && let Err(e) = logging::init(p)
+        && let Err(e) = logging::init(p, service)
     {
         log!("cannot write the log file {}: {e}", p.display());
     }
