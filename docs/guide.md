@@ -200,6 +200,12 @@ where ours came from.
   without the app, it shows that one. MisterHUB reads the apps when it starts and on every
   config reload, in the background. Game launchers' shortcuts (Steam's, for one) count as apps.
 - **Apps** is a tab beside **Actions**: every installed app, searchable, to drag onto a key.
+- **Edit**, over the list, changes it. The eye beside an action or app hides it from the list
+  (nothing else changes: a key that opens it still does), and **Show all** brings them back.
+  **Save selected as action** (or right-click a key, **Save as an action…**) keeps what a key,
+  knob, wheel or the dial does as an action of your own, in **My actions** at the top; saving
+  again under the same name replaces it. **Add a program…** on Apps adds one the Start menu
+  doesn't have. All of this is kept in `[library]` in the config, never in a profile.
 - A profile that follows an app shows that app's icon beside its name (in the Profile menu, the
   top bar and the ready-made list) where it's installed, and its own `icon` where it isn't.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.

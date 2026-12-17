@@ -65,6 +65,10 @@ const ICONS = {
   light: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  pencil: '<path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-4-4L4 16v4"/><path d="m13.5 6.5 4 4"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.1M6.6 6.6C3.6 8.5 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m3 3 18 18"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
   warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
   error: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
@@ -103,7 +107,7 @@ const S = {
   version: '',
   p: 0,                    // profile being edited
   sel: { t: 'none' },      // what the panel shows
-  lib: { q: '', shut: new Set(), tab: 'actions' }, // the action list: its tab, what's searched for, which groups are folded
+  lib: { q: '', shut: new Set(), tab: 'actions', edit: false }, // the action list: its tab, what's searched for, which groups are folded, whether it's being edited
   dragAction: null,        // the action being dragged from the list
   moreOpen: false,         // "More options" is open in the panel
   saved: '',               // finalDoc() as last saved or loaded
@@ -902,7 +906,8 @@ const ON_WHAT = { key: 'a key', dial: 'the dial', knob: 'a knob', wheel: 'a scro
 
 /** The list's groups, with the profiles, live readings and installed plugins of now. */
 function libraryGroups() {
-  const groups = [...LIBRARY];
+  const mine = (LIB().actions || []).map(savedItem);
+  const groups = mine.length ? [['My actions', mine], ...LIBRARY] : [...LIBRARY];
   const others = S.doc.profiles.filter((_, i) => i !== S.p);
   if (others.length) {
     groups.push(['Profiles', others.map((p) => ({ name: `Go to ${p.name}`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
@@ -924,12 +929,138 @@ function libraryGroups() {
   return groups;
 }
 
-/** The Apps tab: each installed app as a key that opens it, with its own icon. */
+/** The Apps tab: each installed app as a key that opens it, with its own icon, and the
+ * programs added by hand. */
 function appItems() {
-  return (S.apps || []).map((app) => ({
+  const found = (S.apps || []).map((app) => ({
     name: app.name, img: appIdIconUrl(app.id), label: app.name, icon: 'tabler:app-window', appIcon: app.name,
-    action: { run: ['explorer.exe', `shell:AppsFolder\\${app.id}`] },
+    action: { run: ['explorer.exe', `shell:AppsFolder\\${app.id}`] }, id: `app:${app.name}`,
   }));
+  const added = (LIB().programs || []).map((pr, i) => ({
+    name: pr.name, img: appIconUrl(pr.path), label: pr.name, icon: 'tabler:app-window', appIcon: pr.path,
+    action: { run: [pr.path] }, program: i, from: 'Added by you',
+  }));
+  return [...found, ...added].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/* ------------------------------------------------------------------ the lists' own edits */
+
+/** `[library]` in the config: your own actions, programs added by hand, what's hidden. */
+const LIB = () => S.doc?.library || {};
+
+/** Change `[library]`, leaving out what's empty. Undo takes it back like any change. */
+function libEdit(fn) {
+  commit((d) => {
+    const l = (d.library ||= {});
+    fn(l);
+    for (const f of ['actions', 'programs', 'hidden']) if (Array.isArray(l[f]) && !l[f].length) delete l[f];
+    if (!Object.keys(l).length) delete d.library;
+  });
+  renderLibrary();
+}
+
+/** One of your own actions, as the list shows it. On a key it goes on whole; on a knob, wheel
+ * or the dial, what it does. */
+function savedItem(s, i) {
+  const { name, ...what } = s;
+  const a = { name, mine: i, saved: what, icon: what.icon, label: what.label };
+  if (what.app_icon) a.img = appIconUrl(what.app_icon);
+  for (const f of ['action', 'show', 'turn', 'press']) if (what[f]) a[f] = what[f];
+  if (!a.action && !a.show && what.press) a.action = what.press;
+  return a;
+}
+
+/** Save what the selected key, knob, wheel or dial does as an action of your own. */
+async function saveAsAction(sel = S.sel) {
+  let what = null;
+  let suggest = '';
+  if (sel.t === 'key') {
+    const k = keyOf(P(), sel.i);
+    if (!keyHas(k)) { toast('That key does nothing yet: there is nothing to save.'); return; }
+    if (k.plugin) { toast('A plugin’s key can’t be saved as an action: its settings belong to that key.'); return; }
+    what = keyCopy(k);
+    suggest = k.label || '';
+  } else if (['dial', 'knob', 'wheel'].includes(sel.t)) {
+    const v = view(P());
+    const o = sel.t === 'dial' ? v.dial : sel.t === 'knob' ? v.knobs?.[sel.pos] : v.wheels?.[sel.side];
+    if (!o || o.plugin || !(o.turn || o.press || o.screen)) { toast(`${sel.t === 'dial' ? 'The dial' : `That ${sel.t}`} does nothing yet: there is nothing to save.`); return; }
+    what = {};
+    if (o.turn) what.turn = clone(o.turn);
+    if (o.press) what.press = clone(o.press);
+    if (o.screen) what.show = o.screen;
+  } else {
+    toast('Click the key, knob, wheel or dial that does what you want, then save it.');
+    return;
+  }
+  const name = (await askText('Save as an action', 'Its name in the Actions list', suggest))?.trim();
+  if (!name) return;
+  const list = LIB().actions || [];
+  const same = list.findIndex((s) => s.name.toLowerCase() === name.toLowerCase());
+  if (same >= 0 && !await modal({
+    title: `Replace “${list[same].name}”?`, text: 'Your action with that name becomes this one.',
+    buttons: [{ label: 'Cancel', value: false }, { label: 'Replace', value: true, kind: 'primary' }],
+  })) return;
+  S.lib.tab = 'actions';
+  S.lib.shut.delete('My actions');
+  libEdit((l) => {
+    const entry = { name, ...what };
+    const a = (l.actions ||= []);
+    if (same >= 0) a[same] = entry; else a.push(entry);
+  });
+  toast(`“${name}” is in My actions.`);
+}
+
+async function renameSaved(i) {
+  const s = LIB().actions?.[i];
+  if (!s) return;
+  const name = (await askText('Rename action', 'Name', s.name))?.trim();
+  if (name && name !== s.name) libEdit((l) => { l.actions[i].name = name; });
+}
+
+function deleteSaved(i) {
+  const s = LIB().actions?.[i];
+  if (!s) return;
+  libEdit((l) => { l.actions.splice(i, 1); });
+  toast(`“${s.name}” deleted. Undo (Ctrl+Z) brings it back; keys it’s on keep it.`);
+}
+
+/** Put a program the Start menu doesn't have on the Apps list. */
+async function addProgram() {
+  const path = await MH.call('pickProgram');
+  if (!path) return;
+  const base = path.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+  const name = (await askText('Add a program', 'Its name in the Apps list', base))?.trim();
+  if (!name) return;
+  S.lib.tab = 'apps';
+  libEdit((l) => { (l.programs ||= []).push({ name, path }); });
+}
+
+async function renameProgram(i) {
+  const pr = LIB().programs?.[i];
+  if (!pr) return;
+  const name = (await askText('Rename program', 'Name', pr.name))?.trim();
+  if (name && name !== pr.name) libEdit((l) => { l.programs[i].name = name; });
+}
+
+function removeProgram(i) {
+  const pr = LIB().programs?.[i];
+  if (!pr) return;
+  libEdit((l) => { l.programs.splice(i, 1); });
+  toast(`“${pr.name}” taken off the Apps list. Keys that open it still do.`);
+}
+
+/** Hide an action (`group/name`) or app (`app:name`) from the list, or show it again. */
+function toggleHidden(id) {
+  libEdit((l) => {
+    const hid = new Set(l.hidden || []);
+    if (hid.has(id)) hid.delete(id); else hid.add(id);
+    l.hidden = [...hid].sort((a, b) => a.localeCompare(b));
+  });
+}
+
+/** Show every hidden app (`apps`) or every hidden action again. */
+function showAllHidden(apps) {
+  libEdit((l) => { l.hidden = (l.hidden || []).filter((x) => x.startsWith('app:') !== apps); });
 }
 
 /** Whether action `a` from the list can go on a control of kind `t`. */
@@ -951,6 +1082,7 @@ function applyAction(a, sel) {
   commit(() => {
     const p = P();
     if (sel.t === 'key') {
+      if (a.saved && !a.saved.turn && !a.saved.press) { putKey(p, sel.i, { key: sel.i, ...clone(a.saved) }); return; }
       const k = { key: sel.i };
       if (a.plugin) k.plugin = { action: a.plugin, id: newId() };
       else if (a.show) k.show = a.show;
@@ -994,7 +1126,9 @@ function renderLibrary() {
       oninput: (e) => { S.lib.q = e.target.value; renderLibrary(); },
     });
     lib.replaceChildren(
-      h('div', { class: 'lib-head' }, h('div', { class: 'lib-tabs', role: 'tablist' }), h('div', { class: 'lib-find' }, icon('search'), search)),
+      h('div', { class: 'lib-head' }, h('div', { class: 'lib-tabs', role: 'tablist' }),
+        h('div', { class: 'lib-row' }, h('div', { class: 'lib-find' }, icon('search'), search),
+          h('button', { class: 'lib-edit', onclick: () => { S.lib.edit = !S.lib.edit; renderLibrary(); } }, icon('pencil')))),
       h('div', { class: 'lib-list' }),
       h('div', { class: 'lib-foot' }));
     // A key dragged here is cleared.
@@ -1021,15 +1155,46 @@ function renderLibrary() {
     role: 'tab', class: S.lib.tab === id || (id === 'actions' && !appsTab) ? 'on' : '', 'aria-selected': String(S.lib.tab === id),
     onclick: () => { S.lib.tab = id; if (id === 'apps') loadApps(); renderLibrary(); },
   }, label);
+  const editing = S.lib.edit;
   lib.querySelector('.lib-tabs').replaceChildren(tabBtn('actions', 'Actions'), tabBtn('apps', 'Apps'));
+  const edit = lib.querySelector('.lib-edit');
+  edit.classList.toggle('on', editing);
+  edit.setAttribute('aria-pressed', String(editing));
+  edit.title = editing ? 'Done editing the list' : 'Edit the list: hide or show items, add or remove your own';
+  edit.setAttribute('aria-label', edit.title);
   lib.querySelector('.lib-search').placeholder = appsTab ? 'Search apps' : 'Search actions';
+  const hidden = new Set(LIB().hidden || []);
+  const shown = (a) => editing || !a.id || !hidden.has(a.id);
+  const hiddenHere = [...hidden].filter((x) => x.startsWith('app:') === appsTab).length;
   const groups = appsTab
-    ? [[null, appItems().filter((a) => !q || a.name.toLowerCase().includes(q))]]
+    ? [[null, appItems().filter((a) => shown(a) && (!q || a.name.toLowerCase().includes(q)))]]
     : libraryGroups()
-      .map(([g, list]) => [g, q ? list.filter((a) => `${a.name} ${a.from || ''} ${g}`.toLowerCase().includes(q)) : list])
+      .map(([g, list]) => [g, list.map((a) => (a.mine === undefined ? { ...a, id: `${g}/${a.name}` } : a))])
+      .map(([g, list]) => [g, list.filter((a) => shown(a) && (!q || `${a.name} ${a.from || ''} ${g}`.toLowerCase().includes(q)))])
       .filter(([, list]) => list.length);
+  const ctl = (label, ic, fn, cls = '') => h('button', {
+    class: `lib-ctl${cls ? ` ${cls}` : ''}`, title: label, 'aria-label': label,
+    onclick: (e) => { e.stopPropagation(); fn(); },
+  }, icon(ic));
+  const ctls = (a) => {
+    if (!editing) return null;
+    if (a.mine !== undefined) return [ctl(`Rename “${a.name}”`, 'pencil', () => renameSaved(a.mine)), ctl(`Delete “${a.name}”`, 'trash', () => deleteSaved(a.mine), 'danger')];
+    if (a.program !== undefined) return [ctl(`Rename “${a.name}”`, 'pencil', () => renameProgram(a.program)), ctl(`Take “${a.name}” off the list`, 'trash', () => removeProgram(a.program), 'danger')];
+    if (!a.id) return null;
+    return hidden.has(a.id)
+      ? ctl(`Show “${a.name}” in the list`, 'eyeOff', () => toggleHidden(a.id), 'off')
+      : ctl(`Hide “${a.name}” from the list`, 'eye', () => toggleHidden(a.id));
+  };
+  const tools = editing ? h('div', { class: 'lib-tools' },
+    appsTab
+      ? h('button', { class: 'btn small', onclick: addProgram }, icon('plus'), 'Add a program…')
+      : h('button', {
+        class: 'btn small', onclick: () => saveAsAction(),
+        title: 'Saves what the selected key, knob, wheel or dial does as an action of your own',
+      }, icon('plus'), 'Save selected as action'),
+    hiddenHere ? h('button', { class: 'btn small', onclick: () => showAllHidden(appsTab) }, `Show all (${hiddenHere} hidden)`) : null) : null;
   const item = (a) => h('div', {
-    class: `lib-item${t && !fits(a, t) ? ' nope' : ''}`, draggable: 'true', tabindex: '0', role: 'button',
+    class: `lib-item${t && !fits(a, t) ? ' nope' : ''}${a.id && hidden.has(a.id) ? ' is-hidden' : ''}`, draggable: 'true', tabindex: '0', role: 'button',
     title: `${a.name}${a.from ? ` (${a.from})` : ''}: drag onto the hub${t ? `, or click to put it on the selected ${t === 'key' ? 'key' : t}` : ''}`,
     ondragstart: (e) => {
       S.dragAction = a;
@@ -1046,16 +1211,22 @@ function renderLibrary() {
   },
   h('span', { class: 'lib-icon' }, a.img ? h('img', { src: a.img, alt: '' }) : (iconEl(a.icon) || a.name[0])),
   h('span', { class: 'lib-name' }, a.name, a.from ? h('small', null, a.from) : null),
-  a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null);
-  lib.querySelector('.lib-list').replaceChildren(...(appsTab
+  a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null,
+  editing ? h('span', { class: 'lib-ctls' }, ctls(a)) : null);
+  const none = (text) => [h('div', { class: 'lib-none' }, text)];
+  lib.querySelector('.lib-list').replaceChildren(tools || '', ...(appsTab
     ? (groups[0][1].length ? [h('div', { class: 'lib-apps' }, groups[0][1].map(item))]
-      : [h('div', { class: 'lib-none' }, !S.apps ? 'Looking for apps…' : q ? 'No app has that name.' : 'No apps found.')])
+      : none(!S.apps ? 'Looking for apps…' : q ? 'No app has that name.' : hiddenHere ? 'Every app is hidden. Click Edit to show them again.' : 'No apps found.'))
     : groups.length ? groups.map(([g, list]) => h('details', {
       class: 'lib-group', open: q || !S.lib.shut.has(g),
       ontoggle: (e) => { if (!q) { if (e.currentTarget.open) S.lib.shut.delete(g); else S.lib.shut.add(g); } },
     }, h('summary', null, icon('chevron'), g, h('span', { class: 'n' }, list.length)), list.map(item)))
-      : [h('div', { class: 'lib-none' }, 'No action has that name.')]));
-  lib.querySelector('.lib-foot').textContent = t
+      : none(q ? 'No action has that name.' : 'Every action is hidden. Click Edit to show them again.')));
+  lib.querySelector('.lib-foot').textContent = editing
+    ? (appsTab
+      ? 'The eye hides an app from this list; Show all brings them back. Nothing else changes: keys that open it still do.'
+      : 'The eye hides an action from this list. Your own actions are saved from a key, knob, wheel or the dial: select it, then Save selected as action, or right-click a key.')
+    : t
     ? `Click an action to put it on the selected ${t === 'key' ? 'key' : t}, or drag it anywhere on the hub. Dimmed ones don’t fit ${ON_WHAT[t]}.`
     : 'Drag an action onto a key, knob, wheel or the dial. Drag a key here to clear it.';
 }
@@ -2654,6 +2825,7 @@ function keyMenu(i, anchor) {
     ['Copy\tCtrl+C', () => copyKey(i)],
     ['Cut\tCtrl+X', () => { if (copyKey(i)) clearKey(i); }],
     ...(S.clip ? [['Paste\tCtrl+V', () => pasteKey(i)], ['Paste look only\tCtrl+Shift+V', () => pasteKey(i, true)]] : []),
+    ...(has ? [['Save as an action…', () => saveAsAction({ t: 'key', i })]] : []),
     ...(has ? ['-', ['Clear\tDelete', () => clearKey(i), 'danger']] : []),
   ]);
 }

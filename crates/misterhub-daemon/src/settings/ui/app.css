@@ -191,7 +191,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .banner .banner-icon { flex: none; display: flex; color: var(--bad); }
 .banner .banner-icon svg { width: 18px; height: 18px; }
 .banner .msg { flex: 1; min-width: 0; white-space: pre-wrap; }
-.banner .msg .text { max-width: 110ch; }
+/* One line while it fits; when it has to wrap, the lines come out even rather than one word left over. */
+.banner .msg .text { text-wrap: pretty; }
 .banner .msg b { font-weight: 600; }
 .banner .msg .rest { opacity: 0.85; }
 .banner .msg b + .rest::before { content: " "; }
@@ -253,8 +254,29 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 /* ---------- the list of actions ---------- */
 .library { width: clamp(240px, 24vw, 300px); flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg-2); }
 .lib-head { padding: 14px 14px 10px; border-bottom: 1px solid var(--line); }
+.lib-row { display: flex; gap: 6px; }
+.lib-row .lib-find { flex: 1; min-width: 0; }
+.lib-edit {
+  width: 32px; height: 32px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line-2); border-radius: 8px; background: var(--field); color: var(--text-2); cursor: pointer;
+}
+.lib-edit svg { width: 16px; height: 16px; }
+.lib-edit:hover { color: var(--text); border-color: var(--hover-line); }
+.lib-edit.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.lib-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 8px; }
+.lib-tools .btn svg { width: 14px; height: 14px; }
+.lib-ctls { display: flex; gap: 2px; margin-left: auto; }
+.lib-ctl {
+  width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  border: 0; border-radius: 6px; background: none; color: var(--text-3); cursor: pointer;
+}
+.lib-ctl:hover { background: var(--card-2); color: var(--text); }
+.lib-ctl.danger:hover { color: var(--bad); }
+.lib-ctl.off { color: var(--accent); }
+.lib-ctl svg { width: 16px; height: 16px; }
+.lib-item.is-hidden .lib-icon, .lib-item.is-hidden .lib-name { opacity: 0.4; }
 .lib-head h2 { margin: 0 0 10px; font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); }
-.lib-tabs { display: flex; gap: 16px; margin: -2px 0 10px; }
+.lib-tabs { display: flex; justify-content: center; gap: 24px; margin: -2px 0 10px; }
 .lib-tabs button {
   padding: 2px 0 6px; border: 0; border-bottom: 2px solid transparent; background: none; cursor: pointer;
   font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3);

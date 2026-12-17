@@ -43,7 +43,47 @@ pub struct Config {
     /// first that applies wins.
     #[serde(default)]
     pub status_lights: Vec<StatusLight>,
+    /// What the Settings window's Actions and Apps lists hold besides their own.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub library: Library,
     pub profiles: Vec<Profile>,
+}
+
+/// `[library]`: your own additions to Settings' lists, and what you've hidden from them. Only
+/// Settings reads it; it is never part of a profile.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+pub struct Library {
+    /// `[[library.actions]]`: actions of your own, saved from a key, knob or the dial.
+    #[serde(default)]
+    pub actions: Vec<SavedAction>,
+    /// `[[library.programs]]`: programs added to the Apps list by hand.
+    #[serde(default)]
+    pub programs: Vec<Program>,
+    /// Actions (`group/name`) and apps (`app:name`) left out of the lists.
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+/// An action of your own: its name in the list, and what goes on a key (or knob or dial)
+/// when it's put there, as in a profile.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+pub struct SavedAction {
+    pub name: String,
+    #[serde(flatten)]
+    pub what: toml::Table,
+}
+
+/// A program on the Apps list that the Start menu doesn't have.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+pub struct Program {
+    pub name: String,
+    pub path: PathBuf,
 }
 
 /// `[[status_lights]]`: while `when` holds, `lights` show `color` with `effect` at
@@ -2160,6 +2200,34 @@ mod tests {
         assert_eq!(l.brightness, Some(60));
         let l = cfg.light(&cfg.profiles[1], LedModule::Base);
         assert_eq!(l.effect, Some(LedEffect::Rainbow));
+    }
+
+    #[test]
+    fn the_lists_own_additions_read() {
+        let cfg = Config::parse(
+            r#"
+            [library]
+            hidden = ["app:Calculator", "Media/Stop"]
+
+            [[library.actions]]
+            name = "My play"
+            label = "Play"
+            action = { media = "play_pause" }
+
+            [[library.programs]]
+            name = "Thing"
+            path = 'C:\Tools\thing.exe'
+
+            [[profiles]]
+            name = "a"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.library.hidden.len(), 2);
+        assert_eq!(cfg.library.actions[0].name, "My play");
+        assert!(cfg.library.actions[0].what.contains_key("action"));
+        assert_eq!(cfg.library.programs[0].name, "Thing");
+        assert!(Config::parse("[library]\nwhat = 1\n[[profiles]]\nname = \"a\"\n").is_err());
     }
 
     #[test]

@@ -271,6 +271,17 @@ apps = ["notepad"]
 # one where it isn't.
 icon = "edit"
 
+# What Settings' Actions and Apps lists hold besides their own (Settings writes this for you):
+# [library]
+# hidden = ["app:Calculator", "Media/Stop"]   # left out of the lists
+# [[library.actions]]                          # an action of your own, as a key has it
+# name = "Play"
+# label = "Play"
+# action = { media = "play_pause" }
+# [[library.programs]]                         # a program the Start menu doesn't list
+# name = "Thing"
+# path = 'C:\Tools\thing.exe'
+
 [profiles.keypad]
 backlight = 80
 key_color = "#263238"

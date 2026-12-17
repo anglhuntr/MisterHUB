@@ -108,8 +108,12 @@ pub fn find<'a>(apps: &'a [App], name: &str) -> Option<&'a App> {
         .or_else(|| apps.iter().find(|a| a.id.eq_ignore_ascii_case(name)))
 }
 
-/// The icon of the app `name` means, `size` pixels across, if it's installed.
+/// The icon of the app `name` means, `size` pixels across, if it's installed. A program's own
+/// path (one added to the Apps list by hand) gives that program's icon.
 pub fn icon_for(name: &str, size: u32) -> Option<Arc<RgbaImage>> {
+    if is_program_path(name) {
+        return program_icon(name, size);
+    }
     let key = (format!("name:{}", norm(name)), size);
     if let Some(hit) = cache().icons.get(&key) {
         return hit.clone();
@@ -117,6 +121,34 @@ pub fn icon_for(name: &str, size: u32) -> Option<Arc<RgbaImage>> {
     let apps = list();
     let got = find(&apps, name)
         .and_then(|a| platform::icon(&a.id, size))
+        .map(Arc::new);
+    cache().icons.insert(key, got.clone());
+    got
+}
+
+/// Whether `s` names a program file by its full path: what a program added by hand keeps in
+/// `app_icon`. Only programs and shortcuts to them, so a page can't ask for any file's picture.
+fn is_program_path(s: &str) -> bool {
+    let p = Path::new(s.trim());
+    p.is_absolute()
+        && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            ["exe", "lnk", "bat", "cmd"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x))
+        })
+}
+
+/// The icon Windows shows for the program at `path`.
+fn program_icon(path: &str, size: u32) -> Option<Arc<RgbaImage>> {
+    let path = path.trim();
+    let key = (format!("path:{}", path.to_lowercase()), size);
+    if let Some(hit) = cache().icons.get(&key) {
+        return hit.clone();
+    }
+    let got = Path::new(path)
+        .is_file()
+        .then(|| platform::file_icon(path, size))
+        .flatten()
         .map(Arc::new);
     cache().icons.insert(key, got.clone());
     got
@@ -313,8 +345,17 @@ mod platform {
     }
 
     pub fn icon(id: &str, size: u32) -> Option<RgbaImage> {
+        shell_icon(&format!("shell:AppsFolder\\{id}"), size)
+    }
+
+    pub fn file_icon(path: &str, size: u32) -> Option<RgbaImage> {
+        shell_icon(path, size)
+    }
+
+    /// The icon of the shell item `name` parses to: a Start menu entry or a file.
+    fn shell_icon(name: &str, size: u32) -> Option<RgbaImage> {
         com();
-        let path = HSTRING::from(format!("shell:AppsFolder\\{id}"));
+        let path = HSTRING::from(name);
         let item: IShellItem = unsafe { SHCreateItemFromParsingName(&path, None) }.ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
         let side = i32::try_from(size).ok()?;
@@ -390,6 +431,10 @@ mod platform {
     pub fn icon(_id: &str, _size: u32) -> Option<RgbaImage> {
         None
     }
+
+    pub fn file_icon(_path: &str, _size: u32) -> Option<RgbaImage> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -446,6 +491,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(game.program, None);
+    }
+
+    #[test]
+    fn only_program_paths_give_a_file_icon() {
+        assert!(is_program_path(r"C:\Tools\thing.exe"));
+        assert!(is_program_path(r"C:\Tools\Thing.LNK"));
+        assert!(!is_program_path("thing.exe"));
+        assert!(!is_program_path(r"C:\Users\me\secret.txt"));
+        assert!(!is_program_path("Firefox"));
         assert!(
             keep(
                 "Uninstall Thing".into(),
