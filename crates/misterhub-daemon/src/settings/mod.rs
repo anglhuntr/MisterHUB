@@ -207,6 +207,25 @@ impl State {
             "devices" => Ok(self.devices()),
             "windows" => Ok(open_apps()),
             "audioDevices" => Ok(audio_devices(args["input"].as_bool().unwrap_or(false))),
+            "timeZones" => Ok(Json::Array(
+                crate::live::zones()
+                    .into_iter()
+                    .map(|(key, name)| json!({ "key": key, "name": name }))
+                    .collect(),
+            )),
+            "zoneTimes" => Ok(zone_times(&args["zones"])),
+            "weather" => Ok(args["place"]
+                .as_str()
+                .filter(|p| !p.trim().is_empty())
+                .and_then(|p| crate::weather::now(p, args["fahrenheit"].as_bool() == Some(true)))
+                .map_or(
+                    Json::Null,
+                    |n| json!({ "temp": n.temp.round(), "sky": n.sky() }),
+                )),
+            "temps" => {
+                let t = crate::temps::now();
+                Ok(json!({ "cpu": t.cpu.map(f32::round), "gpu": t.gpu.map(f32::round) }))
+            }
             "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
@@ -492,6 +511,25 @@ fn open_apps() -> Json {
     }
     out.sort_by_key(|v| v["exe"].as_str().unwrap_or_default().to_owned());
     Json::Array(out)
+}
+
+/// The time now in each of `zones` (Windows time zone names), as clocks show it.
+fn zone_times(zones: &Json) -> Json {
+    let mut out = serde_json::Map::new();
+    for z in zones
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+    {
+        if let Some((time, weekday, day, month_day)) = crate::live::clock_in(z) {
+            out.insert(
+                z.to_owned(),
+                json!({ "time": time, "key": format!("{weekday} {day}"), "dial": format!("{weekday}, {month_day}") }),
+            );
+        }
+    }
+    Json::Object(out)
 }
 
 /// The playback (or recording) devices plugged in now, for the device-switching actions.

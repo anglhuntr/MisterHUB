@@ -30,6 +30,8 @@
 #   { hub_brightness = -10 }       the keypad and dial screens 10 % darker, until MisterHUB stops
 #   { game_keys = "shift+f5" }     keys as games read them (scan codes), held a moment
 #   { seek = 10 }                  10 seconds on in what's playing (on a turn: back anticlockwise)
+#   { timer = 25 }                 start a 25-minute countdown, or pause / resume it;
+#                                  { timer = "stop" } clears it
 #
 # A key with a [keys.toggle] table has two states: each press runs the action of the state it
 # is in and switches. The table takes label, color, text_color, image and action (the key's own
@@ -44,7 +46,8 @@
 #
 # Live readings: a key with `show = "..."` draws a reading instead of its label and picture,
 # and the dial can show one as its `screen`. They are: clock, volume, app_volume (the app in
-# front), mic, cpu, ram, gpu, now_playing (the cover, or title, of what plays in any app that shows
+# front), mic, timer, weather, cpu_temp, gpu_temp (LibreHardwareMonitor's web server, or
+# nvidia-smi for an NVIDIA card), cpu, ram, gpu, now_playing (the cover, or title, of what plays in any app that shows
 # in Windows' media controls).
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:

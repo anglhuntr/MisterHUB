@@ -80,7 +80,8 @@ from a terminal, it prints its log there too.
   (300 ms) for a second one. `[timing]` sets `hold_ms` and `double_ms`.
 - Live keys and dial: a key with `show = "..."`, or the dial's `screen`, shows a reading that
   keeps itself up to date: `clock` (in Windows' own time and date format), `volume`,
-  `app_volume` (the app in front), `mic`, `cpu`, `ram`, `gpu`, or `now_playing` (the cover, or title,
+  `app_volume` (the app in front), `mic`, `cpu`, `ram`, `gpu`, `timer`, `weather`, `cpu_temp`,
+  `gpu_temp`, or `now_playing` (the cover, or title,
   of whatever plays in an app that shows in Windows' media controls). Percentages get a level
   bar on keys and a ring on the dial. A key or screen is only sent again when what it shows
   changes, and the GPU counters and media session are only read while something shows them.
@@ -100,6 +101,16 @@ from a terminal, it prints its log there too.
   and holds them a moment, for games that ignore ordinary shortcuts. `{ seek = 10 }` jumps
   ten seconds on in what's playing (on a turn, back when turned back), where the player lets
   others seek.
+- More tiles: a clock can show another time zone (`zone = "Tokyo Standard Time"`, any of
+  Windows' own; the key's label names the place). `{ timer = 25 }` starts a 25-minute
+  countdown, or pauses and resumes it, and `{ timer = "stop" }` clears it; the `timer` reading
+  shows it. `weather` shows the temperature and sky at the `[weather]` place
+  (`place = "Berlin"` or `"52.52, 13.41"`, `units = "fahrenheit"` for °F), from
+  [Open-Meteo](https://open-meteo.com), which needs no account: only the place is sent, at
+  most every ten minutes while a tile shows it. `cpu_temp` and `gpu_temp` come from
+  [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s web
+  server when it runs (Options > Remote Web Server > Run), and for an NVIDIA card from
+  `nvidia-smi`, run as a program of its own so a fault in the driver can't stop MisterHUB.
 - Toggle keys: a `[keys.toggle]` table gives a key a second state with its own label, colours,
   picture and action. Each short press runs the action of the state the key is in and
   switches; the key shows which state it is in. The state lasts until MisterHUB stops.

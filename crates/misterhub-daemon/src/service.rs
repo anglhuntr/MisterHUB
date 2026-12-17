@@ -209,6 +209,8 @@ pub struct Service {
     screen_level: Option<u8>,
     /// Toggle keys in their second state: profile name and key.
     toggled: std::collections::HashSet<(String, u8)>,
+    /// The `timer` action's countdown.
+    countdown: Countdown,
     mods: Vec<Attached>,
 }
 
@@ -247,6 +249,7 @@ impl Service {
             asleep: false,
             screen_level: None,
             toggled: Default::default(),
+            countdown: Countdown::default(),
             mods: Vec::new(),
         })
     }
@@ -518,7 +521,7 @@ impl Service {
                     return self.draw_plugin_dial(a);
                 }
                 match &p.dial.screen {
-                    Some(Screen::Live(kind)) => self.draw_dial(a, &self.view(*kind, true))?,
+                    Some(Screen::Live(kind)) => self.draw_dial(a, &self.view(*kind, true, None))?,
                     Some(Screen::Image(path)) => {
                         let img = imaging::load(path)
                             .with_context(|| format!("loading {}", path.display()))?;
@@ -605,9 +608,24 @@ impl Service {
         self.live.want(keys.into_iter().map(|(_, l)| l).chain(dial));
     }
 
-    /// What `kind` looks like now, on a key or (`dial`) the round screen.
-    fn view(&self, kind: Live, dial: bool) -> View {
+    /// What `kind` looks like now, on `key` or (`dial`) the round screen.
+    fn view(&self, kind: Live, dial: bool, key: Option<u8>) -> View {
         let snap = self.live.get();
+        let p = self.profile();
+        let degrees = |t: Option<f32>, caption: &str| match t {
+            Some(t) => View::Reading {
+                value: format!("{}\u{b0}", t.round() as i32),
+                caption: caption.into(),
+                level: Some(t.round().clamp(0.0, 100.0) as u8),
+                dim: false,
+            },
+            None => View::Reading {
+                value: "\u{2013}".into(),
+                caption: caption.into(),
+                level: None,
+                dim: true,
+            },
+        };
         let reading = |level: Option<u8>, caption: &str, dim: bool| match level {
             Some(v) => View::Reading {
                 value: if dial { v.to_string() } else { format!("{v}%") },
@@ -623,6 +641,52 @@ impl Service {
             },
         };
         match kind {
+            Live::Clock if zone_of(p, key).is_some() => {
+                let zone = zone_of(p, key).unwrap_or_default();
+                let named = key
+                    .and_then(|k| p.key(k))
+                    .and_then(|k| k.label.as_deref())
+                    .and_then(|l| l.lines().next())
+                    .map(str::to_owned);
+                match crate::live::clock_in(zone) {
+                    Some((time, weekday, day, month_day)) => View::Reading {
+                        value: time,
+                        caption: named.unwrap_or_else(|| {
+                            if dial {
+                                format!("{weekday}, {month_day}")
+                            } else {
+                                format!("{weekday} {day}")
+                            }
+                        }),
+                        level: None,
+                        dim: false,
+                    },
+                    None => View::Reading {
+                        value: "?".into(),
+                        caption: "Unknown zone".into(),
+                        level: None,
+                        dim: true,
+                    },
+                }
+            }
+            Live::Timer => self.countdown.view(dial),
+            Live::Weather => match &self.cfg.weather {
+                Some(w) => {
+                    let f = w.units == crate::config::Units::Fahrenheit;
+                    match crate::weather::now(&w.place, f) {
+                        Some(now) => View::Reading {
+                            value: format!("{}\u{b0}", now.temp.round() as i32),
+                            caption: now.sky().into(),
+                            level: None,
+                            dim: false,
+                        },
+                        None => degrees(None, "WEATHER"),
+                    }
+                }
+                None => degrees(None, "No place set"),
+            },
+            Live::CpuTemp => degrees(crate::temps::now().cpu, "CPU TEMP"),
+            Live::GpuTemp => degrees(crate::temps::now().gpu, "GPU TEMP"),
             Live::Clock => View::Reading {
                 value: snap.time.clone(),
                 caption: if dial {
@@ -701,7 +765,7 @@ impl Service {
             return Ok(());
         }
         match p.key(key).and_then(|k| k.show) {
-            Some(kind) => self.draw_live_key(a, key, &self.view(kind, false)),
+            Some(kind) => self.draw_live_key(a, key, &self.view(kind, false, Some(key))),
             None => {
                 let face = key_face(&self.renderer, p, key, self.is_toggled(key))?;
                 self.send_key(a, key, &face)
@@ -957,6 +1021,9 @@ impl Service {
 
     /// Redraw live keys and screens whose reading changed (or all of them, with `force`).
     fn refresh_live(&mut self, force: bool) {
+        if self.countdown.tick() {
+            log!("timer: time's up");
+        }
         let (keys, dial) = self.live_shown();
         if keys.is_empty() && dial.is_none() {
             return;
@@ -969,9 +1036,9 @@ impl Service {
         let key_views: Vec<(u8, View)> = keys
             .iter()
             .filter(|&&(k, _)| self.messages[k as usize].is_none())
-            .map(|&(k, l)| (k, self.view(l, false)))
+            .map(|&(k, l)| (k, self.view(l, false, Some(k))))
             .collect();
-        let dial_view = dial.map(|l| self.view(l, true));
+        let dial_view = dial.map(|l| self.view(l, true, None));
         let mut mods = std::mem::take(&mut self.mods);
         for a in &mut mods {
             let result = match a.module.model {
@@ -1089,6 +1156,14 @@ impl Service {
     fn try_act(&mut self, action: &Action) -> anyhow::Result<()> {
         if let Action::Toggle(key) = action {
             return self.toggle(*key);
+        }
+        if let Action::Timer(t) = action {
+            match t {
+                crate::config::Timer::Minutes(m) => self.countdown.press(*m),
+                crate::config::Timer::Do(_) => self.countdown = Countdown::default(),
+            }
+            self.refresh_live(false);
+            return Ok(());
         }
         match self.runner.run(action)? {
             Effect::None => {}
@@ -1229,6 +1304,107 @@ fn key_colors(p: &Profile, key: u8) -> (Color, Color) {
     (bg, fg)
 }
 
+/// The time zone a clock on `key` (or the dial) is set to.
+fn zone_of(p: &Profile, key: Option<u8>) -> Option<&str> {
+    match key {
+        Some(k) => p.key(k).and_then(|k| k.zone.as_deref()),
+        None => p.dial.zone.as_deref(),
+    }
+    .filter(|z| !z.trim().is_empty())
+}
+
+/// The countdown the `timer` action runs: start, pause, resume, and a while showing it's done.
+#[derive(Debug, Default)]
+struct Countdown {
+    total: Duration,
+    /// Running: when it ends.
+    ends: Option<Instant>,
+    /// Paused: what's left.
+    left: Option<Duration>,
+    /// When it ran out.
+    done: Option<Instant>,
+}
+
+impl Countdown {
+    /// How long "done" stays on show.
+    const DONE_FOR: Duration = Duration::from_secs(60);
+
+    /// Start `minutes`, or pause or resume the countdown going.
+    fn press(&mut self, minutes: u32) {
+        let now = Instant::now();
+        match (self.ends, self.left) {
+            (Some(end), _) => {
+                self.left = Some(end.saturating_duration_since(now));
+                self.ends = None;
+            }
+            (None, Some(left)) => {
+                self.ends = Some(now + left);
+                self.left = None;
+            }
+            _ => {
+                self.total = Duration::from_secs(u64::from(minutes) * 60);
+                self.ends = Some(now + self.total);
+                self.done = None;
+            }
+        }
+    }
+
+    /// Whether it ran out just now.
+    fn tick(&mut self) -> bool {
+        match self.ends {
+            Some(end) if Instant::now() >= end => {
+                self.ends = None;
+                self.done = Some(Instant::now());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn view(&self, dial: bool) -> View {
+        let left = match (self.ends, self.left) {
+            (Some(end), _) => Some((end.saturating_duration_since(Instant::now()), false)),
+            (None, Some(l)) => Some((l, true)),
+            _ => None,
+        };
+        let fraction = |l: Duration| {
+            (self.total.as_secs_f32() > 0.0)
+                .then(|| (l.as_secs_f32() / self.total.as_secs_f32() * 100.0).round() as u8)
+        };
+        match left {
+            Some((l, paused)) => View::Reading {
+                value: clock_text(l),
+                caption: if paused { "PAUSED" } else { "TIMER" }.into(),
+                level: fraction(l),
+                dim: paused,
+            },
+            None if self.done.is_some_and(|d| d.elapsed() < Self::DONE_FOR) => View::Reading {
+                value: "0:00".into(),
+                caption: if dial { "TIME'S UP" } else { "DONE" }.into(),
+                level: Some(0),
+                dim: false,
+            },
+            None => View::Reading {
+                value: "\u{2013}".into(),
+                caption: "TIMER".into(),
+                level: None,
+                dim: true,
+            },
+        }
+    }
+}
+
+/// 25:00, or 1:05:00 past an hour. Rounded up, so it shows 0:00 only when it's over.
+fn clock_text(d: Duration) -> String {
+    let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
 /// `chrome.exe` → `Chrome`.
 pub(crate) fn app_name(exe: &str) -> String {
     let p = foreground::program(exe);
@@ -1257,6 +1433,10 @@ fn sample_view(kind: Live, dial: bool) -> View {
         Live::Volume => reading(&pct(42), if dial { "VOLUME" } else { "VOL" }, Some(42)),
         Live::AppVolume => reading(&pct(65), "Spotify", Some(65)),
         Live::Mic => reading(&pct(80), "MIC", Some(80)),
+        Live::Timer => reading("25:00", "TIMER", Some(100)),
+        Live::Weather => reading("12\u{b0}", "Cloudy", None),
+        Live::CpuTemp => reading("54\u{b0}", "CPU TEMP", Some(54)),
+        Live::GpuTemp => reading("48\u{b0}", "GPU TEMP", Some(48)),
         Live::Cpu => reading(&pct(23), "CPU", Some(23)),
         Live::Ram => reading(&pct(61), "RAM", Some(61)),
         Live::Gpu => reading(&pct(8), "GPU", Some(8)),

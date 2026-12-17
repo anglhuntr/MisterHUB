@@ -128,6 +128,19 @@ fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicB
     }
 }
 
+/// The time, weekday, day and month-and-day in Windows time zone `zone` (its name in the
+/// registry, e.g. `Tokyo Standard Time`), in the user's own formats. `None` for a zone
+/// Windows doesn't know.
+pub fn clock_in(zone: &str) -> Option<(String, String, String, String)> {
+    win::clock_in(zone)
+}
+
+/// The time zones Windows knows: their names and how Windows shows them, e.g.
+/// `("Tokyo Standard Time", "(UTC+09:00) Osaka, Sapporo, Tokyo")`.
+pub fn zones() -> Vec<(String, String)> {
+    win::zones()
+}
+
 /// Jump `secs` seconds forward (or back) in what's playing in the app that Windows' media
 /// controls show.
 pub fn seek(secs: i32) -> anyhow::Result<()> {
@@ -149,7 +162,7 @@ mod win {
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     };
     use windows::Storage::Streams::DataReader;
-    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::Globalization::{
         DATE_MONTHDAY, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
     };
@@ -158,20 +171,31 @@ mod win {
         PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
         PdhOpenQueryW,
     };
+    use windows::Win32::System::SystemInformation::GetSystemTime;
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows::Win32::System::Threading::GetSystemTimes;
+    use windows::Win32::System::Time::{
+        DYNAMIC_TIME_ZONE_INFORMATION, EnumDynamicTimeZoneInformation,
+        SystemTimeToTzSpecificLocalTimeEx,
+    };
     use windows::core::{PCWSTR, w};
 
     use super::Playing;
 
     /// (time, weekday, day, month and day), in the user's own formats.
     pub fn clock() -> (String, String, String, String) {
+        clock_at(None)
+    }
+
+    /// The same for time `at`, or now.
+    fn clock_at(at: Option<&SYSTEMTIME>) -> (String, String, String, String) {
+        let at = at.map(|t| t as *const SYSTEMTIME);
         let time = unsafe {
             let mut buf = [0u16; 64];
             let n = GetTimeFormatEx(
                 PCWSTR::null(),
                 TIME_NOSECONDS,
-                None,
+                at,
                 PCWSTR::null(),
                 Some(&mut buf),
             );
@@ -182,7 +206,7 @@ mod win {
             let n = GetDateFormatEx(
                 PCWSTR::null(),
                 flags,
-                None,
+                at,
                 picture,
                 Some(&mut buf),
                 PCWSTR::null(),
@@ -193,6 +217,89 @@ mod win {
         let day = date(Default::default(), w!("d"));
         let month_day = date(DATE_MONTHDAY, PCWSTR::null());
         (time, weekday, day, month_day)
+    }
+
+    fn zone(key: &str) -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
+        (0..).map_while(nth_zone).find(|z| {
+            String::from_utf16_lossy(until_nul(&z.TimeZoneKeyName)).eq_ignore_ascii_case(key.trim())
+        })
+    }
+
+    fn nth_zone(i: u32) -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
+        let mut z = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        (unsafe { EnumDynamicTimeZoneInformation(i, &mut z) } == 0).then_some(z)
+    }
+
+    fn until_nul(s: &[u16]) -> &[u16] {
+        &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
+    }
+
+    pub fn clock_in(key: &str) -> Option<(String, String, String, String)> {
+        thread_local! {
+            static FOUND: std::cell::RefCell<Vec<(String, DYNAMIC_TIME_ZONE_INFORMATION)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let z = FOUND.with_borrow_mut(|found| {
+            if let Some((_, z)) = found.iter().find(|(k, _)| k == key) {
+                return Some(*z);
+            }
+            let z = zone(key)?;
+            found.push((key.to_owned(), z));
+            Some(z)
+        })?;
+        let mut local = SYSTEMTIME::default();
+        unsafe {
+            let utc = GetSystemTime();
+            SystemTimeToTzSpecificLocalTimeEx(Some(&z), &utc, &mut local).ok()?;
+        }
+        Some(clock_at(Some(&local)))
+    }
+
+    pub fn zones() -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = (0..)
+            .map_while(nth_zone)
+            .map(|z| {
+                let key = String::from_utf16_lossy(until_nul(&z.TimeZoneKeyName));
+                let shown = display(&key).unwrap_or_else(|| key.clone());
+                (key, shown)
+            })
+            .collect();
+        out.sort_by(|a, b| offset(&a.1).cmp(&offset(&b.1)).then(a.1.cmp(&b.1)));
+        out
+    }
+
+    /// `(UTC+05:30) Chennai` → minutes east of UTC, for sorting.
+    fn offset(shown: &str) -> i32 {
+        let s = shown.trim_start_matches("(UTC");
+        let sign = if s.starts_with('-') { -1 } else { 1 };
+        let s = s.trim_start_matches(['+', '-']);
+        let h: i32 = s.get(0..2).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let m: i32 = s.get(3..5).and_then(|x| x.parse().ok()).unwrap_or(0);
+        sign * (h * 60 + m)
+    }
+
+    /// How Windows shows a time zone, from the registry.
+    fn display(key: &str) -> Option<String> {
+        use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+        let path = windows::core::HSTRING::from(format!(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones\{key}"
+        ));
+        let mut buf = [0u16; 256];
+        let mut len = (buf.len() * 2) as u32;
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                &path,
+                w!("Display"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut len),
+            )
+        };
+        r.is_ok()
+            .then(|| String::from_utf16_lossy(until_nul(&buf)))
+            .filter(|s| !s.is_empty())
     }
 
     /// `n` counts the closing NUL; 0 means it failed.
@@ -429,5 +536,22 @@ mod win {
         let mut bytes = vec![0u8; size as usize];
         reader.ReadBytes(&mut bytes).ok()?;
         image::load_from_memory(&bytes).ok().map(|i| i.to_rgb8())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn time_zones_come_from_windows() {
+        let zones = super::zones();
+        assert!(zones.len() > 50, "{zones:?}");
+        assert!(
+            zones
+                .iter()
+                .any(|(k, shown)| k == "Tokyo Standard Time" && shown.contains("Tokyo"))
+        );
+        let (time, ..) = super::clock_in("tokyo standard time").unwrap();
+        assert!(!time.is_empty());
+        assert!(super::clock_in("Nowhere Standard Time").is_none());
     }
 }

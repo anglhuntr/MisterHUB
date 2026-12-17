@@ -208,23 +208,39 @@ const ACTIONS = [
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'],
-  ['seek', 'Seek in media'], ['macro', 'Several steps'],
+  ['seek', 'Seek in media'], ['timer', 'Timer'], ['macro', 'Several steps'],
 ];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
 const LIVE = [
   ['clock', 'Clock', '12:34', 'Tue 16'], ['volume', 'Volume', '42%', 'VOL'], ['app_volume', 'Volume of the app in front', '65%', 'App'],
   ['cpu', 'CPU', '23%', 'CPU'], ['ram', 'Memory', '61%', 'RAM'], ['gpu', 'GPU', '8%', 'GPU'], ['now_playing', 'Now playing', '♫', 'Playing'],
-  ['mic', 'Microphone', '80%', 'MIC'],
+  ['mic', 'Microphone', '80%', 'MIC'], ['timer', 'Timer', '25:00', 'TIMER'], ['weather', 'Weather', '12\u00b0', 'Cloudy'],
+  ['cpu_temp', 'CPU temperature', '54\u00b0', 'CPU TEMP'], ['gpu_temp', 'GPU temperature', '48\u00b0', 'GPU TEMP'],
 ];
 const liveOf = (name) => LIVE.find(([n]) => typeof name === 'string' && n === name.trim().toLowerCase());
 /** Readings that fill a ring on the dial. */
-const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu', 'mic']);
+const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu', 'mic', 'timer', 'cpu_temp', 'gpu_temp']);
 
 /**
  * What a live reading shows now, on a key or (`dial`) the round screen: { value, caption,
  * level, dim }. Real once the settings window has read it, made up until then.
  */
-function liveNow(name, dial) {
+function liveNow(name, dial, zone, label) {
+  // A clock in another time zone, named by the key's label.
+  if (name === 'clock' && zone) {
+    const z = S.extra?.zones?.[zone];
+    const named = (label || '').split('\n')[0];
+    if (!z) return { value: '12:34', caption: named || zone.replace(/ Standard Time$/, ''), level: null, dim: !S.extra };
+    return { value: z.time, caption: named || (dial ? z.dial : z.key), level: null, dim: false };
+  }
+  const deg = (v, caption) => (v == null ? { value: '\u2013', caption, level: null, dim: true } : { value: `${v}\u00b0`, caption, level: Math.max(0, Math.min(100, v)), dim: false });
+  if (S.extra && name === 'cpu_temp') return deg(S.extra.temps?.cpu, 'CPU TEMP');
+  if (S.extra && name === 'gpu_temp') return deg(S.extra.temps?.gpu, 'GPU TEMP');
+  if (S.extra && name === 'weather') {
+    const w = S.extra.weather;
+    if (!S.doc?.weather?.place) return { value: '\u2013', caption: 'No place set', level: null, dim: true };
+    return w ? { value: `${w.temp}\u00b0`, caption: w.sky, level: null, dim: false } : { value: '\u2013', caption: 'WEATHER', level: null, dim: true };
+  }
   const L = S.live;
   if (!L) {
     const [, , value, caption] = liveOf(name);
@@ -252,15 +268,15 @@ function liveNow(name, dial) {
 }
 
 /** A key's face for a live reading. */
-function liveKeyKids(name) {
-  const v = liveNow(name, false);
+function liveKeyKids(name, zone, label) {
+  const v = liveNow(name, false, zone, label);
   if (v.cover) return [h('img', { class: 'cover', src: v.cover, alt: v.caption })];
   return [h('b', null, v.value), h('small', null, v.caption)];
 }
 
 /** The round screen for a live reading. */
-function liveDialKids(name) {
-  const v = liveNow(name, true);
+function liveDialKids(name, zone) {
+  const v = liveNow(name, true, zone);
   if (v.cover) return [h('img', { class: 'cover', src: v.cover, alt: v.caption })];
   return [LEVELS.has(name) ? h('div', { class: 'vol-arc', style: { '--lvl': v.level ?? 0 } }) : null,
     h('div', { class: `vol${v.dim ? ' dim' : ''}` }, v.value, h('small', null, v.caption))];
@@ -284,11 +300,35 @@ function followHub() {
 /** Put the latest readings on the picture of the hub, without drawing it all again. */
 function refreshLive() {
   document.querySelectorAll('[data-live]').forEach((el) => {
-    el.classList.toggle('dim', liveNow(el.dataset.live, false).dim);
-    el.replaceChildren(...liveKeyKids(el.dataset.live));
+    const { live, zone, label } = el.dataset;
+    el.classList.toggle('dim', liveNow(live, false, zone, label).dim);
+    el.replaceChildren(...liveKeyKids(live, zone, label));
   });
-  document.querySelectorAll('[data-live-dial]').forEach((el) => el.replaceChildren(...liveDialKids(el.dataset.liveDial).filter(Boolean)));
+  document.querySelectorAll('[data-live-dial]').forEach((el) => el.replaceChildren(...liveDialKids(el.dataset.liveDial, el.dataset.zone).filter(Boolean)));
 }
+
+/**
+ * Readings MisterHUB doesn't send twice a second (clocks elsewhere, temperatures, the
+ * weather): asked for every couple of seconds, and only those the board shows.
+ */
+async function refreshExtra() {
+  if (!S.doc || !S.live) return;
+  const p = P();
+  const shown = (p.keys || []).filter((k) => k.show && !k.plugin).map((k) => [liveOf(k.show)?.[0], k.zone]);
+  if (liveOf(p.dial?.screen) && !p.dial?.plugin) shown.push([liveOf(p.dial.screen)[0], p.dial.zone]);
+  const zones = [...new Set(shown.filter(([n, z]) => n === 'clock' && z).map(([, z]) => z))];
+  const wants = (n) => shown.some(([k]) => k === n);
+  const extra = { ...(S.extra || {}) };
+  const w = S.doc.weather;
+  await Promise.all([
+    zones.length ? MH.call('zoneTimes', { zones }).then((r) => { extra.zones = r; }).catch(() => {}) : null,
+    wants('cpu_temp') || wants('gpu_temp') ? MH.call('temps').then((r) => { extra.temps = r; }).catch(() => {}) : null,
+    wants('weather') && w?.place ? MH.call('weather', { place: w.place, fahrenheit: w.units === 'fahrenheit' }).then((r) => { extra.weather = r; }).catch(() => {}) : null,
+  ]);
+  S.extra = extra;
+  refreshLive();
+}
+setInterval(refreshExtra, 2000);
 
 
 /** Light up what was pressed or turned on the hub. */
@@ -499,6 +539,7 @@ function describeAction(a) {
   if (a.hub_brightness !== undefined) return `Hub screens ${a.hub_brightness > 0 ? '+' : ''}${a.hub_brightness} %`;
   if (a.game_keys !== undefined) return a.game_keys ? `Game: ${a.game_keys}` : 'Game hotkey';
   if (a.seek !== undefined) return `Seek ${a.seek > 0 ? '+' : ''}${a.seek} s`;
+  if (a.timer !== undefined) return a.timer === 'stop' ? 'Stop the timer' : `Timer ${a.timer} min`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   return '…';
 }
@@ -727,7 +768,7 @@ function renderStage() {
       ondragleave: (e) => e.currentTarget.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from !== null && from !== i) swapKeys(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
-      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0] }, liveKeyKids(liveOf(k.show)[0]))
+      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, k.label).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': k.label || null }, liveKeyKids(liveOf(k.show)[0], k.zone, k.label))
       : (k?.label ? h('span', { class: 'label' }, k.label) : null)));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
@@ -746,7 +787,7 @@ function renderStage() {
     dialFace = [dialPlugin?.action.icon ? h('img', { class: 'dial-icon', src: dialPlugin.action.icon, alt: '' }) : null,
       h('div', { class: 'vol' }, h('small', null, dialPlugin?.action.name || 'Plugin missing'))];
   } else if (dialLive) {
-    dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0] }, liveDialKids(dialLive[0]));
+    dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0], 'data-zone': P().dial?.zone || null }, liveDialKids(dialLive[0], P().dial?.zone));
   } else if (dial.screen) {
     dialFace = null;
   } else {
@@ -965,6 +1006,7 @@ function defaultAction(t) {
     case 'input': return { input: 'next' };
     case 'game_keys': return { game_keys: '' };
     case 'seek': return { seek: 10 };
+    case 'timer': return { timer: 25 };
     case 'brightness': return { brightness: 10 };
     case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
@@ -1120,6 +1162,18 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
         oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) set({ hub_brightness: n }, false, tag); },
       })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
     hint(`${turning ? 'Each notch makes' : 'Makes'} the keypad and dial screens brighter (negative: darker), over what the profile sets, until MisterHUB stops.`));
+  } else if (t === 'timer') {
+    const stop = a.timer === 'stop';
+    kids.push(h('div', { class: 'field' }, seg([['start', 'Start / pause'], ['stop', 'Stop']], stop ? 'stop' : 'start',
+      (v) => set({ timer: v === 'stop' ? 'stop' : 25 }, true))));
+    if (!stop) {
+      kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+        h('div', { class: 'grow' }, h('input', {
+          type: 'number', min: 1, max: 1440, step: 1, value: a.timer, 'aria-label': 'Timer minutes',
+          oninput: (e) => { const n = Math.round(Number(e.target.value)); if (n >= 1 && n <= 1440) set({ timer: n }, false, tag); },
+        })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'minutes'))),
+      hint('Starts a countdown, or pauses and resumes the one going. Show it with the Timer reading.'));
+    } else kids.push(hint('Clears the countdown.'));
   } else if (t === 'output' || t === 'input') {
     kids.push(deviceField(t, a[t], (v) => set({ [t]: v }, true)));
   } else if (t === 'wait') {
@@ -1342,7 +1396,12 @@ function keyPanel(i) {
     k.plugin ? null : section('Face',
       field('Shows', seg([['label', 'Label and picture'], ['live', 'Live reading']], k.show ? 'live' : 'label',
         (m) => edit((kk) => setOrDel(kk, 'show', m === 'live' ? (kk.show || 'clock') : undefined)))),
-      k.show ? liveField(liveOf(k.show)?.[0] ?? 'clock', (v) => edit((kk) => { kk.show = v; })) : null,
+      k.show ? liveField(liveOf(k.show)?.[0] ?? 'clock', (v) => edit((kk) => { kk.show = v; if (v !== 'clock') delete kk.zone; }),
+        k.zone, (z) => edit((kk) => setOrDel(kk, 'zone', z))) : null,
+      k.show && k.zone ? field('Place name', h('input', {
+        type: 'text', value: k.label || '', placeholder: k.zone.replace(/ Standard Time$/, ''), 'aria-label': 'Place name',
+        oninput: (e) => edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`),
+      })) : null,
       k.show ? null : field('Label', h('textarea', {
         rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Label',
         oninput: (e) => {
@@ -1470,10 +1529,11 @@ function copyKeysFrom(name) {
   toast(`Keys copied from “${name}”. Undo (Ctrl+Z) puts these back.`);
 }
 
-/** Picks a live reading. */
-function liveField(value, set) {
+/** Picks a live reading; a clock can be set to another time zone (`zone`, `setZone`). */
+function liveField(value, set, zone, setZone) {
   return [field('Reading', h('select', { 'aria-label': 'Live reading', onchange: (e) => set(e.target.value) },
     LIVE.map(([v, label]) => h('option', { value: v, selected: v === value }, label)))),
+  value === 'clock' && setZone ? zoneField(zone, setZone) : null,
   hint({
     clock: 'The time and date, the way Windows shows them.',
     volume: 'The master volume, with a bar for the level.',
@@ -1483,7 +1543,24 @@ function liveField(value, set) {
     gpu: 'How busy the graphics card is.',
     now_playing: 'The cover of what is playing in any app that shows in Windows’ media controls, or its title.',
     mic: 'The default microphone’s level, dimmed with MIC OFF while it’s muted.',
+    timer: 'The countdown a Timer action starts. It says DONE for a minute when the time is up.',
+    weather: 'The temperature and sky now at the place set under General, from Open-Meteo.',
+    cpu_temp: 'Needs LibreHardwareMonitor running with its web server on (Options > Remote Web Server > Run).',
+    gpu_temp: 'From LibreHardwareMonitor\u2019s web server, or for an NVIDIA card from its own driver.',
   }[value] || '')];
+}
+
+/** A Windows time zone for a clock, or this PC's own. The list comes from Windows. */
+function zoneField(zone, set) {
+  if (!S.zones) {
+    S.zones = [];
+    MH.call('timeZones').then((list) => { S.zones = list || []; if (!busy()) renderPanel(); }).catch(() => {});
+  }
+  const options = [['', 'This PC\u2019s time zone'], ...S.zones.map((z) => [z.key, z.name])];
+  if (zone && !S.zones.some((z) => z.key === zone)) options.push([zone, zone]);
+  return [field('Time zone', h('select', { 'aria-label': 'Time zone', onchange: (e) => set(e.target.value || undefined) },
+    options.map(([v, label]) => h('option', { value: v, selected: v === (zone || '') }, label)))),
+  zone ? hint('The key\u2019s label, if it has one, names the place under the time.') : null];
 }
 
 function keypadPanel() {
@@ -1527,7 +1604,8 @@ function dialPanel() {
           if (picked) edit((o) => { o.screen = picked; });
         } else edit((o) => setOrDel(o, 'screen', k === 'live' ? 'volume' : undefined));
       })),
-      screenKind === 'live' && !dial.plugin ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; })) : null,
+      screenKind === 'live' && !dial.plugin ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; if (v !== 'clock') delete o.zone; }),
+        dial.zone, (z) => edit((o) => setOrDel(o, 'zone', z))) : null,
       screenKind === 'image' && !dial.plugin ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
       levelField({ label: 'Brightness', value: dial.backlight, def: 'unchanged', tag: 'dial:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) })),
   ];
@@ -1770,6 +1848,17 @@ function generalPanel() {
           },
         })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms')));
     }), hint('For keys, knobs and the dial with something set for a hold or a double press. Empty means the usual time.')),
+    section('Weather',
+      field('Place', h('input', {
+        type: 'text', value: S.doc.weather?.place || '', placeholder: 'Berlin, or 52.52, 13.41', 'aria-label': 'Weather place',
+        oninput: (e) => commit((d) => {
+          const v = e.target.value.trim();
+          if (v) { d.weather ||= {}; d.weather.place = v; } else delete d.weather;
+        }, { panel: false, tag: 'weather:place' }),
+      })),
+      S.doc.weather?.place ? field('Units', seg([['celsius', '\u00b0C'], ['fahrenheit', '\u00b0F']], S.doc.weather.units || 'celsius',
+        (u) => commit((d) => { setOrDel(d.weather, 'units', u === 'fahrenheit' ? u : undefined); }, { panel: true }))) : null,
+      hint('For Weather tiles. The place goes to Open-Meteo (open-meteo.com, no account needed), which finds it and sends back the weather every ten minutes while a tile shows it.')),
     section('Key labels', imageField({
       label: 'Font', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),

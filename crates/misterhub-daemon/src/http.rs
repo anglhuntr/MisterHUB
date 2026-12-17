@@ -1,0 +1,134 @@
+//! A plain HTTP(S) GET through Windows' own WinHTTP, which follows the system's proxy settings
+//! and needs nothing shipped with MisterHUB.
+
+use std::time::Duration;
+
+use anyhow::{Context, anyhow, bail};
+use windows::Win32::Networking::WinHttp::{
+    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
+    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+/// Bodies larger than this are refused.
+const MAX_BODY: usize = 4 << 20;
+
+/// A WinHTTP handle, closed when dropped.
+struct Handle(*mut core::ffi::c_void);
+
+impl Handle {
+    fn new(h: *mut core::ffi::c_void, what: &str) -> anyhow::Result<Self> {
+        if h.is_null() {
+            Err(anyhow!("{what}: {}", windows::core::Error::from_thread()))
+        } else {
+            Ok(Self(h))
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+
+/// GET `url` and return its body as text. Anything but a 200 answer is an error.
+pub fn get(url: &str, timeout: Duration) -> anyhow::Result<String> {
+    let wide: Vec<u16> = url.encode_utf16().collect();
+    let mut parts = URL_COMPONENTS {
+        dwStructSize: size_of::<URL_COMPONENTS>() as u32,
+        // -1 asks for each part to be pointed out within the URL.
+        dwHostNameLength: u32::MAX,
+        dwUrlPathLength: u32::MAX,
+        dwExtraInfoLength: u32::MAX,
+        dwSchemeLength: u32::MAX,
+        ..Default::default()
+    };
+    unsafe { WinHttpCrackUrl(&wide, 0, &mut parts) }.with_context(|| format!("reading {url}"))?;
+    let slice = |p: windows::core::PWSTR, n: u32| unsafe {
+        String::from_utf16_lossy(std::slice::from_raw_parts(p.0, n as usize))
+    };
+    let host_name = slice(parts.lpszHostName, parts.dwHostNameLength);
+    let host = HSTRING::from(host_name.as_str());
+    let path = HSTRING::from(
+        slice(parts.lpszUrlPath, parts.dwUrlPathLength)
+            + &slice(parts.lpszExtraInfo, parts.dwExtraInfoLength),
+    );
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    unsafe {
+        let session = Handle::new(
+            WinHttpOpen(
+                w!("MisterHUB"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ),
+            "starting WinHTTP",
+        )?;
+        WinHttpSetTimeouts(session.0, ms, ms, ms, ms)?;
+        let connection = Handle::new(
+            WinHttpConnect(session.0, &host, parts.nPort, 0),
+            "connecting",
+        )?;
+        let flags = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = Handle::new(
+            WinHttpOpenRequest(
+                connection.0,
+                w!("GET"),
+                &path,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            ),
+            "opening the request",
+        )?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0).context("sending the request")?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).context("waiting for an answer")?;
+        let mut status = 0u32;
+        let mut len = size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut _),
+            &mut len,
+            std::ptr::null_mut(),
+        )?;
+        if status != 200 {
+            bail!("{host_name} answered {status}");
+        }
+        let mut body = Vec::new();
+        loop {
+            let mut available = 0u32;
+            WinHttpQueryDataAvailable(request.0, &mut available)?;
+            if available == 0 {
+                break;
+            }
+            let start = body.len();
+            body.resize(start + available as usize, 0);
+            let mut read = 0u32;
+            WinHttpReadData(
+                request.0,
+                body[start..].as_mut_ptr().cast(),
+                available,
+                &mut read,
+            )?;
+            body.truncate(start + read as usize);
+            if body.len() > MAX_BODY {
+                bail!("{host_name} sent more than expected");
+            }
+        }
+        String::from_utf8(body).context("the answer isn't text")
+    }
+}

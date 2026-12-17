@@ -29,7 +29,26 @@ pub struct Config {
     /// How the hub sits. Standing up, key and dial pictures are turned to read upright.
     #[serde(default)]
     pub orientation: Orientation,
+    /// Where the weather tiles show the weather for.
+    pub weather: Option<Weather>,
     pub profiles: Vec<Profile>,
+}
+
+/// `[weather]`: `place = "Berlin"` (or `"52.52, 13.41"`), and `units = "fahrenheit"` for °F.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weather {
+    pub place: String,
+    #[serde(default)]
+    pub units: Units,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Units {
+    #[default]
+    Celsius,
+    Fahrenheit,
 }
 
 /// `orientation = "horizontal"` (lying flat, the default) or `"vertical"` (standing up, turned a
@@ -288,6 +307,9 @@ pub struct KeyBinding {
     pub show: Option<Live>,
     /// A Stream Deck plugin's action, which then gets the presses and draws the key.
     pub plugin: Option<PluginAction>,
+    /// For a clock: a Windows time zone, e.g. `zone = "Tokyo Standard Time"`. The key's
+    /// label, if it has one, then names the place under the time.
+    pub zone: Option<String>,
     /// A second state: each short press runs the action of the state the key is in, then
     /// switches to the other one, which the key then looks like.
     pub toggle: Option<KeyToggle>,
@@ -322,6 +344,8 @@ pub struct PluginAction {
 pub struct Dial {
     pub backlight: Option<u8>,
     pub screen: Option<Screen>,
+    /// For a clock on the screen: a Windows time zone, e.g. `zone = "Tokyo Standard Time"`.
+    pub zone: Option<String>,
     pub turn: Option<Turn>,
     pub press: Option<Action>,
     pub hold: Option<Action>,
@@ -432,10 +456,18 @@ pub enum Live {
     NowPlaying,
     /// The default microphone's level, and whether it's muted.
     Mic,
+    /// The countdown the `timer` action starts.
+    Timer,
+    /// The weather now at the `[weather]` place.
+    Weather,
+    /// The CPU's temperature (from LibreHardwareMonitor).
+    CpuTemp,
+    /// The graphics card's temperature (LibreHardwareMonitor, or NVIDIA's own tool).
+    GpuTemp,
 }
 
 impl Live {
-    pub const ALL: [Live; 8] = [
+    pub const ALL: [Live; 12] = [
         Live::Clock,
         Live::Volume,
         Live::AppVolume,
@@ -444,6 +476,10 @@ impl Live {
         Live::Gpu,
         Live::NowPlaying,
         Live::Mic,
+        Live::Timer,
+        Live::Weather,
+        Live::CpuTemp,
+        Live::GpuTemp,
     ];
 
     pub fn name(self) -> &'static str {
@@ -456,6 +492,10 @@ impl Live {
             Live::Gpu => "gpu",
             Live::NowPlaying => "now_playing",
             Live::Mic => "mic",
+            Live::Timer => "timer",
+            Live::Weather => "weather",
+            Live::CpuTemp => "cpu_temp",
+            Live::GpuTemp => "gpu_temp",
         }
     }
 
@@ -533,6 +573,9 @@ pub enum Action {
     GameKeys(String),
     /// Seek in what's playing by this many seconds (negated anticlockwise).
     Seek(i32),
+    /// A countdown: `timer = 25` starts 25 minutes, or pauses or resumes the one going;
+    /// `timer = "stop"` clears it.
+    Timer(Timer),
     /// Switch the state of a toggle key (made on loading, not written in a config).
     #[serde(skip)]
     Toggle(u8),
@@ -542,6 +585,19 @@ pub enum Action {
     /// Make the hub's screens (the keypad and the dial) brighter by this many percent
     /// (negated anticlockwise), until MisterHUB stops.
     HubBrightness(i32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Timer {
+    Minutes(u32),
+    Do(TimerDo),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerDo {
+    Stop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -792,6 +848,11 @@ impl Config {
         {
             bail!("timing.hold_ms {ms} is outside {:?}", Timing::HOLD_RANGE);
         }
+        if let Some(w) = &self.weather
+            && w.place.trim().is_empty()
+        {
+            bail!("[weather] needs a place");
+        }
         if let Some(port) = self.api.port
             && port < 1024
         {
@@ -889,6 +950,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
             crate::actions::parse_combo(combo)?;
         }
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
+        Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
+            return Err(format!("a timer of {m} minutes: use 1 to 1440"));
+        }
         _ => {}
     }
     Ok(())
@@ -1047,6 +1111,49 @@ mod tests {
     }
 
     #[test]
+    fn timer_weather_and_zones() {
+        let cfg = Config::parse(
+            r#"
+            [weather]
+            place = "Berlin"
+            units = "fahrenheit"
+            [[profiles]]
+            name = "a"
+            [[profiles.keys]]
+            key = 0
+            show = "clock"
+            zone = "Tokyo Standard Time"
+            label = "Tokyo"
+            [[profiles.keys]]
+            key = 1
+            show = "timer"
+            action = { timer = 25 }
+            hold = { timer = "stop" }
+            [profiles.dial]
+            screen = "weather"
+            "#,
+        )
+        .unwrap();
+        let p = &cfg.profiles[0];
+        assert_eq!(
+            p.key(0).unwrap().zone.as_deref(),
+            Some("Tokyo Standard Time")
+        );
+        assert_eq!(
+            p.key(1).unwrap().action,
+            Some(Action::Timer(Timer::Minutes(25)))
+        );
+        assert_eq!(
+            p.key(1).unwrap().hold,
+            Some(Action::Timer(Timer::Do(TimerDo::Stop)))
+        );
+        assert_eq!(p.dial.screen, Some(Screen::Live(Live::Weather)));
+        assert_eq!(cfg.weather.as_ref().unwrap().units, Units::Fahrenheit);
+        let long = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ timer = 0 }";
+        assert!(Config::parse(long).is_err());
+    }
+
+    #[test]
     fn brightness() {
         let cfg = Config::parse(
             r#"
@@ -1114,7 +1221,7 @@ mod tests {
             Turn::Same(Action::AppVolume(AppVolume::Front(3))).action(false),
             Action::AppVolume(AppVolume::Front(-3))
         );
-        let bad = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\nshow='weather'";
+        let bad = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\nshow='rainfall'";
         let e = format!("{:#}", Config::parse(bad).unwrap_err());
         assert!(e.contains("now_playing"), "{e}");
         let path = "[[profiles]]\nname='a'\n[profiles.dial]\nscreen='pics/dial.png'";

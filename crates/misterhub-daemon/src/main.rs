@@ -16,6 +16,7 @@ mod config;
 mod foreground;
 mod gestures;
 mod guard;
+mod http;
 mod live;
 mod logging;
 mod mcp;
@@ -24,8 +25,10 @@ mod power;
 mod render;
 mod service;
 mod settings;
+mod temps;
 mod tray;
 mod volume;
+mod weather;
 
 use std::path::PathBuf;
 use std::sync::Arc;

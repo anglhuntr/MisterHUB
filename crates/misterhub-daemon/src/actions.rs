@@ -143,8 +143,8 @@ impl Runner {
                 game_chord(&keys)?;
             }
             Action::Seek(secs) => crate::live::seek(*secs)?,
-            // The service switches toggle keys itself.
-            Action::Toggle(_) => {}
+            // The service switches toggle keys and runs the timer itself.
+            Action::Toggle(_) | Action::Timer(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
             Action::Output(want) | Action::Input(want) => {
                 let input = matches!(action, Action::Input(_));
