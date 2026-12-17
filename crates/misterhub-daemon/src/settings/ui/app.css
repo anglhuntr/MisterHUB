@@ -365,6 +365,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .menu button { display: flex; width: 100%; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; }
 .menu button:hover { background: var(--card-2); }
 .menu button.danger { color: var(--bad); }
+.menu .shortcut { margin-left: auto; padding-left: 18px; color: var(--text-2); font-size: 12px; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 2px; }
 
 .modal-back { position: fixed; inset: 0; z-index: 60; background: rgba(5, 5, 8, 0.6); display: grid; place-items: center; }
@@ -410,6 +411,8 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .vol.dim, .label.live.dim { opacity: 0.55; }
 .key.pressed, .dial-ring.pressed, .knob.pressed { box-shadow: 0 0 0 3px var(--accent), 0 0 18px var(--accent); filter: brightness(1.3); }
 .key.pressed { transform: scale(0.95); }
+.key.drop { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.key[draggable] { cursor: grab; }
 .turned { animation: turned 0.35s ease-out; }
 @keyframes turned {
   0% { box-shadow: 0 0 0 3px var(--accent), 0 0 18px var(--accent); }

@@ -96,6 +96,8 @@ const S = {
   live: null,              // the latest readings, from the settings window (null until read)
   held: new Set(),         // keys held down on the hub now
   down: new Set(),         // 'dial', 'knob:left'… pushed down on the hub now
+  clip: null,              // a key copied here (without its place), to paste on another
+  drag: null,              // the key being dragged on the board
 };
 
 const P = () => S.doc.profiles[S.p];
@@ -698,6 +700,13 @@ function renderStage() {
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null },
       title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}`,
       onclick: () => select({ t: 'key', i }),
+      oncontextmenu: (e) => { e.preventDefault(); select({ t: 'key', i }); keyMenu(i, { left: e.clientX, bottom: e.clientY }); },
+      draggable: 'true',
+      ondragstart: (e) => { S.drag = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', `key ${i + 1}`); },
+      ondragend: () => { S.drag = null; document.querySelectorAll('.key.drop').forEach((el) => el.classList.remove('drop')); },
+      ondragover: (e) => { if (S.drag !== null && S.drag !== i) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
+      ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+      ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from !== null && from !== i) swapKeys(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
       ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0] }, liveKeyKids(liveOf(k.show)[0]))
       : (k?.label ? h('span', { class: 'label' }, k.label) : null)));
@@ -1255,6 +1264,79 @@ function keyPanel(i) {
   ];
 }
 
+/* ------------------------------------------------------------------ copying keys */
+
+/** What a key shows, as opposed to what it does. */
+const LOOK = ['label', 'color', 'text_color', 'image', 'show'];
+
+/** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
+function keyCopy(k) {
+  const c = clone(k);
+  delete c.key;
+  if (c.plugin) c.plugin.id = newId();
+  return c;
+}
+
+function copyKey(i) {
+  const k = keyOf(P(), i);
+  if (!k) { toast('This key does nothing yet: there is nothing to copy.'); return false; }
+  S.clip = keyCopy(k);
+  toast(`Key ${i + 1} copied.`);
+  return true;
+}
+
+function pasteKey(i, lookOnly = false) {
+  if (!S.clip) { toast('Copy a key first (right-click it, or Ctrl+C).'); return; }
+  const from = keyCopy(S.clip);
+  commit(() => {
+    const p = P();
+    if (lookOnly) {
+      const k = keyEnsure(p, i);
+      for (const f of LOOK) setOrDel(k, f, from[f]);
+    } else {
+      p.keys = (p.keys || []).filter((x) => x.key !== i);
+      p.keys.push({ key: i, ...from });
+    }
+  }, { panel: true });
+}
+
+function clearKey(i) {
+  commit(() => { const p = P(); p.keys = (p.keys || []).filter((x) => x.key !== i); }, { panel: true });
+}
+
+/** Swap two keys (dragging one onto the other); onto an empty key, that's a move. */
+function swapKeys(a, b) {
+  commit(() => {
+    for (const k of P().keys || []) {
+      if (k.key === a) k.key = b;
+      else if (k.key === b) k.key = a;
+    }
+  }, { panel: true });
+  select({ t: 'key', i: b });
+}
+
+function keyMenu(i, anchor) {
+  const has = !!keyOf(P(), i);
+  showMenu(anchor, [
+    ['Copy\tCtrl+C', () => copyKey(i)],
+    ['Cut\tCtrl+X', () => { if (copyKey(i)) clearKey(i); }],
+    ...(S.clip ? [['Paste\tCtrl+V', () => pasteKey(i)], ['Paste look only\tCtrl+Shift+V', () => pasteKey(i, true)]] : []),
+    ...(has ? ['-', ['Clear\tDelete', () => clearKey(i), 'danger']] : []),
+  ]);
+}
+
+/** Replace every key of this profile with another profile's. */
+function copyKeysFrom(name) {
+  const src = S.doc.profiles.find((q) => q.name === name);
+  if (!src) return;
+  commit(() => {
+    const p = P();
+    p.keys = (src.keys || []).map((k) => ({ key: k.key, ...keyCopy(k) }));
+    if (src.keypad) p.keypad = clone(src.keypad); else delete p.keypad;
+  }, { panel: true });
+  toast(`Keys copied from “${name}”. Undo (Ctrl+Z) puts these back.`);
+}
+
 /** Picks a live reading. */
 function liveField(value, set) {
   return [field('Reading', h('select', { 'aria-label': 'Live reading', onchange: (e) => set(e.target.value) },
@@ -1468,6 +1550,13 @@ function profilePanel() {
       Object.keys(KNOBS).map((k) => h('div', null, h('b', null, `${KNOBS[k]}: `), p.knobs?.[k]?.turn || p.knobs?.[k]?.press ? 'set' : 'nothing')),
       h('div', null, h('b', null, 'Lighting: '), p.lighting ? 'its own' : 'shared')),
     hint('Click a key, knob, wheel or the dial on the left to set what it does.')),
+    S.doc.profiles.length > 1 ? section('Keys',
+      field('Copy every key from', h('select', {
+        'aria-label': 'Copy every key from',
+        onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v) copyKeysFrom(v); },
+      }, h('option', { value: '' }, 'Pick a profile…'),
+      S.doc.profiles.filter((q) => q !== p).map((q) => h('option', { value: q.name }, q.name)))),
+      hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     h('div', { class: 'row' },
       h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),
@@ -1762,12 +1851,14 @@ function addProfileMenu(anchor) {
 function showMenu(anchor, items) {
   const menu = $('#menu');
   menu.replaceChildren(...items.map((it) => (it === '-' ? h('hr')
-    : h('button', { role: 'menuitem', class: it[2] || '', onclick: () => { hideMenu(); it[1](); } }, it[0]))));
+    : h('button', { role: 'menuitem', class: it[2] || '', onclick: () => { hideMenu(); it[1](); } },
+      it[0].split('\t')[0], it[0].includes('\t') ? h('span', { class: 'shortcut' }, it[0].split('\t')[1]) : null))));
   menu.hidden = false;
-  const r = anchor.getBoundingClientRect();
+  // An element, or a point such as where the mouse was right-clicked.
+  const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor;
   const w = menu.offsetWidth;
   menu.style.left = `${Math.min(Math.max(8, r.left), window.innerWidth - w - 8)}px`;
-  menu.style.top = `${r.bottom + 6}px`;
+  menu.style.top = `${Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8)}px`;
   menu.querySelector('button')?.focus();
 }
 function hideMenu() { $('#menu').hidden = true; }
@@ -1864,6 +1955,14 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (e.ctrlKey && k === 's') { e.preventDefault(); save(); }
   else if (e.ctrlKey && !inText && (k === 'z' || k === 'y')) { e.preventDefault(); undo(k === 'z' && !e.shiftKey); }
+  else if (e.key === 'Escape' && !$('#menu').hidden) hideMenu();
+  else if (S.sel.t === 'key' && !inText && !e.target.matches?.('select, input')) {
+    const i = S.sel.i;
+    if (e.ctrlKey && k === 'c') { e.preventDefault(); copyKey(i); }
+    else if (e.ctrlKey && k === 'x') { e.preventDefault(); if (copyKey(i)) clearKey(i); }
+    else if (e.ctrlKey && k === 'v') { e.preventDefault(); pasteKey(i, e.shiftKey); }
+    else if (e.key === 'Delete' && keyOf(P(), i)) { e.preventDefault(); clearKey(i); }
+  }
   else if (e.key === 'Escape') { if (!$('#menu').hidden) hideMenu(); }
 }, true);
 
