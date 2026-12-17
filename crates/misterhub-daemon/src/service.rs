@@ -375,6 +375,10 @@ impl Service {
         }
 
         self.api = None;
+        // Settings windows close with MisterHUB.
+        if let Some(w) = &self.watchers {
+            w.quit();
+        }
         if self.asleep {
             // Windows is going away: leave the hub dark rather than lit by its own firmware.
             log!("stopping; the hub stays dark");

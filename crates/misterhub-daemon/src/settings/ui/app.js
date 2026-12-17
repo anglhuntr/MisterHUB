@@ -342,7 +342,14 @@ setInterval(refreshExtra, 2000);
 
 
 /** Light up what was pressed or turned on the hub. */
+/** MisterHUB is quitting: save what can be saved, and close with it. */
+async function closeWithHub() {
+  if (dirty() && !problems().length) await save(false, true).catch(() => {});
+  MH.send('close');
+}
+
 function showInput(e) {
+  if (e.t === 'quit') { closeWithHub(); return; }
   const flash = (el) => {
     if (!el) return;
     el.classList.remove('turned');

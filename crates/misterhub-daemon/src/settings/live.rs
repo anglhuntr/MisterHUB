@@ -134,6 +134,15 @@ fn presses(proxy: EventLoopProxy<UserEvent>) {
                 let Ok(msg) = serde_json::from_str::<Json>(&line) else {
                     continue;
                 };
+                if msg["t"] == "quit" {
+                    // MisterHUB is quitting: the page saves what it can and closes. Should it
+                    // not manage to, the window goes anyway.
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_secs(4));
+                        log!("settings: closing with MisterHUB");
+                        std::process::exit(0);
+                    });
+                }
                 if proxy.send_event(UserEvent::Input(msg)).is_err() {
                     return;
                 }
@@ -192,6 +201,17 @@ impl Watchers {
         if let Some(msg) = event_json(e) {
             self.send(msg);
         }
+    }
+
+    /// MisterHUB is quitting: tell every window, and wait until they've been told, so they
+    /// close with it.
+    pub fn quit(&self) {
+        let line = json!({ "t": "quit" }).to_string();
+        let mut pipes = self.pipes.lock().unwrap_or_else(|e| e.into_inner());
+        for p in pipes.iter_mut() {
+            let _ = writeln!(p, "{line}").and_then(|()| p.flush());
+        }
+        pipes.clear();
     }
 
     /// The hub went over to another profile: the windows show that one.
@@ -549,5 +569,9 @@ mod tests {
         }
         assert!(sent);
         assert_eq!(got.recv_timeout(Duration::from_secs(5)).unwrap(), ask);
+        // When MisterHUB quits, the window hears it at once.
+        w.quit();
+        assert_eq!(next(), json!({ "t": "quit" }));
+        assert!(w.pipes.lock().unwrap().is_empty());
     }
 }
