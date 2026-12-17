@@ -236,6 +236,7 @@ impl State {
         }
         let result = match cmd {
             "load" => self.load(),
+            "notice" => Ok(json!(live::notice())),
             "theme" => {
                 let choice = ThemeChoice::in_text(&format!("theme = {}", args["theme"]));
                 window.set_theme(window_theme(choice));

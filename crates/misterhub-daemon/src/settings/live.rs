@@ -134,6 +134,12 @@ fn presses(proxy: EventLoopProxy<UserEvent>) {
                 let Ok(msg) = serde_json::from_str::<Json>(&line) else {
                     continue;
                 };
+                if msg["t"] == "notice" {
+                    // Kept for the page to ask for: this comes as soon as the window connects,
+                    // which can be before the page is there to hear it.
+                    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) =
+                        msg["text"].as_str().map(str::to_owned);
+                }
                 if msg["t"] == "quit" {
                     // MisterHUB is quitting: the page saves what it can and closes. Should it
                     // not manage to, the window goes anyway.
@@ -150,6 +156,14 @@ fn presses(proxy: EventLoopProxy<UserEvent>) {
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+}
+
+/// What MisterHUB last said the window should show about the hub (see [`Watchers::notice`]).
+static NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// The notice about the hub that holds now, for the page when it loads.
+pub fn notice() -> Option<String> {
+    NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 type Pipes = Arc<Mutex<Vec<std::fs::File>>>;

@@ -2824,6 +2824,8 @@ async function load() {
   S.p = i >= 0 ? i : 0;
   if (S.sel.t === 'key' || S.sel.t === 'general' || S.sel.t === 'lighting') { /* keep */ } else S.sel = { t: 'profile' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
+  // Something MisterHUB said about the hub before the page was there to hear it.
+  if (!r.problem) MH.call('notice').then((t) => { if (t) banner(t, 'info'); }).catch(() => {});
   renderAll();
 }
 
