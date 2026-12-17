@@ -557,6 +557,31 @@ function describeAction(a) {
   return '…';
 }
 
+/** A few words for what turning a knob or wheel does, to name it on the board. */
+function turnName(b) {
+  if (b?.plugin) return pluginAction(b.plugin.action)?.action.name || 'Plugin';
+  const t = b?.turn;
+  if (!t) return b?.press ? describeAction(b.press) : null;
+  if (t.clockwise || t.anticlockwise) {
+    const c = t.clockwise, a = t.anticlockwise;
+    if (c?.keys === 'ctrl+tab' && a?.keys === 'ctrl+shift+tab') return 'Tabs';
+    if (c?.keys === 'ctrl+y' && a?.keys === 'ctrl+z') return 'Undo / redo';
+    if (c?.keys === 'ctrl+=' && a?.keys === 'ctrl+-') return 'Zoom';
+    return c ? describeAction(c) : describeAction(a);
+  }
+  if (t.volume !== undefined) return 'Volume';
+  if (t.scroll !== undefined) return 'Scroll';
+  if (t.app_volume !== undefined) {
+    const app = typeof t.app_volume === 'object' ? t.app_volume.app : null;
+    return app ? `${app[0].toUpperCase()}${app.slice(1)} volume` : 'App volume';
+  }
+  if (t.mic !== undefined) return 'Mic level';
+  if (t.seek !== undefined) return 'Seek';
+  if (t.brightness !== undefined) return 'Brightness';
+  if (t.hub_brightness !== undefined) return 'Hub screens';
+  return describeAction(t);
+}
+
 /* ------------------------------------------------------------------ top bar */
 
 function renderTop() {
@@ -828,7 +853,8 @@ function renderStage() {
         style: { left: `${x}px`, top: `${y}px`, background: 'var(--led)', ...look.style },
         title: KNOBS[pos], onclick: () => select({ t: 'knob', pos }),
       }),
-      h('div', { class: 'knob-name', style: { left: `${x - 6}px`, top: `${y + 80}px` } }, pos[0].toUpperCase() + pos.slice(1)),
+      h('div', { class: 'knob-name', title: KNOBS[pos], style: { left: `${x - 6}px`, top: `${y + 80}px` } },
+        turnName(p.knobs?.[pos]) || pos[0].toUpperCase() + pos.slice(1)),
     ];
   });
   const knobsCard = card('knobs', 'Knobs', at.knobs, knobs,
@@ -838,7 +864,7 @@ function renderStage() {
     class: `wheel${isSel('wheel', 'side', side) ? ' sel-ring' : ''}`, 'data-ctl': `wheel:${side}`,
     style: { left: `${a}px`, width: `${b - a}px` },
     title: WHEELS[side], onclick: () => select({ t: 'wheel', side }),
-  }, h('span', null, side === 'left' ? 'Left' : 'Right')));
+  }, h('span', null, turnName(p.wheels?.[side]) || (side === 'left' ? 'Left' : 'Right'))));
   const rollerCard = card('roller', 'Scroll wheels', at.roller, wheels);
 
   const plate = L.plate;
