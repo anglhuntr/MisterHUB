@@ -32,6 +32,8 @@ pub struct Config {
     pub orientation: Orientation,
     /// Where the weather tiles show the weather for.
     pub weather: Option<Weather>,
+    /// What the keypad and dial screens do when the hub is left alone a while.
+    pub screensaver: Option<Screensaver>,
     /// LEDs that show what's going on, over the profiles' lighting. For each LED module the
     /// first that applies wins.
     #[serde(default)]
@@ -106,6 +108,43 @@ pub enum Level {
 pub enum Follow {
     Volume,
     Mic,
+}
+
+/// `[screensaver]`: after `after` minutes with no touch on the hub, the keypad and dial screens
+/// go `off`, `dim`, or show a `clock` or a `picture`. The next touch only brings them back.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screensaver {
+    #[serde(default = "Screensaver::default_after")]
+    pub after: u16,
+    #[serde(default)]
+    pub show: SaverShow,
+    /// The screens' brightness meanwhile: for `dim` 10 when left out, otherwise the profile's.
+    pub brightness: Option<u8>,
+    /// For `picture`: on the dial (a GIF plays) and across the keys.
+    pub image: Option<PathBuf>,
+}
+
+impl Screensaver {
+    pub const AFTER_RANGE: std::ops::RangeInclusive<u16> = 1..=240;
+
+    fn default_after() -> u16 {
+        10
+    }
+
+    pub fn after(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.after) * 60)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaverShow {
+    #[default]
+    Dim,
+    Off,
+    Clock,
+    Picture,
 }
 
 /// `[weather]`: `place = "Berlin"` (or `"52.52, 13.41"`), and `units = "fahrenheit"` for °F.
@@ -933,6 +972,9 @@ impl Config {
         if let Some(f) = &mut self.font {
             fix(f);
         }
+        if let Some(i) = self.screensaver.as_mut().and_then(|s| s.image.as_mut()) {
+            fix(i);
+        }
         for p in &mut self.profiles {
             if let Some(s) = &mut p.keypad.screen {
                 fix(s);
@@ -1045,6 +1087,23 @@ impl Config {
             && w.place.trim().is_empty()
         {
             bail!("[weather] needs a place");
+        }
+        if let Some(s) = &self.screensaver {
+            if !Screensaver::AFTER_RANGE.contains(&s.after) {
+                bail!(
+                    "screensaver.after {} is outside {:?} minutes",
+                    s.after,
+                    Screensaver::AFTER_RANGE
+                );
+            }
+            if let Some(b) = s.brightness
+                && b > 100
+            {
+                bail!("screensaver.brightness {b} is over 100");
+            }
+            if s.show == SaverShow::Picture && s.image.is_none() {
+                bail!("a picture screensaver needs an image");
+            }
         }
         for (i, s) in self.status_lights.iter().enumerate() {
             if let Some(Level::Fixed(l)) = s.brightness
@@ -1276,6 +1335,27 @@ mod tests {
         );
         let blank = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ input = ' ' }";
         assert!(Config::parse(blank).is_err());
+    }
+
+    #[test]
+    fn screensavers_read_and_check() {
+        let with = |s: &str| Config::parse(&format!("{s}\n[[profiles]]\nname='a'"));
+        let s = with("[screensaver]").unwrap().screensaver.unwrap();
+        assert_eq!((s.after, s.show, s.brightness), (10, SaverShow::Dim, None));
+        let s = with("[screensaver]\nafter = 3\nshow = 'clock'\nbrightness = 40")
+            .unwrap()
+            .screensaver
+            .unwrap();
+        assert_eq!(
+            (s.after, s.show, s.brightness),
+            (3, SaverShow::Clock, Some(40))
+        );
+        assert_eq!(s.after(), std::time::Duration::from_secs(180));
+        assert!(with("[screensaver]\nshow = 'picture'").is_err(), "no image");
+        assert!(with("[screensaver]\nshow = 'picture'\nimage = 'x.gif'").is_ok());
+        assert!(with("[screensaver]\nafter = 0").is_err());
+        assert!(with("[screensaver]\nbrightness = 101").is_err());
+        assert!(with("[screensaver]\nshow = 'sparkles'").is_err());
     }
 
     #[test]

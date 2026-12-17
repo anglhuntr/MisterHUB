@@ -2096,6 +2096,7 @@ function generalPanel() {
       S.doc.weather?.place ? field('Units', seg([['celsius', '\u00b0C'], ['fahrenheit', '\u00b0F']], S.doc.weather.units || 'celsius',
         (u) => commit((d) => { setOrDel(d.weather, 'units', u === 'fahrenheit' ? u : undefined); }, { panel: true }))) : null,
       hint('For Weather tiles. The place goes to Open-Meteo (open-meteo.com, no account needed), which finds it and sends back the weather every ten minutes while a tile shows it.')),
+    screensaverSection(),
     section('Key labels', imageField({
       label: 'Font', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
@@ -2109,6 +2110,41 @@ function generalPanel() {
         h('button', { class: 'btn small', onclick: () => reloadFromFile() }, 'Reload from file')),
       hint('Saving keeps the comments in the file. The previous version is kept as config.toml.bak.')),
   ];
+}
+
+/** What the keypad and dial screens do when the hub is left alone. */
+function screensaverSection() {
+  const s = S.doc.screensaver;
+  const show = s ? s.show || 'dim' : 'never';
+  const set = (fn, opts = { panel: true }) => commit((d) => { d.screensaver ||= {}; fn(d.screensaver); }, opts);
+  const number = (label, key, min, max, placeholder, unit) => field(label, h('div', { class: 'row' },
+    h('div', { class: 'grow' }, h('input', {
+      type: 'number', min, max, value: s[key] ?? '', placeholder, 'aria-label': label,
+      onchange: (e) => {
+        const raw = e.target.value.trim();
+        const n = Math.round(Number(raw));
+        if (raw && (Number.isNaN(n) || n < min || n > max)) { toast(`Use ${min} to ${max}.`); e.target.value = s[key] ?? ''; return; }
+        set((x) => setOrDel(x, key, raw ? n : undefined));
+      },
+    })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, unit)));
+  return section('Screensaver',
+    field('When the hub is left alone', seg(
+      [['never', 'Never'], ['dim', 'Dim'], ['off', 'Off'], ['clock', 'Clock'], ['picture', 'Picture']], show,
+      (v) => commit((d) => {
+        if (v === 'never') { delete d.screensaver; return; }
+        d.screensaver ||= {};
+        d.screensaver.show = v;
+        if (v !== 'picture') delete d.screensaver.image;
+      }, { panel: true }))),
+    s ? number('After', 'after', 1, 240, '10', 'minutes') : null,
+    s && show !== 'off' ? number('Brightness meanwhile', 'brightness', 0, 100, show === 'dim' ? '10' : 'As set', '%') : null,
+    s && show === 'picture' ? imageField({ label: 'Picture', value: s.image, set: (v) => set((x) => setOrDel(x, 'image', v)) }) : null,
+    hint(!s ? 'The keypad and dial screens stay as they are.'
+      : show === 'clock' ? 'The time across the keys and on the dial, until the next touch.'
+      : show === 'picture' ? 'On the dial (a GIF plays there) and spread across the keys, until the next touch.'
+      : show === 'off' ? 'The screens go dark until the next touch.'
+      : 'The screens dim until the next touch.'),
+    s ? hint('The touch that wakes the hub does nothing else, so a key is never pressed by accident.') : null);
 }
 
 /** Copies of the config MisterHUB keeps, to put one back. */
@@ -2646,6 +2682,7 @@ function problems() {
       }
     });
   });
+  if (S.doc.screensaver?.show === 'picture' && !S.doc.screensaver.image) out.push('Screensaver: choose a picture.');
   return out;
 }
 

@@ -25,6 +25,7 @@ This is an independent interoperability implementation written from the protocol
 | Import from MasterHUB (`.mhz` and its own profiles), export, backups | tested on hardware |
 | Key looks: icons (system and Tabler), label position and size, GIFs, looks that follow what's going on | tested on hardware |
 | Ready-made profiles (media, video calls, gaming, desktop) | tested on hardware |
+| Screensaver (dim, off, clock, picture) | built; not yet tested on hardware |
 | Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
 | Firmware update | will not be implemented |
@@ -147,6 +148,11 @@ from a terminal, it prints its log there too.
   follows that level, so the base can dim with the volume. For each module the first that
   applies wins; when none does, the profile's lighting comes back. `mic_in_use` and
   `camera_in_use` are what Windows' own "in use" icon shows.
+- A screensaver: `[screensaver]` with `after` (minutes without a touch on the hub, 10 when
+  left out) and `show`: `"dim"` (the default), `"off"`, `"clock"` (the time across the keys
+  and on the dial) or `"picture"` (an `image` on the dial, where a GIF plays, and spread
+  across the keys). `brightness` sets the screens' brightness meanwhile. The touch that wakes
+  the hub does nothing else; Settings (General) has it too.
 - Ready-made profiles, from the **+** menu in Settings (**Ready-made profile…**): Media, Video
   calls (a mute key that turns red while the mic is off, Teams' and Zoom's shortcuts), Gaming
   (Game Bar, temperatures, the game's and Discord's volume) and Desktop and editing. Each is

@@ -103,6 +103,13 @@
 # you picked when it isn't: "obs64" (the exe's name, .exe optional) or "chrome: YouTube" (only
 # windows whose title contains those words). The tray menu can turn this off.
 #
+# [screensaver] does something with the keypad and dial screens when the hub is left alone:
+#   [screensaver]
+#   after = 10            minutes without a touch on the hub (1..240)
+#   show = "clock"        "dim" (the default), "off", "clock", or "picture" with image = "..."
+#   brightness = 30       the screens meanwhile (for dim, 10 when left out)
+# The touch that wakes the hub does nothing else.
+#
 # [api] lets scripts and AI assistants (misterhubd --mcp) control MisterHUB, from this PC only
 # and with the token MisterHUB writes to api.json beside this file. Off unless turned on:
 #   [api]

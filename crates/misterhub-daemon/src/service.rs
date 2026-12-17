@@ -23,7 +23,7 @@ use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
     Action, Color, Config, Follow, KnobPos, LedEffect, LedModule, Level, Live, Orientation,
-    Profile, Screen, WheelSide, When,
+    Profile, SaverShow, Screen, Screensaver, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -240,6 +240,10 @@ pub struct Service {
     looks: [Option<usize>; 15],
     /// The `timer` action's countdown.
     countdown: Countdown,
+    /// When the hub was last touched, for the screensaver.
+    touched: Instant,
+    /// The screensaver is on: the clock it last drew.
+    saver: Option<String>,
     mods: Vec<Attached>,
 }
 
@@ -286,6 +290,8 @@ impl Service {
             toggled: Default::default(),
             looks: [None; 15],
             countdown: Countdown::default(),
+            touched: Instant::now(),
+            saver: None,
             mods: Vec::new(),
         })
     }
@@ -334,6 +340,7 @@ impl Service {
                 self.attach_new(&mut api);
             }
             self.poll_input();
+            self.tick_saver();
             self.tick_gestures();
             self.run_steps();
             self.expire_messages();
@@ -394,6 +401,11 @@ impl Service {
             // While asleep, nothing else is done until waking.
             _ if self.asleep => {}
             Command::SwitchProfile(name) => {
+                // Picked in Settings or the tray: someone's there, so the screens wake.
+                self.touched = Instant::now();
+                if self.saver.is_some() {
+                    self.end_saver();
+                }
                 // Settings saves a new profile just before asking for it.
                 if self.cfg.index_of(&name).is_none()
                     && mtime(&self.config_path) != self.config_mtime
@@ -415,6 +427,7 @@ impl Service {
     fn go_dark(&mut self, why: &str) {
         log!("{why}: putting the hub's screens and lights out");
         self.asleep = true;
+        self.saver = None;
         crate::guard::tell("dark");
         self.gestures.reset();
         self.steps.clear();
@@ -433,6 +446,7 @@ impl Service {
         }
         log!("the computer woke up: lighting the hub again");
         self.asleep = false;
+        self.touched = Instant::now();
         crate::guard::tell("lit");
         // Look at the window in front afresh.
         self.last_window = None;
@@ -457,6 +471,9 @@ impl Service {
                 self.renderer = renderer;
                 self.config_error = None;
                 self.api_failed = None;
+                // Settings changed something: show it, rather than the screensaver.
+                self.saver = None;
+                self.touched = Instant::now();
                 log!("config reloaded; profile: {}", self.profile().name);
                 self.setup_all();
             }
@@ -543,6 +560,12 @@ impl Service {
         let p = self.profile();
         let m = &a.module;
         match m.model {
+            Model::Keypad15 | Model::DialEncoder if self.saver.is_some() => {
+                a.module.set_host_mode(true)?;
+                if let Some(s) = &self.cfg.screensaver {
+                    self.draw_saver(a, s)?;
+                }
+            }
             Model::Keypad15 => {
                 a.anims.clear();
                 let m = &a.module;
@@ -818,6 +841,10 @@ impl Service {
 
     /// Draw `key` as it should look now: its message, live reading or face.
     fn draw_key(&self, a: &mut Attached, key: u8) -> anyhow::Result<()> {
+        if self.saver.is_some() {
+            // Drawn afresh when the screensaver ends.
+            return Ok(());
+        }
         a.anims.retain(|x| x.at != AnimAt::Key(key));
         let p = self.profile();
         if let Some(m) = &self.messages[key as usize] {
@@ -852,6 +879,9 @@ impl Service {
 
     /// The dial's screen as the plugin action on it draws it.
     fn draw_plugin_dial(&self, a: &mut Attached) -> anyhow::Result<()> {
+        if self.saver.is_some() {
+            return Ok(());
+        }
         let img = self
             .deck
             .dial_screen(&self.renderer, imaging::DIAL_SCREEN)
@@ -1136,6 +1166,149 @@ impl Service {
         Ok(())
     }
 
+    /// Start the screensaver when the hub has been left alone long enough, and keep its clock
+    /// right while it's on.
+    fn tick_saver(&mut self) {
+        let Some(s) = self.cfg.screensaver.clone() else {
+            if self.saver.is_some() {
+                self.end_saver();
+            }
+            return;
+        };
+        let has_screens = self
+            .mods
+            .iter()
+            .any(|a| matches!(a.module.model, Model::Keypad15 | Model::DialEncoder));
+        let clock = self.live.get().time.clone();
+        let redraw = match &self.saver {
+            None if has_screens && self.touched.elapsed() >= s.after() => {
+                log!(
+                    "screensaver: {} after {} min untouched",
+                    format!("{:?}", s.show).to_lowercase(),
+                    s.after
+                );
+                true
+            }
+            Some(drawn) => s.show == SaverShow::Clock && *drawn != clock,
+            None => false,
+        };
+        if !redraw {
+            return;
+        }
+        self.saver = Some(clock);
+        let mut mods = std::mem::take(&mut self.mods);
+        for a in mods
+            .iter_mut()
+            .filter(|a| matches!(a.module.model, Model::Keypad15 | Model::DialEncoder))
+        {
+            if let Err(e) = self.draw_saver(a, &s) {
+                log!("screensaver on {}: {e:#}", a.label());
+            }
+        }
+        self.mods = mods;
+    }
+
+    fn end_saver(&mut self) {
+        self.saver = None;
+        log!("screensaver: off");
+        self.setup_all();
+    }
+
+    /// Show the screensaver on a keypad or dial.
+    fn draw_saver(&self, a: &mut Attached, s: &Screensaver) -> anyhow::Result<()> {
+        a.anims.clear();
+        a.shown = Default::default();
+        a.shown_dial = None;
+        let level = match s.show {
+            SaverShow::Off => Some(0),
+            SaverShow::Dim => Some(s.brightness.unwrap_or(10)),
+            SaverShow::Clock | SaverShow::Picture => s.brightness,
+        };
+        if let Some(l) = level {
+            a.module.set_backlight(l)?;
+        }
+        let keypad = a.module.model == Model::Keypad15;
+        match s.show {
+            SaverShow::Clock => {
+                let snap = self.live.get();
+                if keypad {
+                    let face = Face {
+                        label: Some(&snap.time),
+                        size: Some(120),
+                        ..Face::plain(Color([0, 0, 0]), DEFAULT_FG)
+                    };
+                    let all = self.renderer.face(self.key_grid(), &face);
+                    self.send_across_keys(a, &DynamicImage::ImageRgb8(all))?;
+                } else {
+                    let view = View::Reading {
+                        value: snap.time.clone(),
+                        caption: format!("{}, {}", snap.weekday, snap.month_day),
+                        level: None,
+                        dim: false,
+                    };
+                    let img = self.renderer.live_screen(imaging::DIAL_SCREEN, &view);
+                    self.send_dial(a, &DynamicImage::ImageRgb8(img))?;
+                }
+            }
+            SaverShow::Picture => {
+                let Some(path) = &s.image else {
+                    return Ok(());
+                };
+                let size = if keypad {
+                    self.key_grid()
+                } else {
+                    imaging::DIAL_SCREEN
+                };
+                let frames = match load_picture(path, size)
+                    .with_context(|| format!("loading {}", path.display()))?
+                {
+                    Picture::Still(img) => vec![(img, Duration::ZERO)],
+                    Picture::Moving(frames) => frames,
+                };
+                if keypad {
+                    // A still across the keys: playing it on fifteen keys at once would crowd
+                    // out the hub's input.
+                    let (w, h) = size;
+                    let first = frames
+                        .into_iter()
+                        .next()
+                        .context("the picture has no frames")?;
+                    self.send_across_keys(a, &first.0.resize_to_fill(w, h, FilterType::Lanczos3))?;
+                } else {
+                    self.show_frames(a, AnimAt::Dial, frames)?;
+                }
+            }
+            SaverShow::Off | SaverShow::Dim => {}
+        }
+        Ok(())
+    }
+
+    /// The keys side by side, as the hub sits: 5 by 3 lying flat, 3 by 5 standing up.
+    fn key_grid(&self) -> (u32, u32) {
+        let (k, _) = imaging::KEY;
+        match self.cfg.orientation {
+            Orientation::Horizontal => (5 * k, 3 * k),
+            Orientation::Vertical => (3 * k, 5 * k),
+        }
+    }
+
+    /// Show `img`, the size of [`Self::key_grid`], cut up across the keys.
+    fn send_across_keys(&self, a: &Attached, img: &DynamicImage) -> anyhow::Result<()> {
+        let (k, _) = imaging::KEY;
+        for key in 0..15u8 {
+            let (col, row) = (u32::from(key % 5), u32::from(key / 5));
+            // Standing up, the hub is a quarter turn anticlockwise: the right-hand column is
+            // on top, and a key's row becomes its column.
+            let (x, y) = match self.cfg.orientation {
+                Orientation::Horizontal => (col, row),
+                Orientation::Vertical => (row, 4 - col),
+            };
+            let tile = img.crop_imm(x * k, y * k, k, k);
+            self.send_key(a, key, &tile)?;
+        }
+        Ok(())
+    }
+
     /// Show the next frame of each animation that's due. One a module won't take stops.
     fn tick_anims(&mut self) {
         let now = Instant::now();
@@ -1304,7 +1477,7 @@ impl Service {
         }
         self.refresh_status();
         let (keys, dial) = self.live_shown();
-        if keys.is_empty() && dial.is_none() {
+        if (keys.is_empty() && dial.is_none()) || self.saver.is_some() {
             return;
         }
         if (keys.iter().any(|(_, l)| *l == Live::AppVolume) || dial == Some(Live::AppVolume))
@@ -1347,10 +1520,12 @@ impl Service {
     fn poll_input(&mut self) {
         let mut lost = Vec::new();
         let mut todo: Vec<Input> = Vec::new();
+        let mut touched = false;
         for (i, a) in self.mods.iter_mut().enumerate() {
             match a.module.read_events(5) {
                 Ok(Some((_, events))) => {
                     for e in events {
+                        touched = true;
                         if let Some(w) = &self.watchers {
                             w.tell(&e);
                         }
@@ -1371,6 +1546,15 @@ impl Service {
             self.mods.remove(i);
         }
         let now = Instant::now();
+        if touched {
+            self.touched = now;
+            if self.saver.is_some() {
+                // The touch that wakes the screens does nothing else.
+                self.end_saver();
+                self.gestures.reset();
+                return;
+            }
+        }
         for input in todo {
             let action = match input {
                 Input::Act(a) => Some(a),
