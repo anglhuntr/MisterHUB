@@ -229,6 +229,21 @@ mod tests {
     }
 
     #[test]
+    fn a_toggle_is_saved_as_the_keys_own_table() {
+        let out =
+            edit(EXAMPLE, |j| {
+                j["profiles"][1]["keys"].as_array_mut().unwrap().push(json!({
+                "key": 9, "label": "Mic on", "action": { "mic": "mute" },
+                "toggle": { "label": "Mic off", "color": "#C62828", "action": { "seek": -10 } },
+            }));
+            });
+        assert!(out.contains("action = { seek = -10 }"), "{out}");
+        let cfg = crate::config::Config::parse(&out).unwrap();
+        let t = cfg.profiles[1].key(9).unwrap().toggle.as_ref().unwrap();
+        assert_eq!(t.label.as_deref(), Some("Mic off"));
+    }
+
+    #[test]
     fn new_parts_go_in_the_right_profile() {
         let out = edit(EXAMPLE, |j| {
             // The first profile gains a section, the second a key and a knob.
