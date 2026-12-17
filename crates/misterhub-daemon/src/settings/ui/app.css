@@ -664,6 +664,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .modal ul.notes { margin: 4px 0 14px; padding-left: 18px; max-height: 260px; overflow: auto; color: var(--text-2); font-size: 13px; line-height: 1.45; }
 .row.backup { align-items: center; padding: 4px 0; font-size: 13px; }
 
+.vol-arc.dim { --accent: #787c84; }
 /* Key faces: icons and label positions, as the hub draws them (sizes in key widths). */
 .key { container-type: size; }
 /* No gap on the key itself: its own container units would fall back to the window's height. */

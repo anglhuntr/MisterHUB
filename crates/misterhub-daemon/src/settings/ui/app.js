@@ -290,7 +290,7 @@ function liveNow(name, dial, zone, label) {
   }
   const none = (caption) => ({ value: '–', caption, level: null, dim: true });
   const pct = (v, caption) => (v == null ? none(caption) : { value: dial ? String(v) : `${v}%`, caption, level: v, dim: false });
-  const vol = (r, caption) => (r ? { ...pct(r.level, r.muted ? 'MUTED' : caption), dim: r.muted } : none(caption));
+  const vol = (r, caption) => (r ? { ...pct(r.level, r.muted ? (dial ? 'muted' : 'MUTED') : caption), dim: r.muted } : none(caption));
   switch (name) {
     case 'clock': return { value: L.clock.time, caption: dial ? L.clock.dial : L.clock.key, level: null, dim: false };
     case 'volume': return vol(L.volume, dial ? 'volume' : 'VOL');
@@ -319,7 +319,7 @@ function liveKeyKids(name, zone, label) {
 function liveDialKids(name, zone) {
   const v = liveNow(name, true, zone);
   if (v.cover) return [h('img', { class: 'cover', src: v.cover, alt: v.caption })];
-  return [LEVELS.has(name) ? h('div', { class: 'vol-arc', style: { '--lvl': v.level ?? 0 } }) : null,
+  return [LEVELS.has(name) ? h('div', { class: `vol-arc${v.dim ? ' dim' : ''}`, style: { '--lvl': v.level ?? 0 } }) : null,
     h('div', { class: `vol${v.dim ? ' dim' : ''}` }, v.value, h('small', null, v.caption))];
 }
 

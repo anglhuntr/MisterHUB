@@ -175,6 +175,10 @@ pub fn load_picture(path: &Path, size: (u32, u32)) -> anyhow::Result<Picture> {
 }
 
 const ACCENT: Rgb<u8> = Rgb([30, 136, 229]);
+/// The dial's arc, as Settings draws it: its purple, the track, the caption grey.
+const ARC_FILL: Rgb<u8> = Rgb([176, 92, 240]);
+const ARC_TRACK: Rgb<u8> = Rgb([42, 42, 48]);
+const ARC_CAPTION: Color = Color([164, 164, 174]);
 const GREY: Color = Color([150, 154, 162]);
 
 impl Renderer {
@@ -320,13 +324,14 @@ impl Renderer {
         px
     }
 
-    /// The dial's volume screen: a ring filled clockwise from the top, the level in the middle.
+    /// The dial's volume screen, as Settings shows it: an arc open at the bottom, filled
+    /// clockwise from the lower left, the level in the middle.
     pub fn volume_screen(&self, size: (u32, u32), level: u8, muted: bool) -> RgbImage {
         self.live_screen(
             size,
             &View::Reading {
                 value: level.to_string(),
-                caption: if muted { "MUTED" } else { "VOLUME" }.into(),
+                caption: if muted { "muted" } else { "volume" }.into(),
                 level: Some(level),
                 dim: muted,
             },
@@ -335,7 +340,7 @@ impl Renderer {
 
     /// A round screen showing `view`.
     pub fn live_screen(&self, (w, h): (u32, u32), view: &View) -> RgbImage {
-        let bg = Rgb([16, 18, 22]);
+        let bg = Rgb([5, 5, 6]);
         let mut img = RgbImage::from_pixel(w, h, bg);
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
         match view {
@@ -347,20 +352,22 @@ impl Renderer {
             } => {
                 let fg = if *dim { GREY } else { Color([255, 255, 255]) };
                 if let Some(level) = level {
+                    // Sizes in step with Settings' picture of the dial (152 px across there).
+                    let s = w.min(h) as f32 / 152.0;
                     ring(
                         &mut img,
                         *level,
-                        if *dim { Rgb([120, 124, 132]) } else { ACCENT },
+                        if *dim { Rgb([120, 124, 132]) } else { ARC_FILL },
                     );
-                    self.draw_text_in(&mut img, value, cx, cy - 8.0, w as f32 * 0.6, 84.0, fg);
+                    self.draw_text_in(&mut img, value, cx, cy - 7.5 * s, 80.0 * s, 26.0 * s, fg);
                     self.draw_text_in(
                         &mut img,
                         caption,
                         cx,
-                        cy + 48.0,
-                        w as f32 * 0.55,
-                        22.0,
-                        GREY,
+                        cy + 15.0 * s,
+                        80.0 * s,
+                        11.0 * s,
+                        ARC_CAPTION,
                     );
                 } else {
                     self.draw_text_in(&mut img, value, cx, cy - 10.0, w as f32 * 0.8, 64.0, fg);
@@ -722,14 +729,16 @@ fn pause_bars(img: &mut RgbImage, cx: f32, cy: f32, size: f32) {
     }
 }
 
-/// A ring round the edge, filled clockwise from the top to `level` percent.
+/// The arc Settings draws on the dial: three quarters of a circle, open at the bottom, filled
+/// clockwise from the lower left to `level` percent.
 fn ring(img: &mut RgbImage, level: u8, fill: Rgb<u8>) {
-    let track = Rgb([52, 56, 64]);
     let (w, h) = img.dimensions();
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let outer = w.min(h) as f32 / 2.0 - 6.0;
-    let inner = outer - 16.0;
-    let frac = level as f32 / 100.0;
+    // In Settings the arc is 54 px out and 8 px thick on a screen 76 px from middle to edge.
+    let screen = w.min(h) as f32 / 2.0;
+    let outer = screen * 54.0 / 76.0;
+    let inner = outer - screen * 8.2 / 76.0;
+    let filled = 270.0 * level.min(100) as f32 / 100.0;
     for (x, y, p) in img.enumerate_pixels_mut() {
         let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
         let r = (dx * dx + dy * dy).sqrt();
@@ -738,8 +747,13 @@ fn ring(img: &mut RgbImage, level: u8, fill: Rgb<u8>) {
         if cover <= 0.0 {
             continue;
         }
-        let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
-        let c = if angle <= frac { fill } else { track };
+        // Degrees clockwise from the arc's start, down at the lower left (225° from the top).
+        let from_top = dx.atan2(-dy).to_degrees().rem_euclid(360.0);
+        let along = (from_top - 225.0).rem_euclid(360.0);
+        if along >= 270.0 {
+            continue;
+        }
+        let c = if along < filled { fill } else { ARC_TRACK };
         *p = blend(*p, c, cover);
     }
 }
@@ -934,12 +948,15 @@ mod tests {
     #[test]
     fn volume_ring_fills_clockwise() {
         let Some(r) = renderer() else { return };
-        let img = r.volume_screen((240, 240), 25, false);
-        // 25 %: the ring is filled at 3 o'clock but not at 9 o'clock.
-        let ring_mid = 120.0 - 6.0 - 8.0;
-        let right = img.get_pixel((120.0 + ring_mid) as u32, 110);
-        let left = img.get_pixel((120.0 - ring_mid) as u32, 121);
-        assert!(right.0[2] > 200, "{right:?}");
-        assert!(left.0[2] < 100, "{left:?}");
+        let img = r.volume_screen((240, 240), 40, false);
+        // 40 % of the arc from the lower left reaches past 9 o'clock but not to 12; the bottom
+        // stays open.
+        let ring_mid = 120.0 * (54.0 - 4.1) / 76.0;
+        let left = img.get_pixel((120.0 - ring_mid) as u32, 120);
+        let top = img.get_pixel(120, (120.0 - ring_mid) as u32);
+        let bottom = img.get_pixel(120, (120.0 + ring_mid) as u32);
+        assert_eq!(*left, ARC_FILL, "{left:?}");
+        assert_eq!(*top, ARC_TRACK, "{top:?}");
+        assert!(bottom.0[2] < 20, "{bottom:?}");
     }
 }
