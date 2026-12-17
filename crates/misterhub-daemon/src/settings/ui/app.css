@@ -773,3 +773,17 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .module-row { padding: 6px 0; }
 .module-row + .module-row { border-top: 1px solid var(--line); }
 .module-name { font-weight: 600; }
+
+/* The first-run tour: the rest of the window dimmed around what a step points to. */
+.tour { position: fixed; inset: 0; z-index: 80; }
+.tour-hole { position: fixed; border-radius: 12px; box-shadow: 0 0 0 9999px var(--scrim); border: 2px solid var(--accent); pointer-events: none; transition: all 0.2s ease; }
+.tour.middle .tour-hole { left: 50%; top: 50%; width: 0; height: 0; border: 0; }
+.tour-bubble { position: fixed; width: 340px; max-width: calc(100vw - 24px); background: var(--modal); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 24px 60px var(--shadow); padding: 18px 18px 14px; transition: left 0.2s ease, top 0.2s ease; }
+.tour.middle .tour-bubble { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tour-bubble h3 { margin: 4px 0 6px; font-size: 16px; }
+.tour-bubble p { margin: 0 0 14px; color: var(--text-2); line-height: 1.5; }
+.tour-step { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); font-weight: 600; }
+.tour-buttons { display: flex; align-items: center; gap: 8px; }
+.tour-buttons .grow { flex: 1; }
+.tour-buttons .ghost { background: none; border-color: transparent; color: var(--text-2); padding-left: 0; }
+.tour-buttons .ghost:hover { color: var(--text); }

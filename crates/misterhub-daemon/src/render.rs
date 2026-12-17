@@ -1,10 +1,10 @@
 //! Drawing key faces and screens.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont, point};
 use anyhow::{Context, bail};
 use image::{DynamicImage, Rgb, RgbImage, RgbaImage, imageops};
 
@@ -18,6 +18,34 @@ const DEFAULT_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\arialbd.ttf",
     r"C:\Windows\Fonts\arial.ttf",
 ];
+
+/// Fonts for letters the main font hasn't got (Chinese, Japanese, Korean), each read the first
+/// time a letter needs it: Microsoft YaHei, Yu Gothic, Malgun Gothic, all bold.
+const FALLBACK_FONTS: [&str; 3] = [
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\YuGothB.ttc",
+    r"C:\Windows\Fonts\malgunbd.ttf",
+];
+
+/// The first fallback font that has `ch`. Japanese tries Yu Gothic first, so its kanji are drawn
+/// the Japanese way.
+fn fallback_for(ch: char) -> Option<&'static FontVec> {
+    static FONTS: [OnceLock<Option<FontVec>>; 3] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    let order = if crate::i18n::current() == "ja" {
+        [1, 0, 2]
+    } else {
+        [0, 1, 2]
+    };
+    order.into_iter().find_map(|i| {
+        let font = FONTS[i]
+            .get_or_init(|| {
+                FontVec::try_from_vec_and_index(std::fs::read(FALLBACK_FONTS[i]).ok()?, 0).ok()
+            })
+            .as_ref()?;
+        (font.glyph_id(ch).0 != 0).then_some(font)
+    })
+}
 
 pub struct Renderer {
     font: FontVec,
@@ -102,14 +130,21 @@ impl View {
                 caption,
                 level,
                 dim,
-            } => format!("r|{value}|{caption}|{level:?}|{dim}"),
+            } => format!(
+                "r|{value}|{caption}|{level:?}|{dim}|{}",
+                crate::i18n::changes()
+            ),
             View::Playing {
                 title,
                 artist,
                 cover,
                 playing,
                 track,
-            } => format!("p|{title}|{artist}|{}|{playing}|{track}", cover.is_some()),
+            } => format!(
+                "p|{title}|{artist}|{}|{playing}|{track}|{}",
+                cover.is_some(),
+                crate::i18n::changes()
+            ),
         }
     }
 }
@@ -365,7 +400,7 @@ impl Renderer {
                     self.draw_text_in(&mut img, value, cx, cy - 9.0 * s, 100.0 * s, 46.0 * s, fg);
                     self.draw_text_in(
                         &mut img,
-                        caption,
+                        &crate::i18n::tr(caption),
                         cx,
                         cy + 25.0 * s,
                         100.0 * s,
@@ -374,7 +409,16 @@ impl Renderer {
                     );
                 } else {
                     self.draw_text_in(&mut img, value, cx, cy - 10.0, w as f32 * 0.8, 64.0, fg);
-                    self.draw_text_in(&mut img, caption, cx, cy + 42.0, w as f32 * 0.7, 22.0, GREY);
+                    let caption = crate::i18n::tr(caption);
+                    self.draw_text_in(
+                        &mut img,
+                        &caption,
+                        cx,
+                        cy + 42.0,
+                        w as f32 * 0.7,
+                        22.0,
+                        GREY,
+                    );
                 }
             }
             View::Playing {
@@ -429,7 +473,7 @@ impl Renderer {
                 if !playing {
                     self.draw_text_in(
                         &mut img,
-                        "PAUSED",
+                        &crate::i18n::tr("PAUSED"),
                         cx,
                         cy - 70.0,
                         w as f32 * 0.5,
@@ -460,7 +504,7 @@ impl Renderer {
                 self.draw_text_in(&mut img, value, cx, hf * 0.38, wf - 2.0 * pad, 30.0, vfg);
                 self.draw_text_in(
                     &mut img,
-                    caption,
+                    &crate::i18n::tr(caption),
                     cx,
                     hf - pad - bar_h - 9.0,
                     wf - 2.0 * pad,
@@ -510,11 +554,41 @@ impl Renderer {
         img
     }
 
+    /// The font to draw `ch` in: the main one, or a fallback that has it.
+    fn font_for(&self, ch: char) -> &FontVec {
+        if ch.is_whitespace() || self.font.glyph_id(ch).0 != 0 {
+            return &self.font;
+        }
+        fallback_for(ch).unwrap_or(&self.font)
+    }
+
+    /// How wide one line of `text` is at `px` pixels.
+    fn line_width(&self, line: &str, px: f32) -> f32 {
+        let mut w = 0.0;
+        let mut prev: Option<(&FontVec, GlyphId)> = None;
+        for ch in line.chars() {
+            let font = self.font_for(ch);
+            let f = font.as_scaled(PxScale::from(px));
+            let id = f.glyph_id(ch);
+            if let Some((pf, p)) = prev
+                && std::ptr::eq(pf, font)
+            {
+                w += f.kern(p, id);
+            }
+            w += f.h_advance(id);
+            prev = Some((font, id));
+        }
+        w
+    }
+
     /// Width and height of `text` (lines split on `\n`) at `px` pixels.
     pub(crate) fn measure(&self, text: &str, px: f32) -> (f32, f32) {
         let f = self.font.as_scaled(PxScale::from(px));
         let lines: Vec<&str> = text.lines().collect();
-        let width = lines.iter().map(|l| line_width(&f, l)).fold(0.0, f32::max);
+        let width = lines
+            .iter()
+            .map(|l| self.line_width(l, px))
+            .fold(0.0, f32::max);
         let line_h = f.ascent() - f.descent();
         let height =
             line_h * lines.len() as f32 + f.line_gap() * (lines.len().saturating_sub(1)) as f32;
@@ -582,17 +656,21 @@ impl Renderer {
         let line_h = f.ascent() - f.descent() + f.line_gap();
         let mut baseline = cy - total_h / 2.0 + f.ascent();
         for line in text.lines() {
-            let mut x = cx - line_width(&f, line) / 2.0;
-            let mut prev = None;
+            let mut x = cx - self.line_width(line, px) / 2.0;
+            let mut prev: Option<(&FontVec, GlyphId)> = None;
             for ch in line.chars() {
-                let id = f.glyph_id(ch);
-                if let Some(p) = prev {
-                    x += f.kern(p, id);
+                let font = self.font_for(ch);
+                let sf = font.as_scaled(PxScale::from(px));
+                let id = sf.glyph_id(ch);
+                if let Some((pf, p)) = prev
+                    && std::ptr::eq(pf, font)
+                {
+                    x += sf.kern(p, id);
                 }
                 let glyph = id.with_scale_and_position(px, point(x, baseline));
-                x += f.h_advance(id);
-                prev = Some(id);
-                if let Some(outline) = self.font.outline_glyph(glyph) {
+                x += sf.h_advance(id);
+                prev = Some((font, id));
+                if let Some(outline) = font.outline_glyph(glyph) {
                     let b = outline.px_bounds();
                     outline.draw(|gx, gy, cover| {
                         let (px_x, px_y) = (b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32);
@@ -704,20 +782,6 @@ fn draw_picture(img: &mut RgbImage, pic: &RgbaImage, centre: (f32, f32), size: f
         let under = img.get_pixel_mut(tx as u32, ty as u32);
         *under = blend(*under, Rgb([p.0[0], p.0[1], p.0[2]]), a);
     }
-}
-
-fn line_width<F: Font, S: ScaleFont<F>>(f: &S, line: &str) -> f32 {
-    let mut w = 0.0;
-    let mut prev = None;
-    for ch in line.chars() {
-        let id = f.glyph_id(ch);
-        if let Some(p) = prev {
-            w += f.kern(p, id);
-        }
-        w += f.h_advance(id);
-        prev = Some(id);
-    }
-    w
 }
 
 /// The pause sign, `size` pixels tall, centred on (`cx`, `cy`).

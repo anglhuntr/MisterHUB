@@ -176,6 +176,11 @@ profile = "media"
 # or "dark".
 # theme = "light"
 
+# The language of Settings, the tray menu and the words MisterHUB draws on the hub: "system"
+# (Windows' own, the default), "en", "es", "fr", "de", "ja" or "zh-Hans". The translations are
+# machine-written for now.
+# language = "de"
+
 [lighting]
 effect = "static"
 color = "#1E88E5"

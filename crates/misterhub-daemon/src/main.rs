@@ -18,6 +18,7 @@ mod gestures;
 mod guard;
 mod home_assistant;
 mod http;
+mod i18n;
 mod icons;
 mod in_use;
 mod inherit;

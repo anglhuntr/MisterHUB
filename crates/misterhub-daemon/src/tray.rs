@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::autostart;
 use crate::config::LightSwitch;
+use crate::i18n::{tr, trf};
 use crate::log;
 use crate::service::{Command, Status};
 
@@ -39,19 +40,16 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let profiles = Submenu::new("Profile", true);
     let follow = CheckMenuItem::new("Follow the app in front", true, true, None);
     let lights = Submenu::new("Lights", true);
-    let switch: Vec<(LightSwitch, CheckMenuItem)> = [
-        (LightSwitch::On, "On"),
-        (LightSwitch::Dim, "Dim"),
-        (LightSwitch::Off, "Off"),
-    ]
-    .into_iter()
-    .map(|(s, text)| {
-        (
-            s,
-            CheckMenuItem::new(text, true, s == LightSwitch::On, None),
-        )
-    })
-    .collect();
+    let switch: Vec<(LightSwitch, CheckMenuItem)> =
+        [LightSwitch::On, LightSwitch::Dim, LightSwitch::Off]
+            .into_iter()
+            .map(|s| {
+                (
+                    s,
+                    CheckMenuItem::new(light_word(s), true, s == LightSwitch::On, None),
+                )
+            })
+            .collect();
     for (_, item) in &switch {
         lights.append(item)?;
     }
@@ -92,8 +90,27 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
 
     let mut profile_items: Vec<(String, CheckMenuItem)> = Vec::new();
     let mut active = String::new();
+    // The menu is made in English; it takes the configured language once the service has read
+    // the config, and again whenever the language changes.
+    let mut language = 0;
     while !ctl.stop.load(Ordering::SeqCst) {
         pump_messages();
+
+        if crate::i18n::changes() != language {
+            language = crate::i18n::changes();
+            settings.set_text(tr("Settings…"));
+            profiles.set_text(tr("Profile"));
+            follow.set_text(tr("Follow the app in front"));
+            lights.set_text(tr("Lights"));
+            for (s, item) in &switch {
+                item.set_text(tr(light_word(*s)));
+            }
+            reload.set_text(tr("Reload config"));
+            edit.set_text(tr("Edit config…"));
+            open_log.set_text(tr("Open log"));
+            autostart_item.set_text(tr("Start with Windows"));
+            quit.set_text(tr("Quit"));
+        }
 
         while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
             if let TrayIconEvent::Click {
@@ -178,21 +195,21 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 item.set_checked(*n == active);
             }
             let modules = match st.modules {
-                0 => "no modules".to_owned(),
-                1 => "1 module".to_owned(),
-                n => format!("{n} modules"),
+                0 => tr("no modules").into_owned(),
+                1 => tr("1 module").into_owned(),
+                n => trf("{0} modules", &[&n]),
             };
             let shown = match &st.app {
-                Some(exe) => format!("{active} (for {exe})"),
+                Some(exe) => trf("{0} (for {1})", &[&active, exe]),
                 None => active.clone(),
             };
             state.set_text(match (&st.error, st.warning) {
-                (Some(_), _) => "Config error: see the log".to_owned(),
-                (None, Some(_)) => "The base keeps the PC awake (see Settings)".to_owned(),
+                (Some(_), _) => tr("Config error: see the log").into_owned(),
+                (None, Some(_)) => tr("The base keeps the PC awake (see Settings)").into_owned(),
                 (None, None) => format!("{modules} · {shown}"),
             });
             let _ = tray.set_tooltip(Some(match st.warning {
-                Some(_) => "MisterHUB · the base keeps the PC awake".to_owned(),
+                Some(_) => trf("MisterHUB · {0}", &[&tr("the base keeps the PC awake")]),
                 None => format!("MisterHUB · {shown} · {modules}"),
             }));
         }
@@ -282,6 +299,15 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
 fn icon() -> Icon {
     const SIZE: u32 = 32;
     Icon::from_rgba(icon_rgba(SIZE), SIZE, SIZE).expect("icon buffer matches its size")
+}
+
+/// The lights menu's word for s, in English.
+fn light_word(s: LightSwitch) -> &'static str {
+    match s {
+        LightSwitch::On => "On",
+        LightSwitch::Dim => "Dim",
+        LightSwitch::Off => "Off",
+    }
 }
 
 #[cfg(test)]

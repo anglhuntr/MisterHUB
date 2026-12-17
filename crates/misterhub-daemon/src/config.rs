@@ -35,6 +35,10 @@ pub struct Config {
     #[serde(default)]
     #[allow(dead_code)]
     pub theme: Theme,
+    /// `language = "de"`: the language of Settings, the tray menu and the words MisterHUB draws
+    /// on the hub. Unset or `"system"`: Windows' own, when MisterHUB speaks it. See
+    /// [`crate::i18n::LANGUAGES`].
+    pub language: Option<String>,
     /// Where the weather tiles show the weather for.
     pub weather: Option<Weather>,
     /// `[obs]`: OBS Studio's WebSocket server, for `obs` actions. Its password is kept apart

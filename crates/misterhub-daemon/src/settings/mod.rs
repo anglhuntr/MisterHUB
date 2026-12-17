@@ -415,6 +415,9 @@ impl State {
             "problem": problem,
             "startProfile": self.opts.profile.take(),
             "version": env!("CARGO_PKG_VERSION"),
+            // What "Like Windows" means for the language, and the languages there are.
+            "systemLanguage": crate::i18n::system(),
+            "languages": crate::i18n::LANGUAGES.iter().map(|(c, n, _)| json!([c, n])).collect::<Vec<_>>(),
             "exe": std::env::current_exe().ok().map(|p| p.display().to_string()),
             "defaultConfig": Config::default_path().is_some_and(|d| d == *path),
         }))
@@ -676,6 +679,14 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
         "/" | "/index.html" => (INDEX_HTML.as_bytes().into(), "text/html; charset=utf-8"),
         "/app.css" => (APP_CSS.as_bytes().into(), "text/css; charset=utf-8"),
         "/app.js" => (APP_JS.as_bytes().into(), "text/javascript; charset=utf-8"),
+        // A language's words, for the page to speak it.
+        path if path.starts_with("/i18n/") => {
+            let code = path.trim_start_matches("/i18n/").trim_end_matches(".json");
+            match crate::i18n::file(code) {
+                Some(f) => (f.as_bytes().into(), "application/json; charset=utf-8"),
+                None => return status(404),
+            }
+        }
         "/file" => match uri
             .query()
             .and_then(|q| q.strip_prefix("p="))

@@ -203,6 +203,14 @@ the right, and what's selected in a panel under the hub.
   **More options**. Drag the panel's top edge to make it taller.
 - The gear opens Settings (General, Profile, Lighting, Plugins, Advanced) over the hub; **Done**
   goes back. Colours are one click on a swatch, or any colour from the rainbow swatch.
+- **Language** (General › Appearance) sets the language of Settings, the tray menu and the words
+  MisterHUB draws on the hub: like Windows, English, Español, Français, Deutsch, 日本語 or 简体中文
+  (`language` in the config). The translations are machine-written until native speakers have
+  checked them; see `crates/misterhub-daemon/src/i18n/README.md` to help. Your own profile names
+  and key labels stay as you wrote them. The hub draws Chinese, Japanese and Korean letters with
+  a Windows font that has them.
+- The first time Settings opens, a short tour points out the hub, the action list, the panel,
+  the modules' gears, profiles and Settings. **Show the tour again** is under General › Start-up.
 - Click the base strip or a module's light button for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
 MisterHUB starts in. Modules that aren't plugged in are dimmed but can still be set up.
 

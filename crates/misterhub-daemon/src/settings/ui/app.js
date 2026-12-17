@@ -34,6 +34,114 @@ window.MH = MH;
 
 const $ = (s, r = document) => r.querySelector(s);
 
+/* ------------------------------------------------------------------ languages */
+
+/*
+ * The window is written in English. In another language, every piece of text it puts on the
+ * page (through h(), or tr() where it sets text itself) is looked up in that language's file:
+ * English → translation, with {0}, {1}… standing for the parts filled in. Names and labels the
+ * person wrote go on the page through raw(), so they are never translated.
+ */
+const T = { lang: 'en', machine: false, words: new Map(), patterns: new Map(), loose: [], merged: new Map() };
+
+/** Text the person wrote (a name, a label): shown as it is, in any language. */
+const raw = (s) => document.createTextNode(s == null ? '' : String(s));
+
+/** `s` in the language in use. */
+function tr(s) {
+  if (T.lang === 'en' || typeof s !== 'string') return s;
+  const t = s.trim();
+  if (!t || !/\p{L}/u.test(t)) return s;
+  const got = T.words.get(t) ?? fillIn(t, 0);
+  if (got == null) return s;
+  return t === s ? got : s.replace(t, () => got);
+}
+
+/** Text with parts filled in, such as “Delete “Music”…”, by its pattern. The parts are kept as
+ * they are, or translated too when they are the window's own words (not quoted names). */
+function fillIn(t, depth) {
+  // The most particular pattern that fits, whether it starts with words or with a part:
+  // “{0}: drag onto the hub{1}” before “Open {0}”.
+  const key = t.slice(0, 2);
+  let list = T.merged.get(key);
+  if (!list) {
+    const head = T.patterns.get(key);
+    list = head ? [...head, ...T.loose].sort((a, b) => b.size - a.size) : T.loose;
+    T.merged.set(key, list);
+  }
+  for (const p of list) {
+    const m = p.re.exec(t);
+    if (!m) continue;
+    return p.to.replace(/\{(\d+)\}/g, (_, n) => {
+      const part = m[Number(n) + 1] ?? '';
+      if (p.quoted.has(n) || depth > 2) return part;
+      const pt = part.trim();
+      const sub = pt && /\p{L}/u.test(pt) ? (T.words.get(pt) ?? fillIn(pt, depth + 1)) : null;
+      return sub == null ? part : part.replace(pt, () => sub);
+    });
+  }
+  return null;
+}
+
+/** Make the window speak `code` ('en', or one of the languages MisterHUB has a file for). */
+async function useLanguage(code) {
+  if (code === T.lang) return;
+  const words = new Map();
+  const patterns = new Map();
+  const loose = [];
+  let file = null;
+  if (code !== 'en') {
+    try {
+      file = await (await fetch(`i18n/${code}.json`)).json();
+    } catch {
+      return; // stays as it is
+    }
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    for (const [en, to] of Object.entries(file.strings || {})) {
+      if (!to) continue;
+      if (!/\{\d+\}/.test(en)) { words.set(en, to); continue; }
+      const parts = en.split(/(\{\d+\})/);
+      const quoted = new Set();
+      let src = '^';
+      parts.forEach((part, i) => {
+        const hole = /^\{(\d+)\}$/.exec(part);
+        if (!hole) { src += esc(part); return; }
+        if (/[“‘"']$/.test(parts[i - 1] || '')) quoted.add(hole[1]);
+        src += '([\\s\\S]*?)';
+      });
+      const p = { re: new RegExp(`${src}$`, 'u'), to, quoted, size: en.replace(/\{\d+\}/g, '').length };
+      // Filed under their first two letters, when they start with words rather than a part.
+      const head = parts[0].length >= 2 ? parts[0].slice(0, 2) : null;
+      if (head) { if (!patterns.has(head)) patterns.set(head, []); patterns.get(head).push(p); } else loose.push(p);
+    }
+    // The most particular pattern first: “{0} pages” before “{0}”.
+    for (const list of [...patterns.values(), loose]) list.sort((a, b) => b.size - a.size);
+  }
+  Object.assign(T, { lang: code, machine: code !== 'en' && file.machine !== false, words, patterns, loose, merged: new Map() });
+  document.documentElement.lang = code;
+  translateStatic();
+}
+
+/** The language the config asks for, made one the window speaks. */
+function wantedLanguage() {
+  const want = S.doc?.language || 'system';
+  const code = want === 'system' ? (S.systemLanguage || 'en') : want;
+  return code === 'en' || (S.languages || []).some(([c]) => c === code) ? code : 'en';
+}
+
+/** The page's own text, from index.html, in the language in use (its English kept aside). */
+function translateStatic() {
+  document.querySelectorAll('header [title], header [aria-label], main [title], main [aria-label], #save').forEach((el) => {
+    for (const a of ['title', 'aria-label']) {
+      if (!el.hasAttribute(a)) continue;
+      const key = `en${a === 'title' ? 'Title' : 'Aria'}`;
+      el.dataset[key] ??= el.getAttribute(a);
+      el.setAttribute(a, tr(el.dataset[key]));
+    }
+    if (el.id === 'save') { el.dataset.enText ??= el.textContent; el.textContent = tr(el.dataset.enText); }
+  });
+}
+
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -47,11 +155,12 @@ function h(tag, attrs, ...kids) {
     } else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
     else if (v === true) el.setAttribute(k, '');
+    else if (k === 'title' || k === 'placeholder' || k === 'aria-label' || k === 'alt') el.setAttribute(k, tr(v));
     else el.setAttribute(k, v);
   }
   for (const kid of kids.flat(Infinity)) {
     if (kid == null || kid === false) continue;
-    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    el.append(kid instanceof Node ? kid : document.createTextNode(typeof kid === 'string' ? tr(kid) : String(kid)));
   }
   return el;
 }
@@ -99,6 +208,16 @@ function syncTheme() {
   if (!S.doc || S.theme === theme()) return;
   S.theme = theme();
   MH.call('theme', { theme: S.theme }).catch(() => {});
+}
+
+/** Have the window speak the language the config asks for (after a change, an undo or a
+ * reload). True when it changed. */
+async function syncLanguage() {
+  const want = wantedLanguage();
+  if (want === T.lang || want === S.langAsked) return false;
+  S.langAsked = want;
+  await useLanguage(want);
+  return T.lang === want;
 }
 
 const S = {
@@ -829,6 +948,9 @@ function describeAction(a) {
 }
 
 /** A few words for what turning a knob or wheel does, to name it on the board. */
+/** turnName(), as page content: a label of the person's own stays as they wrote it. */
+const turnLabel = (b) => (b?.label ? raw(b.label) : turnName(b));
+
 function turnName(b) {
   if (b?.label) return b.label;
   if (b?.plugin) return pluginAction(b.plugin.action)?.action.name || 'Plugin';
@@ -1185,9 +1307,9 @@ function renderLibrary() {
   const edit = lib.querySelector('.lib-edit');
   edit.classList.toggle('on', editing);
   edit.setAttribute('aria-pressed', String(editing));
-  edit.title = editing ? 'Done editing the list' : 'Edit the list: hide or show items, add or remove your own';
+  edit.title = tr(editing ? 'Done editing the list' : 'Edit the list: hide or show items, add or remove your own');
   edit.setAttribute('aria-label', edit.title);
-  lib.querySelector('.lib-search').placeholder = appsTab ? 'Search apps' : 'Search actions';
+  lib.querySelector('.lib-search').placeholder = tr(appsTab ? 'Search apps' : 'Search actions');
   const hidden = new Set(LIB().hidden || []);
   const shown = (a) => editing || !a.id || !hidden.has(a.id);
   const hiddenHere = [...hidden].filter((x) => x.startsWith('app:') === appsTab).length;
@@ -1235,7 +1357,7 @@ function renderLibrary() {
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } },
   },
   h('span', { class: 'lib-icon' }, a.img ? h('img', { src: a.img, alt: '' }) : (iconEl(a.icon) || a.name[0])),
-  h('span', { class: 'lib-name' }, a.name, a.from ? h('small', null, a.from) : null),
+  h('span', { class: 'lib-name' }, a.mine !== undefined || a.id?.startsWith('app:') ? raw(a.name) : a.name, a.from ? h('small', null, a.from) : null),
   a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null,
   editing ? h('span', { class: 'lib-ctls' }, ctls(a)) : null);
   const none = (text) => [h('div', { class: 'lib-none' }, text)];
@@ -1247,24 +1369,25 @@ function renderLibrary() {
       ontoggle: (e) => { if (!q) { if (e.currentTarget.open) S.lib.shut.delete(g); else S.lib.shut.add(g); } },
     }, h('summary', null, icon('chevron'), g, h('span', { class: 'n' }, list.length)), list.map(item)))
       : none(q ? 'No action has that name.' : 'Every action is hidden. Click Edit to show them again.')));
-  lib.querySelector('.lib-foot').textContent = editing
+  lib.querySelector('.lib-foot').textContent = tr(editing
     ? (appsTab
       ? 'The eye hides an app from this list; Show all brings them back. Nothing else changes: keys that open it still do.'
       : 'The eye hides an action from this list. Your own actions are saved from a key, knob, wheel or the dial: select it, then Save selected as action, or right-click a key.')
     : t
     ? `Click an action to put it on the selected ${t === 'key' ? 'key' : t}, or drag it anywhere on the hub. Dimmed ones don’t fit ${ON_WHAT[t]}.`
-    : 'Drag an action onto a key, knob, wheel or the dial. Drag a key here to clear it.';
+    : 'Drag an action onto a key, knob, wheel or the dial. Drag a key here to clear it.');
 }
 
 /* ------------------------------------------------------------------ top bar */
 
 function renderTop() {
   syncTheme();
+  syncLanguage().then((changed) => { if (changed) renderAll(); });
   const p = P();
   $('#profiles').replaceChildren(h('button', {
     class: 'profile-pick', title: 'Pick the profile to edit (the hub shows it too)', 'aria-haspopup': 'menu',
     onclick: (e) => pickProfileMenu(e.currentTarget),
-  }, h('span', { class: 'pp-label' }, 'Profile'), profileIcon(p), h('b', null, p.name || '(no name)'),
+  }, h('span', { class: 'pp-label' }, 'Profile'), profileIcon(p), h('b', null, p.name ? raw(p.name) : '(no name)'),
   startProfileName() === p.name ? h('span', { class: 'star', title: 'MisterHUB starts in this profile' }, '★') : null, icon('chevron')),
   h('button', {
     class: 'profile-pick profile-manage', title: 'Add, rename, delete, import and export profiles', 'aria-haspopup': 'menu',
@@ -1273,7 +1396,7 @@ function renderTop() {
   const d = dirty();
   const waiting = d && problems().length > 0;
   const st = $('#status');
-  st.textContent = !d ? (S.savedNote || '') : waiting ? 'Not saved: fix what’s marked' : 'Saving…';
+  st.textContent = tr(!d ? (S.savedNote || '') : waiting ? 'Not saved: fix what’s marked' : 'Saving…');
   st.className = `status${waiting ? ' dirty' : ''}`;
   $('#save').disabled = !d;
   $('#undo').disabled = !S.undo.length;
@@ -1285,7 +1408,8 @@ function pickProfileMenu(anchor) {
   showMenu(anchor, S.doc.profiles.map((q, i) => [`${q.name || '(no name)'}${startProfileName() === q.name ? '  ★' : ''}${pageCount(q) > 1 ? `  ·  ${pageCount(q)} pages` : ''}${i === S.p ? '\t✓' : ''}`, () => {
     S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
     if (i !== S.p) { S.p = i; renderAll(); showPicked(); }
-  }, i === S.p ? 'current' : '', profileIcon(q, 'menu-icon') || h('span', { class: 'menu-icon' })]));
+  }, i === S.p ? 'current' : '', profileIcon(q, 'menu-icon') || h('span', { class: 'menu-icon' }),
+  [q.name ? raw(q.name) : '(no name)', startProfileName() === q.name ? '  ★' : '', pageCount(q) > 1 ? `  ·  ${pageCount(q)} pages` : '']]));
 }
 
 /** Add, rename, delete, import and export profiles. */
@@ -1465,8 +1589,10 @@ function uprightBody(kind) {
 function moduleWords(d) {
   if (!d) return 'Connected';
   const i = d.info || {};
-  return ['Connected', d.serial ? `Serial ${d.serial}` : null, i.firmware ? `Firmware ${i.firmware}` : null, i.about || null, i.warning || null]
-    .filter(Boolean).join('\n');
+  // Line by line (and MisterHUB's description piece by piece), so each is translated whole.
+  const about = i.about ? i.about.split(', ').map((s) => tr(s)).join(', ') : null;
+  return ['Connected', d.serial ? `Serial ${d.serial}` : null, i.firmware ? `Firmware ${i.firmware}` : null, about, i.warning || null]
+    .filter(Boolean).map((s) => tr(s)).join('\n');
 }
 
 /** The modules MisterHUB sees, for Advanced. */
@@ -1506,7 +1632,7 @@ function card(kind, name, box, body, foot = []) {
 
 function footButton(name, title, sel) {
   const on = S.sel.t === sel.t && (sel.m === undefined || S.sel.m === sel.m);
-  return h('button', { class: `icon-btn${on ? ' on' : ''}`, title, 'aria-label': title, onclick: () => select(sel) }, icon(name));
+  return h('button', { class: `icon-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': sel.m || sel.t, onclick: () => select(sel) }, icon(name));
 }
 
 const isSel = (t, k, v) => S.sel.t === t && (k === undefined || S.sel[k] === v);
@@ -1589,7 +1715,7 @@ function renderStage() {
         title: KNOBS[pos], onclick: () => select({ t: 'knob', pos }),
       }),
       h('div', { class: 'knob-name', title: KNOBS[pos], style: { left: `${x - 6}px`, top: `${y + 80}px` } },
-        turnName(p.knobs?.[pos]) || pos[0].toUpperCase() + pos.slice(1)),
+        turnLabel(p.knobs?.[pos]) || pos[0].toUpperCase() + pos.slice(1)),
     ];
   });
   const knobsCard = card('knobs', 'Knobs', at.knobs, knobs,
@@ -1599,7 +1725,7 @@ function renderStage() {
     class: `wheel${isSel('wheel', 'side', side) ? ' sel-ring' : ''}`, 'data-ctl': `wheel:${side}`,
     style: { left: `${a}px`, width: `${b - a}px` },
     title: WHEELS[side], onclick: () => select({ t: 'wheel', side }),
-  }, h('span', null, turnName(p.wheels?.[side]) || (side === 'left' ? 'Left' : 'Right'))));
+  }, h('span', null, turnLabel(p.wheels?.[side]) || (side === 'left' ? 'Left' : 'Right'))));
   const rollerCard = card('roller', 'Scroll wheels', at.roller, wheels);
 
   const plate = L.plate;
@@ -1671,7 +1797,7 @@ function pageTabs() {
     oncontextmenu: (e) => { e.preventDefault(); openPage(n); pageMenu(n, { left: e.clientX, bottom: e.clientY }); },
     // Dragging a key onto a tab opens that page, to drop it there.
     ondragover: () => { if (typeof S.drag === 'number' && n !== curPage()) openPage(n); },
-  }, h('b', null, n + 1), pg.name ? ` ${pg.name}` : '')) : [];
+  }, h('b', null, n + 1), pg.name ? raw(` ${pg.name}`) : '')) : [];
   return h('div', { class: 'page-tabs', role: 'tablist', 'aria-label': 'Pages of keys' }, tabs,
     h('button', { class: 'add', title: 'Add a page of keys to this profile', onclick: () => addPage() },
       count > 1 ? '+' : '+ Page'));
@@ -1999,7 +2125,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     const input = h('input', {
       type: 'text', class: 'mono', value: a[t], placeholder: t === 'keys' ? 'ctrl+shift+m' : 'shift+f5', spellcheck: 'false',
       'aria-label': t === 'keys' ? 'Shortcut' : 'Game hotkey',
-      oninput: (e) => { problem.textContent = e.target.value ? (comboProblem(e.target.value) || '') : ''; set({ [t]: e.target.value.trim() }, false, tag); },
+      oninput: (e) => { problem.textContent = e.target.value ? tr(comboProblem(e.target.value) || '') : ''; set({ [t]: e.target.value.trim() }, false, tag); },
     });
     const rec = h('button', {
       class: 'btn small', onclick: () => startRecording(input, (combo) => {
@@ -2021,7 +2147,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     });
     const keysInput = h('input', {
       type: 'text', class: 'mono', value: v.keys || '', placeholder: 'alt+a', spellcheck: 'false', 'aria-label': 'Shortcut',
-      oninput: (e) => { problem.textContent = e.target.value ? (comboProblem(e.target.value) || '') : ''; store(e.target.value.trim(), appInput.value.trim()); },
+      oninput: (e) => { problem.textContent = e.target.value ? tr(comboProblem(e.target.value) || '') : ''; store(e.target.value.trim(), appInput.value.trim()); },
     });
     const rec = h('button', {
       class: 'btn small', onclick: () => startRecording(keysInput, (combo) => {
@@ -2074,9 +2200,9 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
           const d = JSON.parse(raw);
           const ok = d && typeof d === 'object' && !Array.isArray(d) && Object.values(d).every((x) => typeof x === 'boolean' || typeof x === 'string'
             || Number.isInteger(x) || (Array.isArray(x) && x.every(Number.isInteger)));
-          problem.textContent = ok ? '' : 'Use whole numbers, text, true or false, or lists of whole numbers.';
+          problem.textContent = ok ? '' : tr('Use whole numbers, text, true or false, or lists of whole numbers.');
           if (ok) store({ data: d });
-        } catch { problem.textContent = 'That isn’t JSON yet, e.g. {"brightness_pct": 50}.'; }
+        } catch { problem.textContent = tr('That isn’t JSON yet, e.g. {"brightness_pct": 50}.'); }
       },
     }), problem),
     hint(S.doc.home_assistant ? 'Called on your Home Assistant. Extra data is what the service takes besides the entity, e.g. {"brightness_step_pct": 10} for light.turn_on on a turn.' : 'Set up Home Assistant under Settings › Connections first.', !S.doc.home_assistant));
@@ -2169,7 +2295,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     const others = S.doc.profiles.map((p) => p.name);
     kids.push(h('div', { class: 'field' }, h('select', {
       'aria-label': 'Profile', onchange: (e) => set({ profile: e.target.value }, true),
-    }, others.map((n) => h('option', { value: n, selected: n === a.profile }, n)))),
+    }, others.map((n) => h('option', { value: n, selected: n === a.profile }, raw(n))))),
     others.length < 2 ? hint('Add another profile to switch to.') : null);
   } else if (t === 'lights') {
     kids.push(h('div', { class: 'field' }, h('select', {
@@ -2805,7 +2931,7 @@ function faceParts(k) {
       onerror: (e) => { if (glyph) e.target.replaceWith(glyph); else e.target.remove(); },
     }) : glyph;
   }
-  const label = k?.label && display !== 'icon' ? h('span', { class: 'label' }, k.label) : null;
+  const label = k?.label && display !== 'icon' ? h('span', { class: 'label' }, raw(k.label)) : null;
   const pos = k?.label_position || (ic ? 'bottom' : 'middle');
   // On its own, or with its title laid over it, the icon fills the key.
   const full = ic && (!label || ['middle', 'over_top', 'over_bottom'].includes(pos));
@@ -2851,7 +2977,7 @@ async function pickIcon(current) {
       const getPack = async (e) => {
         const b = e.currentTarget;
         b.disabled = true;
-        b.textContent = 'Downloading…';
+        b.textContent = tr('Downloading…');
         try {
           S.icons = await MH.call('getIconPack');
           iconFonts();
@@ -2860,7 +2986,7 @@ async function pickIcon(current) {
           renderAll();
         } catch (err) {
           b.disabled = false;
-          b.textContent = 'Get Tabler Icons';
+          b.textContent = tr('Get Tabler Icons');
           toast(`Couldn’t get Tabler Icons: ${err.message || err}`);
         }
       };
@@ -2870,7 +2996,7 @@ async function pickIcon(current) {
           const hits = (S.apps || []).filter((a) => !q || a.name.toLowerCase().includes(q));
           grid.replaceChildren(...(hits.length ? hits.map((a) => h('button', {
             class: 'icon-choice', title: a.name, onclick: () => done(`app:${a.name}`),
-          }, h('img', { class: 'app-thumb', src: appIdIconUrl(a.id), alt: '', loading: 'lazy' }), h('small', null, a.name)))
+          }, h('img', { class: 'app-thumb', src: appIdIconUrl(a.id), alt: '', loading: 'lazy' }), h('small', null, raw(a.name))))
             : [h('div', { class: 'more' }, S.apps ? 'No app has that name.' : 'Looking for apps…')]));
           return;
         }
@@ -3289,7 +3415,7 @@ function profilePanel() {
         'aria-label': 'Based on',
         onchange: (e) => setBase(e.target.value || null),
       }, h('option', { value: '', selected: !p.base }, 'Nothing: it stands on its own'),
-      bases.map((q) => h('option', { value: q.name, selected: q.name === p.base }, q.name)))),
+      bases.map((q) => h('option', { value: q.name, selected: q.name === p.base }, raw(q.name))))),
       hint(p.base
         ? `Keys, knobs, wheels, dial and lighting this profile leaves empty come from “${p.base}”, so a change there shows here too. ${fromBase} of its keys come from there.`
         : 'Build this profile on another to share keys: set the volume knob, mute and clock once in a profile such as “Base”, and every profile built on it has them.'),
@@ -3300,7 +3426,7 @@ function profilePanel() {
         'aria-label': 'Copy every key from',
         onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v) copyKeysFrom(v); },
       }, h('option', { value: '' }, 'Pick a profile…'),
-      S.doc.profiles.filter((q) => q !== p).map((q) => h('option', { value: q.name }, q.name)))),
+      S.doc.profiles.filter((q) => q !== p).map((q) => h('option', { value: q.name }, raw(q.name))))),
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     section('In this profile', h('div', { class: 'layers' },
       h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
@@ -3347,7 +3473,7 @@ function appsSection(p) {
   });
   const taken = new Set(S.doc.profiles.flatMap((q) => (q.apps || []).map(appKey)));
   return section('Follows these apps',
-    apps.length ? h('div', { class: 'chips' }, apps.map((rule, i) => h('span', { class: 'chip' }, rule,
+    apps.length ? h('div', { class: 'chips' }, apps.map((rule, i) => h('span', { class: 'chip' }, raw(rule),
       h('button', {
         class: 'chip-x', title: `Remove ${rule}`, 'aria-label': `Remove ${rule}`,
         onclick: () => commit((d) => {
@@ -3375,12 +3501,21 @@ function generalPanel() {
     section('Start-up', field('Profile when MisterHUB starts', h('select', {
       'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
-    }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, p.name)))),
-    hint('Start with Windows is in the tray icon’s menu.')),
+    }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, raw(p.name))))),
+    hint('Start with Windows is in the tray icon’s menu.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
     section('Appearance', field('This window', seg(
       [['system', 'Like Windows'], ['light', 'Light'], ['dark', 'Dark']], theme(),
       (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
     hint('Settings only: the hub keeps its own colours.'),
+    field('Language', h('select', {
+      'aria-label': 'Language',
+      onchange: (e) => commit((d) => setOrDel(d, 'language', e.target.value === 'system' ? undefined : e.target.value), { panel: true }),
+    }, [['system', null], ['en', 'English'], ...S.languages].map(([v, name]) => h('option', { value: v, selected: v === (S.doc.language || 'system') },
+      v === 'system' ? 'Like Windows' : raw(name))))),
+    hint(T.machine
+      ? 'Machine-translated for now: a native speaker hasn’t checked it yet. Corrections are welcome on GitHub.'
+      : 'For Settings, the tray menu and the words MisterHUB draws on the hub. Your own names and labels stay as you wrote them.'),
     imageField({
       label: 'Font for key titles', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
@@ -3716,7 +3851,9 @@ function pluginsPanel() {
     const n = used(p.uuid);
     const ok = await modal({
       title: `Remove ${p.name}?`,
-      text: `${n ? `${n} control${n > 1 ? 's use' : ' uses'} its actions and will do nothing until it’s added again. ` : ''}Its settings stay, in case you add it back.`,
+      // Sentence by sentence, so each is translated whole.
+      text: [n > 1 ? `${n} controls use its actions and will do nothing until it’s added again.` : n ? 'One control uses its actions and will do nothing until it’s added again.' : null,
+        n ? ' ' : null, 'Its settings stay, in case you add it back.'],
       buttons: [{ label: 'Cancel', value: false }, { label: 'Remove', value: true, kind: 'primary' }],
     });
     if (!ok) return;
@@ -3730,7 +3867,7 @@ function pluginsPanel() {
     });
     if (!ok) return;
     btn.disabled = true;
-    btn.textContent = 'Downloading…';
+    btn.textContent = tr('Downloading…');
     try {
       const r = await MH.call('getNode');
       toast(`Node.js ${r.version} is ready.`);
@@ -3748,7 +3885,8 @@ function pluginsPanel() {
       p.icon ? h('img', { src: p.icon, alt: '' }) : h('div', { class: 'plugin-noicon' }),
       h('div', { class: 'grow' },
         h('div', { class: 'plugin-name' }, p.name, h('span', { class: 'plugin-ver' }, ` ${p.version}`)),
-        h('div', { class: 'hint', style: { marginTop: 0 } }, [p.author, `${p.actions.length} action${p.actions.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ')),
+        h('div', { class: 'hint', style: { marginTop: 0 } }, p.author ? [raw(p.author), ' · '] : null,
+          p.actions.length === 1 ? '1 action' : `${p.actions.length} actions`),
         h('div', { class: `plugin-state${p.problem ? ' bad' : ''}` }, p.problem ? p.problem : (p.running ? 'Running' : (L.service ? 'Starting…' : 'Not running')))),
       h('button', { class: 'btn small', onclick: () => remove(p) }, 'Remove')))) : hint('None yet.'),
     L.broken.map((b) => hint(`${b.folder}: ${b.problem}`, true))));
@@ -4078,7 +4216,7 @@ function showMenu(anchor, items) {
   const menu = $('#menu');
   menu.replaceChildren(...items.map((it) => (it === '-' ? h('hr')
     : h('button', { role: 'menuitem', class: it[2] || '', onclick: () => { hideMenu(); it[1](); } },
-      it[3] || null, it[0].split('\t')[0], it[0].includes('\t') ? h('span', { class: 'shortcut' }, it[0].split('\t')[1]) : null))));
+      it[3] || null, it[4] || it[0].split('\t')[0], it[0].includes('\t') ? h('span', { class: 'shortcut' }, it[0].split('\t')[1]) : null))));
   menu.hidden = false;
   // An element, or a point such as where the mouse was right-clicked.
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor;
@@ -4125,7 +4263,7 @@ const askText = (title, label, value) => modal({
 let toastTimer = 0;
 function toast(text) {
   const t = $('#toast');
-  t.textContent = text;
+  t.textContent = tr(text);
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
@@ -4149,6 +4287,7 @@ function tiltBanner(text) {
 function banner(text, kind = 'error', actions = null) {
   const b = $('#banner');
   if (!text) { b.hidden = true; return; }
+  text = tr(text);
   b.className = `banner${kind === 'info' ? ' info' : ''}`;
   const m = /^(.+?[.:!?])(?:\s+|\n)([\s\S]+)$/.exec(text);
   const [lead, rest] = m && !m[1].includes('\n') ? [m[1], m[2]] : [text, null];
@@ -4167,7 +4306,7 @@ function startRecording(input, done) {
   S.recording = { input, done, before: input.value };
   input.classList.add('recording');
   input.value = '';
-  input.placeholder = 'Press the keys… (Esc cancels)';
+  input.placeholder = tr('Press the keys… (Esc cancels)');
   input.focus();
   input.addEventListener('blur', () => stopRecording(), { once: true });
 }
@@ -4343,6 +4482,8 @@ async function load() {
   S.version = r.version;
   S.exe = r.exe || 'misterhubd.exe';
   S.defaultConfig = r.defaultConfig !== false;
+  S.systemLanguage = r.systemLanguage || 'en';
+  S.languages = r.languages || [];
   if (r.syntaxError) { S.doc = null; renderFatal(r.syntaxError); return; }
   S.doc = r.config || {};
   if (!Array.isArray(S.doc.profiles) || !S.doc.profiles.length) S.doc.profiles = [{ name: 'Default' }];
@@ -4359,6 +4500,7 @@ async function load() {
   if (!r.problem) MH.call('notice').then((t) => { if (t) tiltBanner(t); }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   loadApps();
+  await syncLanguage();
   renderAll();
 }
 
@@ -4381,6 +4523,89 @@ async function pollDevices() {
       renderStage();
     }
   } catch { /* try again next time */ }
+}
+
+/* ------------------------------------------------------------------ tour */
+
+/** The first-run tour: where things are, one at a time. `at` finds what a step points to; a step
+ * without it (or whose target isn't on the page) sits in the middle. */
+const TOUR = [
+  { title: 'Welcome to MisterHUB', text: 'A quick look round, in seven steps. Skip it if you like: it’s under Settings › General whenever you want it again.' },
+  { at: () => $('#stage'), title: 'Your hub', text: 'This is your MasterHUB, as it’s set up now. Click a key, a knob, a scroll wheel or the dial to change what it does.' },
+  { at: () => $('#library'), title: 'Actions and apps', text: 'Drag an action or an app onto a key, a knob or the dial. Search finds them by name; the pencil hides the ones you don’t use.' },
+  { at: () => $('#panel'), title: 'The selected control', text: 'What the selected key, knob or dial does, and how a key looks, is set here. Drag the bar above it to make it taller.' },
+  { at: () => $('[data-foot="keypad"]') || $('[data-foot="dial"]'), title: 'Module settings', text: 'Each module has its own gear: the keypad’s holds its screen picture and key colours, the dial’s its screen. The bulbs set the lighting.' },
+  { at: () => $('#profiles'), title: 'Profiles', text: 'A profile is a whole set of keys. One can take over by itself while its app is in front. Manage adds ready-made profiles and the gallery’s.' },
+  { at: () => $('#prefs'), title: 'Settings', text: 'Start-up, language, the screensaver, connections to other apps and more. Changes save themselves as you go; Ctrl+Z undoes them.' },
+];
+
+/** Show the tour from its first step. */
+function startTour() {
+  hideMenu();
+  let i = 0;
+  const back = h('div', { class: 'tour', role: 'dialog', 'aria-modal': 'true' });
+  const hole = h('div', { class: 'tour-hole' });
+  const bubble = h('div', { class: 'tour-bubble' });
+  back.append(hole, bubble);
+  const end = () => {
+    back.remove();
+    window.removeEventListener('resize', place);
+    document.removeEventListener('keydown', keys, true);
+    try { localStorage.setItem('mh.tour', 'seen'); } catch { /* no storage */ }
+  };
+  const go = (n) => { i = n; show(); };
+  function place() {
+    const target = TOUR[i].at?.();
+    const r = target?.getBoundingClientRect();
+    const seen = r && r.width && r.height;
+    back.classList.toggle('middle', !seen);
+    if (!seen) { hole.style.cssText = ''; bubble.style.cssText = ''; return; }
+    const pad = 6;
+    Object.assign(hole.style, { left: `${r.left - pad}px`, top: `${r.top - pad}px`, width: `${r.width + 2 * pad}px`, height: `${r.height + 2 * pad}px` });
+    // Beside the target where there's room: below, above, left or right, else over it.
+    const bw = bubble.offsetWidth, bh = bubble.offsetHeight, gap = 14;
+    const W = window.innerWidth, H = window.innerHeight;
+    const clampX = (x) => Math.max(12, Math.min(W - bw - 12, x));
+    const clampY = (y) => Math.max(12, Math.min(H - bh - 12, y));
+    let x, y;
+    if (r.bottom + gap + bh < H) { x = clampX(r.left + r.width / 2 - bw / 2); y = r.bottom + pad + gap; }
+    else if (r.top - gap - bh > 0) { x = clampX(r.left + r.width / 2 - bw / 2); y = r.top - pad - gap - bh; }
+    else if (r.left - gap - bw > 0) { x = r.left - pad - gap - bw; y = clampY(r.top + r.height / 2 - bh / 2); }
+    else if (r.right + gap + bw < W) { x = r.right + pad + gap; y = clampY(r.top + r.height / 2 - bh / 2); }
+    else { x = clampX(r.left + r.width / 2 - bw / 2); y = clampY(r.top + r.height / 2 - bh / 2); }
+    Object.assign(bubble.style, { left: `${x}px`, top: `${y}px` });
+  }
+  function show() {
+    const s = TOUR[i];
+    const last = i === TOUR.length - 1;
+    bubble.replaceChildren(
+      h('div', { class: 'tour-step' }, `${i + 1} of ${TOUR.length}`),
+      h('h3', null, s.title),
+      h('p', null, s.text),
+      h('div', { class: 'tour-buttons' },
+        last ? null : h('button', { class: 'btn small ghost', onclick: end }, 'Skip the tour'),
+        h('span', { class: 'grow' }),
+        i ? h('button', { class: 'btn small', onclick: () => go(i - 1) }, 'Back') : null,
+        h('button', { class: 'btn small primary', onclick: () => (last ? end() : go(i + 1)) }, last ? 'Done' : 'Next')));
+    place();
+    bubble.querySelector('.primary').focus();
+  }
+  function keys(e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(); }
+    else if (e.key === 'ArrowRight' && i < TOUR.length - 1) { e.preventDefault(); go(i + 1); }
+    else if (e.key === 'ArrowLeft' && i > 0) { e.preventDefault(); go(i - 1); }
+  }
+  document.body.append(back);
+  window.addEventListener('resize', place);
+  document.addEventListener('keydown', keys, true);
+  show();
+}
+
+/** The tour, the first time the window opens with a config it can show. */
+function firstTour() {
+  let seen = true;
+  try { seen = !!localStorage.getItem('mh.tour'); } catch { /* no storage: don't keep showing it */ }
+  if (!seen && S.doc && $('#modal').hidden) setTimeout(startTour, 400);
 }
 
 /* ------------------------------------------------------------------ start */
@@ -4416,6 +4641,7 @@ $('#save').addEventListener('click', () => save());
 window.addEventListener('contextmenu', (e) => { if (!e.target.matches('input, textarea')) e.preventDefault(); });
 
 load().then(() => {
+  firstTour();
   pollDevices();
   loadPlugins();
   setInterval(pollDevices, 2500);
