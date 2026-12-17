@@ -302,7 +302,9 @@ mod unix {
     }
 
     #[derive(Default)]
-    pub struct Media;
+    pub struct Media {
+        _nothing_yet: (),
+    }
 
     impl Media {
         pub fn sample(&mut self) -> Option<Playing> {
