@@ -70,6 +70,10 @@ jobs:
       - name: Build release
         run: cargo build --release --locked -p misterhubd -p misterhub-cli
 
+      - name: Third-party notices
+        shell: pwsh
+        run: ./tools/third-party-notices.ps1 -Target aarch64-apple-darwin -Out target/release/THIRD-PARTY-NOTICES.txt
+
       - name: App
         run: |
           version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "misterhubd") | .version')
@@ -108,6 +112,10 @@ jobs:
 
       - name: Build release
         run: cargo build --release --locked -p misterhubd -p misterhub-cli
+
+      - name: Third-party notices
+        shell: pwsh
+        run: ./tools/third-party-notices.ps1 -Target x86_64-unknown-linux-gnu -Out target/release/THIRD-PARTY-NOTICES.txt
 
       - name: Archive
         run: |
