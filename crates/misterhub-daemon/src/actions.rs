@@ -138,7 +138,10 @@ impl Runner {
                     Media::PlayPause => Key::MediaPlayPause,
                     Media::Next => Key::MediaNextTrack,
                     Media::Previous => Key::MediaPrevTrack,
+                    #[cfg(not(target_os = "macos"))]
                     Media::Stop => Key::MediaStop,
+                    #[cfg(target_os = "macos")]
+                    Media::Stop => anyhow::bail!("Macs have no Stop media key"),
                     Media::Mute => Key::VolumeMute,
                     Media::VolumeUp => Key::VolumeUp,
                     Media::VolumeDown => Key::VolumeDown,
@@ -445,7 +448,7 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
             "space" => Key::Space,
             "backspace" => Key::Backspace,
             "delete" | "del" => Key::Delete,
-            "insert" | "ins" => Key::Insert,
+
             "home" => Key::Home,
             "end" => Key::End,
             "pageup" | "pgup" => Key::PageUp,
@@ -495,6 +498,7 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
 fn special_key(name: &str) -> Option<Option<Key>> {
     // Windows virtual-key codes.
     let vk = match name {
+        "insert" | "ins" => return Some(Some(Key::Insert)),
         "printscreen" | "prtsc" => 0x2C,
         "pause" => 0x13,
         "capslock" => 0x14,
@@ -510,7 +514,9 @@ fn special_key(name: &str) -> Option<Option<Key>> {
 fn special_key(name: &str) -> Option<Option<Key>> {
     match name {
         "capslock" => Some(Some(Key::CapsLock)),
-        "printscreen" | "prtsc" | "pause" | "numlock" | "scrolllock" => Some(None),
+        "insert" | "ins" | "printscreen" | "prtsc" | "pause" | "numlock" | "scrolllock" => {
+            Some(None)
+        }
         _ => None,
     }
 }
@@ -519,6 +525,7 @@ fn special_key(name: &str) -> Option<Option<Key>> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn special_key(name: &str) -> Option<Option<Key>> {
     Some(Some(match name {
+        "insert" | "ins" => Key::Insert,
         "printscreen" | "prtsc" => Key::PrintScr,
         "pause" => Key::Pause,
         "capslock" => Key::CapsLock,

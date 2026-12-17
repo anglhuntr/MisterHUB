@@ -41,7 +41,7 @@ libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rfd = { version = "0.18.0", default-features = false }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL", "NSArray", "NSEnumerator"] }
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]

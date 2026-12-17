@@ -358,7 +358,7 @@ fn parse_message(body: &Json) -> Result<Message, String> {
         Json::Null => 10,
         j => j
             .as_u64()
-            .filter(|&s| s <= MESSAGE_MAX_SECS.into())
+            .filter(|&s| s <= u64::from(MESSAGE_MAX_SECS))
             .ok_or(format!("\"seconds\" must be 0 to {MESSAGE_MAX_SECS}"))? as u32,
     };
     let color = match &body["color"] {
