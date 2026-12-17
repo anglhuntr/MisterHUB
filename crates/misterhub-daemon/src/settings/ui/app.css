@@ -220,6 +220,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 30px; align-content: start;
 }
 .panel > .p-head, .panel > .from-base, .panel > .more-opts, .panel > .sheet-tabs, .panel > .empty-panel, .panel > .row, .panel > .btn { grid-column: 1 / -1; }
+/* A row of buttons between sections keeps a section's distance from the next one. */
+.panel > .row { margin-bottom: 20px; }
 .grip { height: 7px; margin-bottom: -4px; flex: none; position: relative; z-index: 4; cursor: ns-resize; }
 .grip:hover { background: var(--accent-soft); }
 body.sheet .stage, body.sheet .grip, body.sheet .library { display: none; }

@@ -1,10 +1,13 @@
 # MisterHUB
 
 Open-source software for the **Cooler Master MasterHUB** modular control hub, whose own app
-is no longer maintained. Native Rust, one small exe, no account, nothing sent anywhere.
+is no longer maintained. Native Rust, one small exe, no account, no telemetry.
 
 Not affiliated with or endorsed by Cooler Master. It's an independent implementation written
 from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or assets.
+
+**[Download the latest release](https://github.com/anglhuntr/MisterHUB/releases/latest)**
+(Windows installer or portable zip; Mac and Linux previews).
 
 ![Settings: drag an action from the list onto the hub](docs/screenshots/settings-dark.png)
 
@@ -16,17 +19,26 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 - **Actions:** shortcuts, typed text, media keys, volume (master, per app, mic), audio devices,
   monitor brightness, programs and websites, macros, game hotkeys, timers, profile switches.
   Keys can also act on a hold or a double press, or toggle between two states.
+- **Key looks:** icons, colours, label size and place, GIFs, and looks that change with a
+  condition (muted, recording, a timer running).
 - **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, temperatures,
   weather, timer, and what's playing with its cover art. GIFs play on keys and the dial.
-- **Profiles** that switch with the app in front (`obs64`, `chrome: YouTube`). Ready-made ones
-  for media, calls, gaming and desktop work, and import from Cooler Master's MasterHUB.
+- **Profiles** that switch with the app in front (`obs64`, `chrome: YouTube`), with pages of
+  keys. Ready-made ones for media, calls, gaming and desktop work, a
+  [gallery](https://github.com/anglhuntr/MisterHUB-profiles) of more for popular apps and
+  games (each shown with a safety review before it's added), and import from Cooler Master's
+  MasterHUB and from Stream Deck profiles.
 - **Faders** that set the master, app or mic volume, monitor or hub brightness, a MIDI
   controller, an OBS source's volume or a Home Assistant light.
 - **Lighting** for the base, knobs and faders, per profile. Status lights show a muted mic,
   a camera in use or a running timer.
+- **Connections:** OBS Studio (scenes, recording, streaming, replay buffer, muting sources),
+  Home Assistant and MIDI.
 - **Stream Deck plugins** on keys, the dial and the knobs.
 - **Behaves well:** a screensaver, dark when the PC sleeps or the monitors turn off, the hub
-  handed back to its firmware on exit, light or dark theme, changes saved as you make them.
+  handed back to its firmware on exit, light or dark theme, changes saved as you make them,
+  and a short tour the first time.
+- **Languages:** English, Spanish, French, German, Japanese and Simplified Chinese.
 - **Scripts and AI assistants:** a local HTTP API and an MCP server (off until you turn it on).
 
 ![Settings in the light theme: lighting](docs/screenshots/settings-light.png)
@@ -52,19 +64,32 @@ The config lives in `%APPDATA%\MisterHUB\config.toml`. Settings writes it for yo
 option is documented in [`examples/config.toml`](examples/config.toml). For the details on
 actions, readings, the API and plugins, see the **[guide](docs/guide.md)**.
 
+## What it connects to
+
+No account and no usage data. MisterHUB goes online only for these:
+
+- **Updates:** once a day it asks GitHub for the newest release (General › Updates turns it off).
+- **Weather keys:** [Open-Meteo](https://open-meteo.com), for the place you type in.
+- **When you ask:** the profile gallery (GitHub), extra icons (Tabler Icons via jsDelivr) and
+  Node.js for plugins (nodejs.org; the download must match a checksum list signed by the
+  Node.js team).
+- **What you set up yourself:** OBS, Home Assistant, the plugins you add, and the local API.
+
 ## Status
 
 Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module, scroll wheels and
 5-fader module.
 
-| Works | Not yet |
+| Works | Built, not yet tried for real |
 |---|---|
-| Keys, dial, knobs, wheels, faders, LEDs, hot-plug | |
-| Settings, profiles, import and export | Code signing |
-| Live tiles, GIFs, icons, screensaver | macOS and Linux: built, not yet tried on a hub |
-| Sleep, shutdown and monitors-off handling | Native checks of the translations |
+| Keys, dial, knobs, wheels, faders, LEDs, hot-plug | macOS and Linux on a hub |
+| Settings, profiles, gallery, import and export | Going dark at sleep and shutdown |
+| Live tiles, GIFs, icons, screensaver, languages | OBS, Home Assistant and the video-call profiles with the real apps |
+| Monitors-off handling, MIDI | Native-speaker checks of the translations |
 | Installer, portable zip, update check | |
-| Stream Deck plugins (Node.js and native) | Firmware updates: won't be done (bricking risk) |
+| Stream Deck plugins (Node.js and native) | |
+
+Not done yet: code signing. Won't be done: firmware updates (bricking risk).
 
 **Known quirk:** at some angles the base keeps reporting that it's moving, with or without
 MisterHUB running. Windows counts each report as you using the PC, so the monitors won't turn

@@ -189,9 +189,12 @@ const SMALL_WORDS = new Set(['a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for',
  */
 function titleCase(s) {
   // Quoted parts are names: kept as written.
-  return s.split(/(“[^”]*”|‘[^’]*’|"[^"]*")/).map((part, i) => (i % 2 ? part : titleWords(part))).join('');
+  const parts = s.split(/(“[^”]*”|‘[^’]*’|"[^"]*")/);
+  // Only the text's own first and last words are always capitalized, not those beside a quote:
+  // In “media” the LEDs Show.
+  return parts.map((part, i) => (i % 2 ? part : titleWords(part, i === 0, i === parts.length - 1))).join('');
 }
-function titleWords(s) {
+function titleWords(s, atStart = true, atEnd = true) {
   const tokens = s.split(/(\s+)/);
   const words = tokens.map((t, i) => ({ t, i })).filter((w) => w.t.trim());
   words.forEach((w, n) => {
@@ -204,8 +207,8 @@ function titleWords(s) {
     const prev = words[n - 1]?.t;
     if (prev && /^\d[\d.,]*%?$/.test(prev)) return; // a unit: “100 ms”, “3 x 5”
     const next = words[n + 1]?.t;
-    const last = n === words.length - 1 || /^[/(]/.test(next || '') || /[:/)]$/.test(w.t);
-    if (n > 0 && !last && SMALL_WORDS.has(core.toLowerCase())) return;
+    const last = (atEnd && n === words.length - 1) || /^[/(]/.test(next || '') || /[:/)]$/.test(w.t);
+    if ((n > 0 || !atStart) && !last && SMALL_WORDS.has(core.toLowerCase())) return;
     // Each part of a hyphenated word: “Start-Up”, “Ready-Made”.
     tokens[w.i] = w.t.replace(/(^|[^\p{L}\p{N}’'])(\p{Ll})/gu, (m, before, c) => before + c.toUpperCase());
   });
