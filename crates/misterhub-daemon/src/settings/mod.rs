@@ -7,6 +7,8 @@
 //! The page talks to this side with small JSON messages (`{id, cmd, args}`), answered through
 //! `MH.reply(id, ok, value)`.
 
+mod backups;
+mod bundle;
 pub(crate) mod doc;
 pub(crate) mod live;
 pub(crate) mod page;
@@ -229,6 +231,25 @@ impl State {
             "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
+            "importProfiles" => self.import_profiles(window, args),
+            "masterHubApp" => Ok(json!(crate::mhz::app_folder().is_some())),
+            "importMasterHubApp" => match crate::mhz::app_folder() {
+                Some(dir) => {
+                    crate::mhz::from_app(&dir, &self.config_dir(), &taken(args)).map(imported_json)
+                }
+                None => Ok(Json::Null),
+            },
+            "exportProfiles" => self.export_profiles(window, args),
+            "backups" => Ok(backups::list(&self.opts.config)),
+            "backupNow" => std::fs::read_to_string(&self.opts.config)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| backups::make(&self.opts.config, &text))
+                .map(|_| backups::list(&self.opts.config)),
+            "restoreBackup" => self.restore_backup(args),
+            "openBackups" => {
+                backups::open_folder(&self.opts.config);
+                Ok(Json::Null)
+            }
             "plugins" => Ok(plugins::list(&self.opts.config)),
             "addPlugin" => match rfd::FileDialog::new()
                 .set_title("Add a Stream Deck plugin")
@@ -299,6 +320,7 @@ impl State {
         if let Err(e) = Config::parse(&text) {
             return Ok(json!({ "invalid": format!("{e:#}") }));
         }
+        backups::daily(&path, &current);
         if !self.backed_up && !current.is_empty() {
             let bak = path.with_extension("toml.bak");
             match std::fs::write(&bak, &current) {
@@ -373,6 +395,94 @@ impl State {
             }),
             None => Json::Null,
         }
+    }
+
+    /// Profiles from `.mhz` (MasterHUB) and `.misterhub` files the user picks.
+    fn import_profiles(&self, window: &Window, args: &Json) -> anyhow::Result<Json> {
+        let Some(files) = rfd::FileDialog::new()
+            .set_title("Import profiles")
+            .add_filter(
+                "Profiles (MasterHUB .mhz, MisterHUB .misterhub)",
+                &["mhz", "misterhub"],
+            )
+            .set_parent(window)
+            .pick_files()
+        else {
+            return Ok(Json::Null);
+        };
+        let mut taken = taken(args);
+        let mut all = crate::mhz::Imported::default();
+        for f in files {
+            let name = f
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let got = if name.to_lowercase().ends_with(".mhz") {
+                crate::mhz::from_mhz(&f, &self.config_dir(), &taken)
+            } else {
+                bundle::import(&f, &self.config_dir(), &taken)
+            };
+            match got {
+                Ok(got) => {
+                    taken.extend(
+                        got.profiles
+                            .iter()
+                            .filter_map(|p| p["name"].as_str().map(str::to_owned)),
+                    );
+                    all.profiles.extend(got.profiles);
+                    all.notes.extend(got.notes);
+                }
+                Err(e) => all.notes.push(format!("{name}: {e:#}")),
+            }
+        }
+        log!("settings: imported {} profiles", all.profiles.len());
+        Ok(imported_json(all))
+    }
+
+    fn export_profiles(&self, window: &Window, args: &Json) -> anyhow::Result<Json> {
+        let profiles = args["profiles"].as_array().cloned().unwrap_or_default();
+        let file: String = args["name"]
+            .as_str()
+            .unwrap_or("profiles")
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let Some(dest) = rfd::FileDialog::new()
+            .set_title("Export profiles")
+            .add_filter("MisterHUB profiles", &["misterhub"])
+            .set_file_name(format!("{}.misterhub", file.trim()))
+            .set_parent(window)
+            .save_file()
+        else {
+            return Ok(Json::Null);
+        };
+        let notes = bundle::export(&profiles, &self.config_dir(), &dest)?;
+        log!(
+            "settings: exported {} profiles to {}",
+            profiles.len(),
+            dest.display()
+        );
+        Ok(json!({ "saved": dest.display().to_string(), "notes": notes }))
+    }
+
+    /// Put a backup back, keeping a backup of the config as it was.
+    fn restore_backup(&mut self, args: &Json) -> anyhow::Result<Json> {
+        let name = args["file"].as_str().unwrap_or("");
+        let text = backups::read(&self.opts.config, name)?;
+        let current = std::fs::read_to_string(&self.opts.config).unwrap_or_default();
+        if !current.trim().is_empty() {
+            backups::make(&self.opts.config, &current)?;
+        }
+        write_atomically(&self.opts.config, &text)?;
+        self.on_disk = Some(text);
+        log!("settings: put back {name}");
+        Ok(json!({ "restored": true }))
     }
 
     fn pick_program(&self, window: &Window) -> Json {
@@ -511,6 +621,20 @@ fn open_apps() -> Json {
     }
     out.sort_by_key(|v| v["exe"].as_str().unwrap_or_default().to_owned());
     Json::Array(out)
+}
+
+/// The profile names the page already has, so imports don't clash with them.
+fn taken(args: &Json) -> Vec<String> {
+    args["taken"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn imported_json(i: crate::mhz::Imported) -> Json {
+    json!({ "profiles": i.profiles, "notes": i.notes })
 }
 
 /// The time now in each of `zones` (Windows time zone names), as clocks show it.

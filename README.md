@@ -22,6 +22,7 @@ This is an independent interoperability implementation written from the protocol
 | Mic mute and level, switching audio devices, monitor and hub brightness | tested on hardware |
 | Toggle keys, game hotkeys, seeking, album art | tested on hardware |
 | Timer, weather, temperature and time-zone tiles; status lights | tested on hardware |
+| Import from MasterHUB (`.mhz` and its own profiles), export, backups | built; not yet tested on hardware |
 | Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
 | Firmware update | will not be implemented |
@@ -128,6 +129,17 @@ from a terminal, it prints its log there too.
   follows that level, so the base can dim with the volume. For each module the first that
   applies wins; when none does, the profile's lighting comes back. `mic_in_use` and
   `camera_in_use` are what Windows' own "in use" icon shows.
+- Profiles from Cooler Master's MasterHUB come over from the **+** menu in Settings: **Import
+  profiles…** takes its exported `.mhz` files, and **Import from MasterHUB on this PC** takes
+  the ones it keeps in `%APPDATA%\MasterHub`. Key pictures, shortcuts, links, apps, text,
+  timers, multi-step keys, knobs, the dial, the wheels and the lighting come over; each extra
+  keypad page or folder becomes a profile of its own, with keys that switch between them. What
+  MisterHUB doesn't do (OBS, Discord, closing apps, lighting switches) is listed, and those
+  keys are left empty. Pictures go in `imported\` beside the config.
+- **Export** in the same menu writes a profile, or all of them, to a `.misterhub` file with
+  their pictures, which **Import profiles…** reads on another PC.
+- Settings keeps a copy of the config in `backups\` each day it saves a change (the newest
+  30), and General lists them to put one back.
 - A profile can follow apps: `apps = ["obs64", "chrome: YouTube"]` makes it take over while
   OBS, or a Chrome window with YouTube in its title, is in front, and hands back when it isn't.
   Program names are the exe's, with or without `.exe`; case doesn't matter, and a title rule

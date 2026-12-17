@@ -328,6 +328,16 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
             "left" => Key::LeftArrow,
             "right" => Key::RightArrow,
             "plus" => Key::Unicode('+'),
+            // Windows virtual-key codes for keys with no character.
+            "printscreen" | "prtsc" => Key::Other(0x2C),
+            "pause" => Key::Other(0x13),
+            "capslock" => Key::Other(0x14),
+            "numlock" => Key::Other(0x90),
+            "scrolllock" => Key::Other(0x91),
+            n if n.len() == 4 && n.starts_with("num") && n.as_bytes()[3].is_ascii_digit() => {
+                // VK_NUMPAD0 (0x60) .. VK_NUMPAD9.
+                Key::Other(0x60 + u32::from(n.as_bytes()[3] - b'0'))
+            }
             f if f.len() >= 2
                 && f.starts_with('f')
                 && f[1..].chars().all(|c| c.is_ascii_digit()) =>

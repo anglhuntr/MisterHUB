@@ -1864,6 +1864,7 @@ function generalPanel() {
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
     }), hint('A .ttf or .otf file. Without one, MisterHUB uses a Windows font.')),
     statusSection(),
+    backupSection(),
     apiSection(),
     section('Config file', h('div', { class: 'image-field' }, h('div', { class: 'path' }, S.path)),
       h('div', { class: 'row', style: { marginTop: '10px' } },
@@ -1871,6 +1872,41 @@ function generalPanel() {
         h('button', { class: 'btn small', onclick: () => reloadFromFile() }, 'Reload from file')),
       hint('Saving keeps the comments in the file. The previous version is kept as config.toml.bak.')),
   ];
+}
+
+/** Copies of the config MisterHUB keeps, to put one back. */
+function backupSection() {
+  if (!S.backups) {
+    S.backups = [];
+    MH.call('backups').then((list) => { S.backups = list || []; if (!busy()) renderPanel(); }).catch(() => {});
+  }
+  const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const rows = S.backups.slice(0, 8).map((b) => h('div', { class: 'row backup' },
+    h('div', { class: 'grow' }, when(b.when), h('span', { class: 'hint', style: { marginTop: 0, marginLeft: '8px' } }, `${Math.max(1, Math.round(b.bytes / 1024))} KB`)),
+    h('button', { class: 'btn small', onclick: () => restoreBackup(b) }, 'Put back')));
+  return section('Backups', rows,
+    h('div', { class: 'row', style: { marginTop: '10px' } },
+      h('button', { class: 'btn small', onclick: async () => { S.backups = await MH.call('backupNow'); renderPanel(); toast('Backed up.'); } }, 'Back up now'),
+      h('button', { class: 'btn small', onclick: () => MH.call('openBackups') }, 'Open folder')),
+    hint(`MisterHUB keeps a copy of the config each day you change something, up to ${30}. Pictures aren’t copied; they stay where they are.`));
+}
+
+async function restoreBackup(b) {
+  const ok = await modal({
+    title: 'Put this backup back?',
+    text: `The config goes back to how it was on ${new Date(b.when).toLocaleString()}. The way it is now is kept as a backup too, so this can be undone the same way.`,
+    buttons: [{ label: 'Cancel', value: false }, { label: 'Put back', value: true, kind: 'primary' }],
+  });
+  if (!ok) return;
+  try {
+    await MH.call('restoreBackup', { file: b.file });
+  } catch (e) {
+    await modal({ title: 'Couldn’t put it back', text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
+    return;
+  }
+  S.backups = null;
+  await load();
+  toast('Backup put back.');
 }
 
 const WHEN = [
@@ -2112,7 +2148,58 @@ function addProfileMenu(anchor) {
   showMenu(anchor, [
     ['New profile', () => newProfile(false)],
     [`Duplicate “${P().name}”`, () => newProfile(true)],
-  ]);
+    '-',
+    ['Import profiles…', () => importProfiles('importProfiles')],
+    S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
+    [`Export “${P().name}”…`, () => exportProfiles([P()], P().name)],
+    S.doc.profiles.length > 1 ? ['Export all profiles…', () => exportProfiles(S.doc.profiles, 'MisterHUB profiles')] : null,
+  ].filter(Boolean));
+}
+
+/**
+ * Profiles from MasterHUB (.mhz files, or the ones it keeps on this PC) or from .misterhub
+ * files. MisterHUB names them so they don't clash, and says what it couldn't bring over.
+ */
+async function importProfiles(call) {
+  let r;
+  try {
+    r = await MH.call(call, { taken: S.doc.profiles.map((p) => p.name) });
+  } catch (e) {
+    await modal({ title: 'Couldn’t import', text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
+    return;
+  }
+  if (!r) return;
+  const added = r.profiles || [];
+  if (added.length) {
+    commit((d) => {
+      d.profiles.push(...added);
+      S.p = d.profiles.length - added.length;
+    }, { panel: true });
+    S.sel = { t: 'profile' };
+    renderAll();
+  }
+  const names = added.map((p) => `“${p.name}”`);
+  await modal({
+    title: added.length ? `Imported ${added.length === 1 ? names[0] : `${added.length} profiles`}` : 'Nothing imported',
+    text: added.length > 1 ? `${names.join(', ')}. Pages and folders became profiles of their own, with keys that switch between them.`
+      : (r.notes?.length ? null : 'There were no profiles in it.'),
+    list: r.notes?.length ? r.notes : null,
+    buttons: [{ label: 'OK', value: null, kind: 'primary' }],
+  });
+}
+
+async function exportProfiles(profiles, name) {
+  let r;
+  try {
+    r = await MH.call('exportProfiles', { profiles, name });
+  } catch (e) {
+    await modal({ title: 'Couldn’t export', text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
+    return;
+  }
+  if (!r) return;
+  if (r.notes?.length) {
+    await modal({ title: 'Exported', text: r.saved, list: r.notes, buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
+  } else toast(`Exported to ${r.saved.split('\\').pop()}.`);
 }
 
 /* ------------------------------------------------------------------ menus, dialogs */
@@ -2133,7 +2220,7 @@ function showMenu(anchor, items) {
 function hideMenu() { $('#menu').hidden = true; }
 document.addEventListener('mousedown', (e) => { if (!$('#menu').hidden && !$('#menu').contains(e.target)) hideMenu(); });
 
-function modal({ title, text, buttons, input }) {
+function modal({ title, text, list, buttons, input }) {
   return new Promise((resolve) => {
     const back = $('#modal');
     let field = null;
@@ -2146,6 +2233,7 @@ function modal({ title, text, buttons, input }) {
     back.replaceChildren(h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('h2', null, title),
       text ? h('p', null, text) : null,
+      list?.length ? h('ul', { class: 'notes' }, list.map((n) => h('li', null, n))) : null,
       field ? h('div', { class: 'field' }, h('label', null, input.label), field) : null,
       h('div', { class: 'buttons' }, buttons.map((b) => h('button', {
         class: `btn${b.kind ? ` ${b.kind}` : ''}`,
@@ -2349,6 +2437,7 @@ async function load() {
   let r;
   try {
     r = await MH.call('load');
+  MH.call('masterHubApp').then((v) => { S.masterHubApp = !!v; }).catch(() => {});
   } catch (e) {
     renderFatal(e.message);
     return;

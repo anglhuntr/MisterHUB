@@ -21,6 +21,7 @@ mod in_use;
 mod live;
 mod logging;
 mod mcp;
+mod mhz;
 mod plugins;
 mod power;
 mod render;

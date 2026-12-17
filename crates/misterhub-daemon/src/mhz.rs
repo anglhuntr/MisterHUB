@@ -1,0 +1,1193 @@
+//! Bringing profiles over from Cooler Master's MasterHUB app: its exported `.mhz` files, and
+//! the profiles it keeps on this PC.
+//!
+//! A `.mhz` file is a zip with one JSON document per profile; the app keeps the same documents
+//! in `%APPDATA%\MasterHub`, listed in `profiles.json`. Each document holds, per module serial:
+//! keypad pages of 15 keys (with folders of 15 more), the three knobs (`rotateB`, `rotateR`,
+//! `rotateG`: left, right and middle), the dial, the two wheels and the lighting. Most functions
+//! store the key combination they press, so those come over as shortcuts; the rest are matched
+//! to MisterHUB's own actions where there is one, and listed as left out where there isn't.
+//!
+//! The result is profiles in the JSON shape the settings page edits, with the key pictures
+//! written under `imported\` beside the config.
+
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use serde_json::{Map, Value as Json, json};
+
+use crate::actions::parse_combo;
+use crate::config::{MACRO_STEPS, WAIT_MAX_MS};
+use crate::log;
+
+/// What an import brought over.
+#[derive(Debug, Default)]
+pub struct Imported {
+    /// Profiles in the settings page's JSON shape.
+    pub profiles: Vec<Json>,
+    /// What couldn't be brought over, one line each.
+    pub notes: Vec<String>,
+}
+
+/// One MasterHUB profile document, with the name it should get here.
+struct Source {
+    name: String,
+    doc: Json,
+}
+
+/// The profiles in a `.mhz` file.
+pub fn from_mhz(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Result<Imported> {
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut zip = zip::ZipArchive::new(file).context("this isn't a MasterHUB profile file")?;
+    let mut sources = Vec::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        if entry.is_dir() || entry.size() > 64 << 20 {
+            continue;
+        }
+        let mut text = String::new();
+        if entry.read_to_string(&mut text).is_err() {
+            continue;
+        }
+        let Ok(doc) = serde_json::from_str::<Json>(&text) else {
+            continue;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported");
+        let name = doc["profileName"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(stem)
+            .trim()
+            .to_owned();
+        sources.push(Source { name, doc });
+    }
+    if sources.is_empty() {
+        bail!("there are no MasterHUB profiles in {}", path.display());
+    }
+    Ok(convert_all(sources, config_dir, taken))
+}
+
+/// Where MasterHUB keeps its profiles on this PC, if it has any.
+pub fn app_folder() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("MasterHub");
+    dir.join("profiles.json").is_file().then_some(dir)
+}
+
+/// The profiles MasterHUB keeps in `dir` (see [`app_folder`]).
+pub fn from_app(dir: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Result<Imported> {
+    let list: Json = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("profiles.json")).context("reading MasterHUB's list")?,
+    )?;
+    let mut sources = Vec::new();
+    for p in list.as_array().into_iter().flatten() {
+        let (Some(id), Some(serial)) = (p["id"].as_u64(), p["serialNumber"].as_str()) else {
+            continue;
+        };
+        // Serials are letters and digits; anything else isn't a file name to follow.
+        if !serial.chars().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let file = dir.join(format!("profile{id}_{serial}"));
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<Json>(&text) else {
+            continue;
+        };
+        let name = p["label"]
+            .as_str()
+            .or(doc["profileName"].as_str())
+            .unwrap_or("MasterHUB")
+            .trim()
+            .to_owned();
+        sources.push(Source { name, doc });
+    }
+    if sources.is_empty() {
+        bail!("MasterHUB has no profiles on this PC");
+    }
+    Ok(convert_all(sources, config_dir, taken))
+}
+
+fn convert_all(sources: Vec<Source>, config_dir: &Path, taken: &[String]) -> Imported {
+    let mut names: HashSet<String> = taken.iter().map(|s| s.to_lowercase()).collect();
+    let mut out = Imported::default();
+    for s in sources {
+        let mut conv = Converter {
+            config_dir,
+            names: &mut names,
+            notes: Vec::new(),
+            images: None,
+            base: String::new(),
+        };
+        let profiles = conv.profile(&s.name, &s.doc);
+        out.notes
+            .extend(conv.notes.into_iter().map(|n| format!("{}: {n}", s.name)));
+        out.profiles.extend(profiles);
+    }
+    out
+}
+
+struct Converter<'a> {
+    config_dir: &'a Path,
+    /// Profile names in use (lowercase), so new ones don't clash.
+    names: &'a mut HashSet<String>,
+    notes: Vec<String>,
+    /// The folder the pictures go in, made on first use: (absolute, as written in the config).
+    images: Option<(PathBuf, String)>,
+    /// The first profile's name, to name the pictures' folder.
+    base: String,
+}
+
+/// The modules a document has, first real one of each kind. MasterHUB also stores a
+/// placeholder keypad under a fake serial (`CT...`), which is skipped.
+fn first_module<'j>(doc: &'j Json, key: &str) -> Option<&'j Json> {
+    let map = doc[key].as_object()?;
+    map.iter()
+        .find(|(serial, v)| serial.starts_with("MH") && !v.is_null())
+        .map(|(_, v)| v)
+}
+
+/// A keypad page and the profile it becomes.
+struct Page<'j> {
+    name: String,
+    keys: &'j [Json],
+    /// The profile the back key goes to (for a folder).
+    parent: Option<String>,
+    /// The profiles the page keys go to.
+    prev: Option<String>,
+    next: Option<String>,
+    /// Which page or folder this is, for the pictures' file names.
+    tag: String,
+}
+
+impl Converter<'_> {
+    fn unique(&mut self, want: &str) -> String {
+        let want = if want.trim().is_empty() {
+            "MasterHUB"
+        } else {
+            want.trim()
+        };
+        let mut name = want.to_owned();
+        let mut n = 2;
+        while self.names.contains(&name.to_lowercase()) {
+            name = format!("{want} {n}");
+            n += 1;
+        }
+        self.names.insert(name.to_lowercase());
+        name
+    }
+
+    /// The profile(s) for one MasterHUB profile: one per keypad page and folder.
+    fn profile(&mut self, name: &str, doc: &Json) -> Vec<Json> {
+        let main = self.unique(name);
+        self.base = main.clone();
+        let shared = self.shared(doc);
+        let pages: Vec<&[Json]> = first_module(doc, "keypad")
+            .and_then(Json::as_array)
+            .map(|pages| {
+                pages
+                    .iter()
+                    .filter_map(|p| p.as_array().map(Vec::as_slice))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if pages.is_empty() {
+            let mut p = shared;
+            p.insert("name".into(), json!(main));
+            return vec![Json::Object(p)];
+        }
+        let names: Vec<String> = (0..pages.len())
+            .map(|i| {
+                if i == 0 {
+                    main.clone()
+                } else {
+                    self.unique(&format!("{main} · page {}", i + 1))
+                }
+            })
+            .collect();
+        let mut todo: Vec<Page> = pages
+            .iter()
+            .enumerate()
+            .map(|(i, keys)| Page {
+                name: names[i].clone(),
+                keys,
+                parent: None,
+                prev: (i > 0).then(|| names[i - 1].clone()),
+                next: names.get(i + 1).cloned(),
+                tag: format!("p{}", i + 1),
+            })
+            .collect();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < todo.len() {
+            let mut folders = Vec::new();
+            let keys = self.keys(&todo[at], &mut folders);
+            todo.extend(folders);
+            let mut p = shared.clone();
+            p.insert("name".into(), json!(todo[at].name));
+            if !keys.is_empty() {
+                p.insert("keys".into(), Json::Array(keys));
+            }
+            out.push(Json::Object(p));
+            at += 1;
+        }
+        out
+    }
+
+    /// The parts every page shares: knobs, dial, wheels and lighting.
+    fn shared(&mut self, doc: &Json) -> Map<String, Json> {
+        let mut p = Map::new();
+        if let Some(knobs) = first_module(doc, "knobsList") {
+            let mut out = Map::new();
+            for (field, pos) in [
+                ("rotateB", "left"),
+                ("rotateG", "middle"),
+                ("rotateR", "right"),
+            ] {
+                let k = &knobs[field];
+                if k.is_null() {
+                    continue;
+                }
+                let f = function(k);
+                let what = format!("{pos} knob");
+                if let Some(turn) = self.turn(f, &f["right"], &f["left"], &what) {
+                    out.insert(pos.into(), json!({ "turn": turn }));
+                }
+            }
+            if !out.is_empty() {
+                p.insert("knobs".into(), Json::Object(out));
+            }
+        }
+        if let Some(d) = first_module(doc, "dialEncoder") {
+            let dial = self.dial(d);
+            if !dial.is_empty() {
+                p.insert("dial".into(), Json::Object(dial));
+            }
+        }
+        if let Some(r) = first_module(doc, "rollerBlock") {
+            let mut out = Map::new();
+            for side in ["left", "right"] {
+                let w = &r[side];
+                let what = format!("{side} wheel");
+                // Rolling down is "clockwise".
+                if let Some(turn) = self.turn(w, &w["down"], &w["up"], &what) {
+                    out.insert(side.into(), json!({ "turn": turn }));
+                }
+            }
+            if !out.is_empty() {
+                p.insert("wheels".into(), Json::Object(out));
+            }
+        }
+        if first_module(doc, "sliders5List").is_some_and(|s| {
+            s.as_object().is_some_and(|m| {
+                m.values()
+                    .any(|v| v["btnFunc"].as_str().is_some_and(|f| !f.is_empty()))
+            })
+        }) {
+            self.note(
+                "the sliders' settings weren't brought over (MisterHUB doesn't set sliders yet)",
+            );
+        }
+        if let Some(l) = lighting(&doc["deviceLightingEffect"]) {
+            p.insert("lighting".into(), l);
+        }
+        p
+    }
+
+    fn dial(&mut self, d: &Json) -> Map<String, Json> {
+        let mut out = Map::new();
+        let f = function(d);
+        if let Some(turn) = self.turn(f, &f["right"], &f["left"], "dial") {
+            out.insert("turn".into(), turn);
+        }
+        if let Some(a) = combo(&d["hotkey"]["key"]) {
+            out.insert("press".into(), a);
+        }
+        let func = f["btnFunc"]
+            .as_str()
+            .or(d["btnFunc"].as_str())
+            .unwrap_or("");
+        let screen = match d["lcdDisplayMode"].as_str().unwrap_or("Default") {
+            "Clock" => Some(json!("clock")),
+            "CPU Usage" => Some(json!("cpu")),
+            "GPU Usage" => Some(json!("gpu")),
+            "CPU Temperature" => Some(json!("cpu_temp")),
+            "GPU Temperature" => Some(json!("gpu_temp")),
+            "Image" => self.picture(&d["imageBuffer"], "dial").map(Json::String),
+            _ if func == "volume-control" => Some(json!("volume")),
+            _ => None,
+        };
+        if d["imageType"].as_str() == Some("gif") && d["lcdDisplayMode"].as_str() == Some("Image") {
+            self.note("the dial's animation came over as a still picture");
+        }
+        if let Some(s) = screen {
+            out.insert("screen".into(), s);
+        }
+        out
+    }
+
+    /// A knob, wheel or dial turn: `cw` and `ccw` are the two directions' settings.
+    fn turn(&mut self, f: &Json, cw: &Json, ccw: &Json, what: &str) -> Option<Json> {
+        let func = f["btnFunc"].as_str().unwrap_or("");
+        let up = |side: &Json| side["dropdownOption"].as_i64() == Some(0);
+        match func {
+            "" => None,
+            "volume-control" => {
+                let step = if cw["volumeAction"].as_str() == Some("volume-down") {
+                    -2
+                } else {
+                    2
+                };
+                Some(json!({ "volume": step }))
+            }
+            "brightness" => Some(json!({ "hub_brightness": if up(cw) { 5 } else { -5 } })),
+            "scroll-up-down" => Some(json!({ "scroll": if up(cw) { -3 } else { 3 } })),
+            _ => match (combo(&cw["hotkey"]["key"]), combo(&ccw["hotkey"]["key"])) {
+                (Some(c), Some(a)) => Some(json!({ "clockwise": c, "anticlockwise": a })),
+                (Some(c), None) => Some(c),
+                // Only one direction set: it fires either way, as a single action does.
+                (None, Some(a)) => Some(a),
+                (None, None) => {
+                    self.left_out(what, f);
+                    None
+                }
+            },
+        }
+    }
+
+    /// The keys of one page; folders on it are added to `folders`.
+    fn keys<'j>(&mut self, page: &Page<'j>, folders: &mut Vec<Page<'j>>) -> Vec<Json> {
+        let mut out = Vec::new();
+        for (i, k) in page.keys.iter().enumerate().take(15) {
+            let func = k["btnFunc"].as_str().unwrap_or("");
+            let title = k["title"].as_str().unwrap_or("").trim();
+            let what = if title.is_empty() {
+                format!("key {}", i + 1)
+            } else {
+                format!("key {} ({title})", i + 1)
+            };
+            let mut key = Map::new();
+            key.insert("key".into(), json!(i));
+            // The finished face, title and all, is the best picture; a colour key keeps its text.
+            let picture = (k["displayType"].as_str() == Some("image"))
+                .then(|| {
+                    self.picture(&k["bigImageBuffer"], &format!("{}-key{}", page.tag, i + 1))
+                        .or_else(|| {
+                            self.picture(&k["imageBuffer"], &format!("{}-key{}", page.tag, i + 1))
+                        })
+                })
+                .flatten();
+            match picture {
+                Some(path) => {
+                    key.insert("image".into(), json!(path));
+                }
+                None => {
+                    if k["enableTitle"].as_bool() != Some(false) && !title.is_empty() {
+                        key.insert("label".into(), json!(title));
+                    }
+                    if let Some(c) = rgb(&k["btnColor"]).filter(|c| c != "#222223") {
+                        key.insert("color".into(), json!(c));
+                    }
+                    if key.contains_key("label")
+                        && let Some(c) = rgb(&k["btnTextColor"])
+                    {
+                        key.insert("text_color".into(), json!(c));
+                    }
+                }
+            }
+            let action = match func {
+                "next-page" => page.next.clone().map(|n| json!({ "profile": n })),
+                "previous-page" => page
+                    .parent
+                    .clone()
+                    .or_else(|| page.prev.clone())
+                    .map(|n| json!({ "profile": n })),
+                "new-folder" => {
+                    let inside = k["folder"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    let label = if title.is_empty() {
+                        format!("folder {}", i + 1)
+                    } else {
+                        title.to_owned()
+                    };
+                    let name = self.unique(&format!("{} · {label}", page.name));
+                    folders.push(Page {
+                        name: name.clone(),
+                        keys: inside,
+                        parent: Some(page.name.clone()),
+                        prev: None,
+                        next: None,
+                        tag: format!("{}-f{}", page.tag, i + 1),
+                    });
+                    Some(json!({ "profile": name }))
+                }
+                "timer" => {
+                    let secs = k["countDownSecondDuration"].as_u64().unwrap_or(60);
+                    key.insert("show".into(), json!("timer"));
+                    Some(json!({ "timer": secs.div_ceil(60).clamp(1, 1440) }))
+                }
+                _ => self.action(k, func, &what),
+            };
+            if let Some(a) = action {
+                key.insert("action".into(), a);
+            }
+            if key.len() > 1 {
+                out.push(Json::Object(key));
+            }
+        }
+        out
+    }
+
+    /// A key's action, for the functions that aren't about pages.
+    fn action(&mut self, k: &Json, func: &str, what: &str) -> Option<Json> {
+        let blank = |field: &str| k[field].as_str().is_none_or(|s| s.trim().is_empty());
+        // Set to open a link, an app or some text, but none chosen: nothing to bring over.
+        if func.is_empty()
+            || (func == "web-url" && blank("url"))
+            || (func == "app-files" && blank("appFilePath"))
+            || (func == "text" && blank("content"))
+        {
+            return None;
+        }
+        let a = match func {
+            "hot-key" if k["hotKeySettingMode"].as_str() == Some("macro") => {
+                recorded(&k["hotkeyMacro"]["keys"])
+            }
+            "multi-tasking" => {
+                let mut steps = Vec::new();
+                for (n, step) in k["actionList"].as_array().into_iter().flatten().enumerate() {
+                    let f = step["action"].as_str().unwrap_or("");
+                    let Some(a) = self.action(step, f, what) else {
+                        continue;
+                    };
+                    if n > 0 {
+                        steps.push(json!({ "wait": 280 }));
+                    }
+                    match a.get("macro").and_then(Json::as_array) {
+                        Some(inner) => steps.extend(inner.iter().cloned()),
+                        None => steps.push(a),
+                    }
+                }
+                steps.truncate(MACRO_STEPS);
+                (!steps.is_empty()).then(|| json!({ "macro": steps }))
+            }
+            "text" => k["content"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| json!({ "text": s })),
+            "web-url" => k["url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|u| {
+                    let url = if u.contains("://") {
+                        u.to_owned()
+                    } else {
+                        format!("https://{u}")
+                    };
+                    json!({ "run": ["explorer.exe", url] })
+                }),
+            "app-files" => {
+                let path = k["appFilePath"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match (k["actionAppMode"].as_str(), path) {
+                    (Some("Close"), Some(_)) => {
+                        self.note(&format!(
+                            "{what} closes an app, which MisterHUB doesn't do yet"
+                        ));
+                        None
+                    }
+                    (_, Some(p)) if p.to_lowercase().ends_with(".exe") => Some(json!({ "run": p })),
+                    (_, Some(p)) => Some(json!({ "run": ["explorer.exe", p] })),
+                    (_, None) => None,
+                }
+            }
+            "macro" => {
+                let steps: Vec<Json> = k["macro"]
+                    .as_str()
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|c| {
+                        let names: Vec<Json> = c.split('+').map(|n| json!(n.trim())).collect();
+                        combo(&Json::Array(names))
+                    })
+                    .take(MACRO_STEPS)
+                    .collect();
+                match steps.len() {
+                    0 => None,
+                    1 => steps.into_iter().next(),
+                    _ => Some(json!({ "macro": steps })),
+                }
+            }
+            "volume-control" => Some(json!({ "media": match k["volumeAction"].as_str() {
+                Some("volume-down") => "volume_down",
+                Some("volume-off") => "mute",
+                _ => "volume_up",
+            } })),
+            "play-pause" if k["appFilePath"].as_str().is_some_and(|p| !p.is_empty()) => {
+                self.note(&format!(
+                    "{what} plays a sound file, which MisterHUB doesn't do yet"
+                ));
+                return None;
+            }
+            "play-pause" => Some(json!({ "media": "play_pause" })),
+            "scroll-up-down" => Some(
+                json!({ "scroll": if k["dropdownOption"].as_i64() == Some(0) { -3 } else { 3 } }),
+            ),
+            _ => combo(&k["hotkey"]["key"]),
+        };
+        if a.is_none() {
+            self.left_out(what, k);
+        }
+        a
+    }
+
+    fn left_out(&mut self, what: &str, f: &Json) {
+        let func = f["btnFunc"].as_str().or(f["action"].as_str()).unwrap_or("");
+        if func.is_empty() {
+            return;
+        }
+        let kind = match func.split('-').next().unwrap_or("") {
+            _ if func.starts_with("discord") => "a Discord action",
+            _ if func.starts_with("streamlabs") => "a Streamlabs action",
+            _ if func.starts_with("keypad-")
+                || func.starts_with("record-")
+                || func.contains("scene") =>
+            {
+                "an OBS action"
+            }
+            "lighting" => "a lighting effect switch",
+            "profile" => "a profile switch",
+            _ => "something MisterHUB doesn't do yet",
+        };
+        let name = f["btnName"]
+            .as_str()
+            .or(f["title"].as_str())
+            .unwrap_or(func);
+        self.note(&format!(
+            "{what} was left empty: \u{201c}{name}\u{201d} is {kind}"
+        ));
+    }
+
+    fn note(&mut self, n: &str) {
+        if !self.notes.iter().any(|x| x == n) {
+            self.notes.push(n.to_owned());
+        }
+    }
+
+    /// Writes a picture MasterHUB stored as `{ "type": "Buffer", "data": [...] }` and gives
+    /// its path as the config should hold it.
+    fn picture(&mut self, buf: &Json, file: &str) -> Option<String> {
+        let data: Vec<u8> = buf["data"]
+            .as_array()?
+            .iter()
+            .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+            .collect::<Option<_>>()?;
+        // A JPEG (what MasterHUB stores) or a PNG; anything else isn't a picture we draw.
+        let ext = match data.get(..4)? {
+            [0xFF, 0xD8, ..] => "jpg",
+            [0x89, b'P', b'N', b'G'] => "png",
+            _ => return None,
+        };
+        if self.images.is_none() {
+            match image_folder(self.config_dir, &self.base) {
+                Ok(f) => self.images = Some(f),
+                Err(e) => {
+                    log!("import: {e:#}");
+                    return None;
+                }
+            }
+        }
+        let (dir, rel) = self.images.as_ref()?;
+        let name = format!("{file}.{ext}");
+        match std::fs::write(dir.join(&name), &data) {
+            Ok(()) => Some(format!("{rel}/{name}")),
+            Err(e) => {
+                log!("import: writing {name}: {e}");
+                None
+            }
+        }
+    }
+}
+
+/// A new folder for imported pictures, `imported\<name>` beside the config: (where it is, and
+/// how the config names it).
+pub fn image_folder(config_dir: &Path, name: &str) -> anyhow::Result<(PathBuf, String)> {
+    let slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let root = config_dir.join("imported");
+    let mut n = 1;
+    loop {
+        let folder = if n == 1 {
+            slug.clone()
+        } else {
+            format!("{slug}-{n}")
+        };
+        let dir = root.join(&folder);
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+            return Ok((dir, format!("imported/{folder}")));
+        }
+        n += 1;
+    }
+}
+
+/// The function in use on a knob or the dial: its list entry, or the knob itself.
+fn function(k: &Json) -> &Json {
+    let i = k["functionIndex"].as_u64().unwrap_or(0) as usize;
+    match k["functionList"].get(i) {
+        Some(f) if f.is_object() => f,
+        _ => k,
+    }
+}
+
+/// `{r, g, b}` as `#RRGGBB`.
+fn rgb(c: &Json) -> Option<String> {
+    let part = |k: &str| c[k].as_u64().and_then(|v| u8::try_from(v).ok());
+    Some(format!(
+        "#{:02X}{:02X}{:02X}",
+        part("r")?,
+        part("g")?,
+        part("b")?
+    ))
+}
+
+const EFFECTS: [&str; 10] = [
+    "off",
+    "static",
+    "breathing",
+    "strobe",
+    "spring",
+    "cycling",
+    "random",
+    "wave",
+    "water",
+    "rainbow",
+];
+
+/// The lighting: one setting for every module, or one for the base and one for the knobs.
+fn lighting(l: &Json) -> Option<Json> {
+    let one = |v: &Json| -> Option<Map<String, Json>> {
+        let effect = match &v["effect"] {
+            Json::String(s) => s.parse::<usize>().ok(),
+            Json::Number(n) => n.as_u64().map(|n| n as usize),
+            _ => None,
+        }?;
+        let mut m = Map::new();
+        m.insert("effect".into(), json!(EFFECTS.get(effect)?));
+        if let Some(c) = v["color"]
+            .as_str()
+            .filter(|c| c.len() == 7 && c.starts_with('#'))
+        {
+            m.insert("color".into(), json!(c.to_uppercase()));
+        }
+        if let Some(b) = v["brightness"].as_u64().filter(|b| *b <= 100) {
+            m.insert("brightness".into(), json!(b));
+        }
+        Some(m)
+    };
+    if l["currentLightingEffectDevice"].as_str() != Some("single") {
+        return one(&l["wholeDevice"]).map(Json::Object);
+    }
+    let mut out = Map::new();
+    for (field, kind) in [("basex64", "base"), ("m003", "knobs")] {
+        if let Some(m) = first_module(l, field).and_then(one) {
+            out.insert(kind.into(), Json::Object(m));
+        }
+    }
+    (!out.is_empty()).then_some(Json::Object(out))
+}
+
+/// A key combination as MasterHUB names keys (nut.js names), as an action: a shortcut, or a
+/// media action for the media keys.
+fn combo(names: &Json) -> Option<Json> {
+    let names: Vec<&str> = names.as_array()?.iter().filter_map(Json::as_str).collect();
+    if let [one] = names.as_slice()
+        && let Some(m) = media(one)
+    {
+        return Some(json!({ "media": m }));
+    }
+    let parts: Vec<String> = names.iter().map(|n| key_name(n)).collect::<Option<_>>()?;
+    shortcut(parts)
+}
+
+fn shortcut(mut parts: Vec<String>) -> Option<Json> {
+    if parts.is_empty() {
+        return None;
+    }
+    // Modifiers first, as people write them; each key once.
+    let rank = |p: &String| {
+        ["ctrl", "shift", "alt", "win"]
+            .iter()
+            .position(|m| m == p)
+            .unwrap_or(4)
+    };
+    parts.sort_by_key(rank);
+    parts.dedup();
+    let combo = parts.join("+");
+    parse_combo(&combo).ok()?;
+    Some(json!({ "keys": combo }))
+}
+
+fn media(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "AudioMute" => "mute",
+        "AudioVolDown" => "volume_down",
+        "AudioVolUp" => "volume_up",
+        "AudioPlayPause" | "AudioPlay" | "AudioPause" => "play_pause",
+        "AudioStop" => "stop",
+        "AudioPrev" | "AudioRewind" => "previous",
+        "AudioNext" | "AudioForward" => "next",
+        _ => return None,
+    })
+}
+
+/// A MasterHUB key name as ours.
+fn key_name(name: &str) -> Option<String> {
+    let n = name.trim();
+    let up = n.to_ascii_uppercase();
+    let named = match up.as_str() {
+        "CONTROL" | "CTRL" | "LEFTCONTROL" | "RIGHTCONTROL" | "CONTROLLEFT" | "CONTROLRIGHT" => {
+            "ctrl"
+        }
+        "SHIFT" | "LEFTSHIFT" | "RIGHTSHIFT" | "SHIFTLEFT" | "SHIFTRIGHT" | "RIGHT SHIFT" => {
+            "shift"
+        }
+        "ALT" | "LEFTALT" | "RIGHTALT" | "ALTLEFT" | "ALTRIGHT" => "alt",
+        "META" | "WIN" | "WINDOWS" | "SUPER" | "LEFTSUPER" | "RIGHTSUPER" | "SUPERRIGHT" => "win",
+        "ESCAPE" | "ESC" => "esc",
+        "TAB" => "tab",
+        "SPACE" | "" => "space",
+        "RETURN" | "ENTER" => "enter",
+        "BACKSPACE" => "backspace",
+        "DELETE" => "delete",
+        "INSERT" => "insert",
+        "HOME" => "home",
+        "END" => "end",
+        "PAGEUP" | "PAGE UP" => "pageup",
+        "PAGEDOWN" | "PAGE DOWN" => "pagedown",
+        "LEFT" | "ARROWLEFT" => "left",
+        "RIGHT" | "ARROWRIGHT" => "right",
+        "UP" | "ARROWUP" => "up",
+        "DOWN" | "ARROWDOWN" => "down",
+        "PRINT" | "PRINTSCREEN" => "printscreen",
+        "PAUSE" => "pause",
+        "CAPSLOCK" => "capslock",
+        "NUMLOCK" => "numlock",
+        "SCROLLLOCK" => "scrolllock",
+        "+" | "ADD" => "plus",
+        "SUBTRACT" | "MINUS" => "-",
+        "MULTIPLY" => "*",
+        "DIVIDE" => "/",
+        "DECIMAL" | "PERIOD" => ".",
+        "EQUAL" => "=",
+        "GRAVE" | "TILDE" | "~" | "BACKQUOTE" => "`",
+        "{" | "LEFTBRACKET" | "BRACKETLEFT" => "[",
+        "}" | "RIGHTBRACKET" | "BRACKETRIGHT" => "]",
+        "BACKSLASH" | "|" => "\\",
+        "SEMICOLON" | ":" => ";",
+        "QUOTE" | "\"" => "'",
+        "COMMA" | "<" => ",",
+        ">" => ".",
+        "SLASH" | "?" => "/",
+        "_" => "-",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(named.to_owned());
+    }
+    if n == " " {
+        return Some("space".into());
+    }
+    if let Some(d) = up.strip_prefix("NUMPAD") {
+        return d
+            .parse::<u8>()
+            .ok()
+            .filter(|d| *d <= 9)
+            .map(|d| format!("num{d}"));
+    }
+    if let Some(rest) = up.strip_prefix("KEY").or_else(|| up.strip_prefix("DIGIT"))
+        && rest.len() == 1
+    {
+        return Some(rest.to_lowercase());
+    }
+    if let Some(d) = up.strip_prefix("NUM")
+        && d.len() == 1
+    {
+        return Some(d.into());
+    }
+    if up.len() >= 2
+        && up.starts_with('F')
+        && up[1..].parse::<u8>().is_ok_and(|f| (1..=24).contains(&f))
+    {
+        return Some(up.to_lowercase());
+    }
+    let mut chars = n.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_control() => Some(c.to_lowercase().to_string()),
+        _ => None,
+    }
+}
+
+/// nut.js key numbers, as MasterHUB records them in a press-and-release macro.
+fn nut_key(code: u64) -> Option<String> {
+    let s = match code {
+        0 => "space",
+        1 => "esc",
+        2 => "tab",
+        3 | 5 => "alt",
+        4 | 6 => "ctrl",
+        7 | 9 => "shift",
+        8 | 10 => "win",
+        11..=34 => return Some(format!("f{}", code - 10)),
+        35..=44 => return Some((code - 35).to_string()),
+        45..=70 => return Some(char::from(b'a' + (code - 45) as u8).to_string()),
+        71 => "`",
+        72 => "-",
+        73 => "=",
+        74 => "backspace",
+        75 => "[",
+        76 => "]",
+        77 => "\\",
+        78 => ";",
+        79 => "'",
+        80 | 101 => "enter",
+        81 => ",",
+        82 | 100 => ".",
+        83 | 99 => "/",
+        84 => "left",
+        85 => "up",
+        86 => "right",
+        87 => "down",
+        88 => "printscreen",
+        89 => "pause",
+        90 => "insert",
+        91 => "delete",
+        92 => "home",
+        93 => "end",
+        94 => "pageup",
+        95 => "pagedown",
+        96 => "plus",
+        97 => "-",
+        98 => "*",
+        102..=111 => return Some(format!("num{}", code - 102)),
+        112 => "capslock",
+        113 => "scrolllock",
+        114 => "numlock",
+        _ => return None,
+    };
+    Some(s.to_owned())
+}
+
+/// A recorded macro (presses, releases and pauses) as ours: each chord of keys held together
+/// becomes one shortcut, with the pauses between.
+fn recorded(steps: &Json) -> Option<Json> {
+    let mut out = Vec::new();
+    let mut held: Vec<String> = Vec::new();
+    let mut fresh = false;
+    for s in steps.as_array()? {
+        let Some(key) = s["code"]
+            .as_u64()
+            .and_then(nut_key)
+            .or_else(|| s["name"].as_str().and_then(key_name))
+        else {
+            continue;
+        };
+        match s["action"].as_str() {
+            Some("Press") => {
+                if !held.contains(&key) {
+                    held.push(key);
+                }
+                fresh = true;
+            }
+            Some("Release") => {
+                if fresh && let Some(a) = shortcut(held.clone()) {
+                    out.push(a);
+                }
+                fresh = false;
+                held.retain(|k| *k != key);
+            }
+            _ => {}
+        }
+        // MasterHUB waits this long (in milliseconds) after the step.
+        if let Some(ms) = s["seconds"].as_u64().filter(|ms| *ms > 0) {
+            out.push(json!({ "wait": ms.min(u64::from(WAIT_MAX_MS)) }));
+        }
+    }
+    if fresh && let Some(a) = shortcut(held) {
+        out.push(a);
+    }
+    while out.last().is_some_and(|a| a.get("wait").is_some()) {
+        out.pop();
+    }
+    out.truncate(MACRO_STEPS);
+    match out.len() {
+        0 => None,
+        1 => out.pop(),
+        _ => Some(json!({ "macro": out })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_names_and_combos() {
+        assert_eq!(
+            combo(&json!(["Control", "+"])),
+            Some(json!({ "keys": "ctrl+plus" }))
+        );
+        assert_eq!(
+            combo(&json!(["Shift", "Control", "Z"])),
+            Some(json!({ "keys": "ctrl+shift+z" }))
+        );
+        assert_eq!(
+            combo(&json!(["Win", "X"])),
+            Some(json!({ "keys": "win+x" }))
+        );
+        assert_eq!(
+            combo(&json!(["Shift", "}"])),
+            Some(json!({ "keys": "shift+]" }))
+        );
+        assert_eq!(combo(&json!(["PageUp"])), Some(json!({ "keys": "pageup" })));
+        assert_eq!(
+            combo(&json!(["AudioNext"])),
+            Some(json!({ "media": "next" }))
+        );
+        assert_eq!(
+            combo(&json!(["Print"])),
+            Some(json!({ "keys": "printscreen" }))
+        );
+        assert_eq!(combo(&json!(["NumPad7"])), Some(json!({ "keys": "num7" })));
+        assert_eq!(combo(&json!([])), None);
+        assert_eq!(combo(&json!(["Hyper"])), None);
+    }
+
+    #[test]
+    fn recorded_macros_become_chords() {
+        let steps = json!([
+            { "action": "Press", "code": 4, "name": "Ctrl" },
+            { "action": "Press", "code": 47, "name": "C" },
+            { "action": "Release", "code": 47, "seconds": 150 },
+            { "action": "Release", "code": 4 },
+            { "action": "Press", "code": 80 },
+            { "action": "Release", "code": 80, "seconds": 20 },
+        ]);
+        assert_eq!(
+            recorded(&steps),
+            Some(json!({ "macro": [{ "keys": "ctrl+c" }, { "wait": 150 }, { "keys": "enter" }] }))
+        );
+    }
+
+    #[test]
+    fn lighting_whole_and_single() {
+        let whole = json!({ "currentLightingEffectDevice": "whole",
+            "wholeDevice": { "effect": 2, "color": "#743adf", "brightness": 50 } });
+        assert_eq!(
+            lighting(&whole),
+            Some(json!({ "effect": "breathing", "color": "#743ADF", "brightness": 50 }))
+        );
+        let single = json!({ "currentLightingEffectDevice": "single",
+            "basex64": { "MHBS01": { "effect": "1", "color": "#743ADF", "brightness": 50 }, "undefined": { "effect": "1" } },
+            "m003": { "MHKB03": { "effect": "9", "brightness": 88 } } });
+        assert_eq!(
+            lighting(&single),
+            Some(json!({
+                "base": { "effect": "static", "color": "#743ADF", "brightness": 50 },
+                "knobs": { "effect": "rainbow", "brightness": 88 },
+            }))
+        );
+    }
+
+    fn sample() -> Json {
+        let key = |f: &str, title: &str, extra: Json| {
+            let mut k = json!({ "btnFunc": f, "title": title, "displayType": "color", "enableTitle": true,
+                "btnColor": { "r": 46, "g": 23, "b": 74 }, "btnTextColor": { "r": 255, "g": 255, "b": 255 },
+                "hotkey": { "key": [], "code": [] } });
+            for (n, v) in extra.as_object().unwrap() {
+                k[n] = v.clone();
+            }
+            k
+        };
+        let mut page1: Vec<Json> = (0..15).map(|_| key("", "", json!({}))).collect();
+        page1[0] = key(
+            "hot-key",
+            "Copy",
+            json!({ "hotkey": { "key": ["Control", "C"] } }),
+        );
+        page1[1] = key("web-url", "Site", json!({ "url": "example.com" }));
+        page1[2] = key("timer", "Tea", json!({ "countDownSecondDuration": 150 }));
+        page1[3] = key("next-page", "Next", json!({}));
+        page1[4] = key("record-start-stop", "Rec", json!({}));
+        let mut inside: Vec<Json> = (0..15).map(|_| key("", "", json!({}))).collect();
+        inside[0] = key("previous-page", "Back", json!({}));
+        page1[5] = key("new-folder", "Apps", json!({ "folder": inside }));
+        page1[6] = key(
+            "app-files",
+            "Pad",
+            json!({ "appFilePath": "C:\\Windows\\notepad.exe", "actionAppMode": "Open" }),
+        );
+        page1[7] = key(
+            "multi-tasking",
+            "Both",
+            json!({ "actionList": [
+            { "action": "hot-key", "hotkey": { "key": ["Win", "D"] } },
+            { "action": "text", "content": "hi" },
+        ] }),
+        );
+        let mut page2: Vec<Json> = (0..15).map(|_| key("", "", json!({}))).collect();
+        page2[0] = key("previous-page", "Back", json!({}));
+        let turn = |f: &str, l: Json, r: Json| json!({ "btnFunc": f, "functionIndex": 0, "functionList": [{ "btnFunc": f, "left": l, "right": r }] });
+        json!({
+            "profileName": "Work",
+            "keypad": { "MHKD15X": [page1, page2], "CT99999999999": [[]] },
+            "knobsList": { "MHKB03X": {
+                "rotateB": turn("volume-control", json!({ "volumeAction": "volume-down" }), json!({ "volumeAction": "volume-up" })),
+                "rotateR": turn("hot-key", json!({ "hotkey": { "key": ["Control", "-"] } }), json!({ "hotkey": { "key": ["Control", "+"] } })),
+                "rotateG": turn("lighting-effect", json!({}), json!({})),
+            } },
+            "dialEncoder": { "MHDD01X": { "lcdDisplayMode": "Clock", "hotkey": { "key": ["AudioMute"] },
+                "functionIndex": 0, "functionList": [{ "btnFunc": "volume-control",
+                    "left": { "volumeAction": "volume-down" }, "right": { "volumeAction": "volume-up" } }] } },
+            "rollerBlock": { "MHRR02X": {
+                "left": { "btnFunc": "scroll-up-down", "up": { "dropdownOption": 0 }, "down": { "dropdownOption": 1 } },
+                "right": { "btnFunc": "hot-key", "up": { "hotkey": { "key": ["PageUp"] } }, "down": { "hotkey": { "key": ["PageDown"] } } },
+            } },
+            "deviceLightingEffect": { "currentLightingEffectDevice": "whole", "wholeDevice": { "effect": 1, "color": "#112233", "brightness": 40 } },
+        })
+    }
+
+    #[test]
+    fn a_profile_with_pages_and_a_folder() {
+        let dir = std::env::temp_dir().join(format!("misterhub-mhz-{}", std::process::id()));
+        let mut names: HashSet<String> = ["work".to_owned()].into();
+        let mut c = Converter {
+            config_dir: &dir,
+            names: &mut names,
+            notes: Vec::new(),
+            images: None,
+            base: String::new(),
+        };
+        let out = c.profile("Work", &sample());
+        let names: Vec<&str> = out.iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Work 2", "Work 2 · page 2", "Work 2 · Apps"]);
+        let keys = out[0]["keys"].as_array().unwrap();
+        let by = |i: u64| keys.iter().find(|k| k["key"] == i).unwrap();
+        assert_eq!(by(0)["action"], json!({ "keys": "ctrl+c" }));
+        assert_eq!(by(0)["label"], "Copy");
+        assert_eq!(by(0)["color"], "#2E174A");
+        assert_eq!(
+            by(1)["action"],
+            json!({ "run": ["explorer.exe", "https://example.com"] })
+        );
+        assert_eq!(by(2)["action"], json!({ "timer": 3 }));
+        assert_eq!(by(2)["show"], "timer");
+        assert_eq!(by(3)["action"], json!({ "profile": "Work 2 · page 2" }));
+        assert!(by(4).get("action").is_none());
+        assert_eq!(by(5)["action"], json!({ "profile": "Work 2 · Apps" }));
+        assert_eq!(
+            by(6)["action"],
+            json!({ "run": "C:\\Windows\\notepad.exe" })
+        );
+        assert_eq!(
+            by(7)["action"],
+            json!({ "macro": [{ "keys": "win+d" }, { "wait": 280 }, { "text": "hi" }] })
+        );
+        assert_eq!(out[1]["keys"][0]["action"], json!({ "profile": "Work 2" }));
+        assert_eq!(out[2]["keys"][0]["action"], json!({ "profile": "Work 2" }));
+        // Knobs, dial, wheels and lighting on every page.
+        for p in &out {
+            assert_eq!(p["knobs"]["left"]["turn"], json!({ "volume": 2 }));
+            assert_eq!(
+                p["knobs"]["right"]["turn"],
+                json!({ "clockwise": { "keys": "ctrl+plus" }, "anticlockwise": { "keys": "ctrl+-" } })
+            );
+            assert!(p["knobs"].get("middle").is_none());
+            assert_eq!(
+                p["dial"],
+                json!({ "turn": { "volume": 2 }, "press": { "media": "mute" }, "screen": "clock" })
+            );
+            assert_eq!(p["wheels"]["left"]["turn"], json!({ "scroll": 3 }));
+            assert_eq!(
+                p["wheels"]["right"]["turn"],
+                json!({ "clockwise": { "keys": "pagedown" }, "anticlockwise": { "keys": "pageup" } })
+            );
+            assert_eq!(
+                p["lighting"],
+                json!({ "effect": "static", "color": "#112233", "brightness": 40 })
+            );
+        }
+        assert!(
+            c.notes
+                .iter()
+                .any(|n| n.contains("key 5 (Rec)") && n.contains("OBS")),
+            "{:?}",
+            c.notes
+        );
+        assert!(
+            c.notes.iter().any(|n| n.contains("middle knob")),
+            "{:?}",
+            c.notes
+        );
+        // What comes out is a config MisterHUB reads.
+        let doc = json!({ "profiles": out });
+        let (text, _) = crate::settings::doc::apply("", &doc).unwrap();
+        crate::config::Config::parse(&text).unwrap();
+    }
+
+    /// The profiles MasterHUB keeps on this PC, when asked for (`MISTERHUB_MHZ_APP=1`).
+    #[test]
+    fn this_pcs_masterhub_profiles() {
+        if std::env::var_os("MISTERHUB_MHZ_APP").is_none() {
+            return;
+        }
+        let dir = app_folder().expect("MasterHUB's folder");
+        let out = std::env::temp_dir().join(format!("misterhub-mhz-app-{}", std::process::id()));
+        let got = from_app(&dir, &out, &[]).unwrap();
+        let doc = json!({ "profiles": got.profiles });
+        let (text, _) = crate::settings::doc::apply("", &doc).unwrap();
+        crate::config::Config::parse(&text).unwrap();
+        eprintln!("notes {:#?}\n{text}", got.notes);
+    }
+
+    /// The two profiles that come with MasterHUB, if they are where the static analysis put
+    /// them (they are not part of this repository).
+    #[test]
+    fn masterhubs_own_profiles() {
+        let Some(dir) = std::env::var_os("MISTERHUB_MHZ_SAMPLES").map(PathBuf::from) else {
+            return;
+        };
+        let out = std::env::temp_dir().join(format!("misterhub-mhz-real-{}", std::process::id()));
+        for f in std::fs::read_dir(&dir).unwrap().flatten() {
+            if f.path().extension().is_some_and(|e| e == "mhz") {
+                let got = from_mhz(&f.path(), &out, &[]).unwrap();
+                assert!(!got.profiles.is_empty());
+                let doc = json!({ "profiles": got.profiles });
+                let (text, _) = crate::settings::doc::apply("", &doc).unwrap();
+                let cfg = crate::config::Config::parse(&text).unwrap();
+                eprintln!(
+                    "{}: {} profiles, notes {:#?}",
+                    f.path().display(),
+                    cfg.profiles.len(),
+                    got.notes
+                );
+                eprintln!("{text}");
+            }
+        }
+    }
+}
