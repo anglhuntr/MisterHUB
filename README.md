@@ -124,6 +124,9 @@ hold and double-press actions, macros, live keys, per-app volume, local API and 
 where ours came from.
 
 - Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
+  Right-click a key (or Ctrl+C / Ctrl+X / Ctrl+V, Ctrl+Shift+V for its look only, Delete) to
+  copy it to another; drag one key onto another to swap them. A profile can copy every key
+  from another profile.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
 - Press, hold and press-twice actions for keys, knobs and the dial; **Several steps** builds a
   macro. The hold and double-press times are under General.
