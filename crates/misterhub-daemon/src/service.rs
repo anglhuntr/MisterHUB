@@ -103,7 +103,23 @@ struct Attached {
     status: Option<StatusLook>,
     /// Keypad and dial: animated pictures playing on it.
     anims: Vec<Anim>,
+    /// Keypad: a screensaver picture playing across all its keys.
+    keys_anim: Option<KeysAnim>,
 }
+
+/// An animated picture playing across the keys: each frame cut into the fifteen keys' JPEGs.
+struct KeysAnim {
+    frames: Vec<(Vec<Vec<u8>>, Duration)>,
+    frame: usize,
+    due: Instant,
+    /// Whether how long a frame took to send has been logged (once).
+    timed: bool,
+}
+
+/// Across the keys, a picture plays at most this many frames, each shown at least
+/// [`KEYS_FRAME`], so the hub keeps up.
+const KEYS_FRAMES: usize = 60;
+const KEYS_FRAME: Duration = Duration::from_millis(100);
 
 /// An animated picture playing on a key or the dial: its frames, ready to send, and how long
 /// each shows.
@@ -523,6 +539,7 @@ impl Service {
                 leds_before: None,
                 status: None,
                 anims: Vec::new(),
+                keys_anim: None,
             };
             log!("connected: {}", a.label());
             if a.module.model == Model::Keypad15 {
@@ -572,6 +589,7 @@ impl Service {
             }
             Model::Keypad15 => {
                 a.anims.clear();
+                a.keys_anim = None;
                 let m = &a.module;
                 m.set_host_mode(true)?;
                 m.set_backlight(self.screen_level.or(p.keypad.backlight).unwrap_or(100))?;
@@ -622,6 +640,9 @@ impl Service {
                         )?)?;
                     }
                 }
+            }
+            Model::Base | Model::Knob3 | Model::Slider5 if self.saver_lights().is_some() => {
+                self.draw_saver_lights(a)?;
             }
             Model::Base | Model::Knob3 | Model::Slider5 if a.status.take().is_some() => {
                 // A status light was on show: the next check puts it back over this profile.
@@ -1199,13 +1220,17 @@ impl Service {
         if !redraw {
             return;
         }
+        // Only the clock is drawn again; the lights stay as they were set.
+        let lights = self.saver.is_none();
         self.saver = Some(clock);
         let mut mods = std::mem::take(&mut self.mods);
-        for a in mods
-            .iter_mut()
-            .filter(|a| matches!(a.module.model, Model::Keypad15 | Model::DialEncoder))
-        {
-            if let Err(e) = self.draw_saver(a, &s) {
+        for a in &mut mods {
+            let drawn = match a.module.model {
+                Model::Keypad15 | Model::DialEncoder => self.draw_saver(a, &s),
+                Model::Base | Model::Knob3 | Model::Slider5 if lights => self.draw_saver_lights(a),
+                _ => Ok(()),
+            };
+            if let Err(e) = drawn {
                 log!("screensaver on {}: {e:#}", a.label());
             }
         }
@@ -1218,9 +1243,49 @@ impl Service {
         self.setup_all();
     }
 
+    /// The LEDs' brightness while the screensaver dims the screens or puts them out: the
+    /// lights follow. None when it shows a clock or a picture, or isn't on.
+    fn saver_lights(&self) -> Option<u8> {
+        self.saver.as_ref()?;
+        let s = self.cfg.screensaver.as_ref()?;
+        match s.show {
+            SaverShow::Off => Some(0),
+            SaverShow::Dim => Some(s.brightness.unwrap_or(10)),
+            SaverShow::Clock | SaverShow::Picture => None,
+        }
+    }
+
+    /// Dim an LED module's lights, or put them out, for the screensaver. Setting the module up
+    /// again when it ends puts them back.
+    fn draw_saver_lights(&self, a: &mut Attached) -> anyhow::Result<()> {
+        let Some(level) = self.saver_lights() else {
+            return Ok(());
+        };
+        // A status light comes back at the first check after.
+        a.status = None;
+        if level == 0 {
+            return a.go_dark();
+        }
+        a.remember_leds();
+        let all = if a.module.model == Model::Base {
+            0
+        } else {
+            ALL_LEDS
+        };
+        // As dim as the screens, or dimmer if the lights were set dimmer still.
+        let set = self
+            .cfg
+            .light(self.profile(), led_module(a.module.model))
+            .brightness
+            .unwrap_or(100);
+        a.module.set_led_brightness(all, level.min(set))?;
+        Ok(())
+    }
+
     /// Show the screensaver on a keypad or dial.
     fn draw_saver(&self, a: &mut Attached, s: &Screensaver) -> anyhow::Result<()> {
         a.anims.clear();
+        a.keys_anim = None;
         a.shown = Default::default();
         a.shown_dial = None;
         let level = match s.show {
@@ -1270,14 +1335,7 @@ impl Service {
                     Picture::Moving(frames) => frames,
                 };
                 if keypad {
-                    // A still across the keys: playing it on fifteen keys at once would crowd
-                    // out the hub's input.
-                    let (w, h) = size;
-                    let first = frames
-                        .into_iter()
-                        .next()
-                        .context("the picture has no frames")?;
-                    self.send_across_keys(a, &first.0.resize_to_fill(w, h, FilterType::Lanczos3))?;
+                    self.play_across_keys(a, &frames)?;
                 } else {
                     self.show_frames(a, AnimAt::Dial, frames)?;
                 }
@@ -1296,19 +1354,59 @@ impl Service {
         }
     }
 
-    /// Show `img`, the size of [`Self::key_grid`], cut up across the keys.
+    /// Show `img` cut up across the keys.
     fn send_across_keys(&self, a: &Attached, img: &DynamicImage) -> anyhow::Result<()> {
+        for (key, jpeg) in self.key_tiles(img)?.iter().enumerate() {
+            a.module.show_key_jpeg(key as u8, jpeg)?;
+        }
+        Ok(())
+    }
+
+    /// `img`, filling [`Self::key_grid`], cut into each key's picture, ready to send.
+    fn key_tiles(&self, img: &DynamicImage) -> anyhow::Result<Vec<Vec<u8>>> {
         let (k, _) = imaging::KEY;
-        for key in 0..15u8 {
-            let (col, row) = (u32::from(key % 5), u32::from(key / 5));
-            // Standing up, the hub is a quarter turn anticlockwise: the right-hand column is
-            // on top, and a key's row becomes its column.
-            let (x, y) = match self.cfg.orientation {
-                Orientation::Horizontal => (col, row),
-                Orientation::Vertical => (row, 4 - col),
-            };
-            let tile = img.crop_imm(x * k, y * k, k, k);
-            self.send_key(a, key, &tile)?;
+        let (w, h) = self.key_grid();
+        let img = img.resize_to_fill(w, h, FilterType::Triangle);
+        (0..15u8)
+            .map(|key| {
+                let (col, row) = (u32::from(key % 5), u32::from(key / 5));
+                // Standing up, the hub is a quarter turn anticlockwise: the right-hand column
+                // is on top, and a key's row becomes its column.
+                let (x, y) = match self.cfg.orientation {
+                    Orientation::Horizontal => (col, row),
+                    Orientation::Vertical => (row, 4 - col),
+                };
+                self.jpeg(&img.crop_imm(x * k, y * k, k, k), imaging::KEY)
+            })
+            .collect()
+    }
+
+    /// Show a picture across the keys and, when it moves, play it there. A long one is thinned
+    /// to [`KEYS_FRAMES`] frames, each shown at least [`KEYS_FRAME`].
+    fn play_across_keys(
+        &self,
+        a: &mut Attached,
+        frames: &[(DynamicImage, Duration)],
+    ) -> anyhow::Result<()> {
+        let step = frames.len().div_ceil(KEYS_FRAMES).max(1);
+        let mut ready: Vec<(Vec<Vec<u8>>, Duration)> = Vec::new();
+        for run in frames.chunks(step) {
+            let delay: Duration = run.iter().map(|(_, d)| *d).sum();
+            ready.push((self.key_tiles(&run[0].0)?, delay.max(KEYS_FRAME)));
+        }
+        let Some((first, delay)) = ready.first() else {
+            return Ok(());
+        };
+        for (key, jpeg) in first.iter().enumerate() {
+            a.module.show_key_jpeg(key as u8, jpeg)?;
+        }
+        if ready.len() > 1 {
+            a.keys_anim = Some(KeysAnim {
+                due: Instant::now() + *delay,
+                frames: ready,
+                frame: 0,
+                timed: false,
+            });
         }
         Ok(())
     }
@@ -1349,6 +1447,46 @@ impl Service {
             }
             for i in failed.into_iter().rev() {
                 a.anims.remove(i);
+            }
+            if let Some(ka) = &mut a.keys_anim
+                && now >= ka.due
+            {
+                let before = ka.frame;
+                ka.frame = (ka.frame + 1) % ka.frames.len();
+                let started = Instant::now();
+                let mut sent = 0;
+                let mut result = Ok(());
+                for key in 0..15 {
+                    // Only the keys whose part of the picture changed.
+                    let jpeg = &ka.frames[ka.frame].0[key];
+                    if *jpeg != ka.frames[before].0[key] {
+                        sent += 1;
+                        result = a.module.show_key_jpeg(key as u8, jpeg);
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                }
+                if let Err(e) = result {
+                    log!("screensaver on {}: {e}", a.module.model.name());
+                    a.keys_anim = None;
+                    continue;
+                }
+                if !ka.timed && sent > 0 {
+                    ka.timed = true;
+                    log!(
+                        "screensaver: {sent} keys took {} ms",
+                        started.elapsed().as_millis()
+                    );
+                }
+                // Keep time, unless the hub fell behind: then skip ahead rather than queue up.
+                let delay = ka.frames[ka.frame].1;
+                let after = Instant::now();
+                ka.due = if after.duration_since(ka.due) > delay {
+                    after + delay
+                } else {
+                    ka.due + delay
+                };
             }
         }
     }
@@ -1405,6 +1543,10 @@ impl Service {
         for (key, look) in self.looks_now(&mut facts) {
             self.looks[key as usize] = look;
             self.redraw_key(key);
+        }
+        if self.saver_lights().is_some() {
+            // The screensaver has the lights dimmed or out.
+            return;
         }
         if self.cfg.status_lights.is_empty() && self.mods.iter().all(|a| a.status.is_none()) {
             return;

@@ -150,9 +150,10 @@ from a terminal, it prints its log there too.
   `camera_in_use` are what Windows' own "in use" icon shows.
 - A screensaver: `[screensaver]` with `after` (minutes without a touch on the hub, 10 when
   left out) and `show`: `"dim"` (the default), `"off"`, `"clock"` (the time across the keys
-  and on the dial) or `"picture"` (an `image` on the dial, where a GIF plays, and spread
-  across the keys). `brightness` sets the screens' brightness meanwhile. The touch that wakes
-  the hub does nothing else; Settings (General) has it too.
+  and on the dial) or `"picture"` (an `image` on the dial and spread across the keys; a GIF
+  plays on both). `brightness` sets the screens' brightness meanwhile; with dim and off, the
+  lights on the base, knobs and sliders dim or go out too. The touch that wakes the hub does
+  nothing else; Settings (General) has it too.
 - Ready-made profiles, from the **+** menu in Settings (**Ready-made profile…**): Media, Video
   calls (a mute key that turns red while the mic is off, Teams' and Zoom's shortcuts), Gaming
   (Game Bar, temperatures, the game's and Discord's volume) and Desktop and editing. Each is

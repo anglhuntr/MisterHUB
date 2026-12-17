@@ -107,7 +107,8 @@
 #   [screensaver]
 #   after = 10            minutes without a touch on the hub (1..240)
 #   show = "clock"        "dim" (the default), "off", "clock", or "picture" with image = "..."
-#   brightness = 30       the screens meanwhile (for dim, 10 when left out)
+#   brightness = 30       the screens meanwhile (for dim, 10 when left out); with dim and off
+#                         the lights on the base, knobs and sliders follow
 # The touch that wakes the hub does nothing else.
 #
 # [api] lets scripts and AI assistants (misterhubd --mcp) control MisterHUB, from this PC only
