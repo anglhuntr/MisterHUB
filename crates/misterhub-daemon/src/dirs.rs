@@ -27,18 +27,66 @@ pub fn portable() -> Option<&'static PathBuf> {
     .as_ref()
 }
 
-/// The config, profiles and their pictures: `%APPDATA%\MisterHUB`.
+/// The config, profiles and their pictures: `%APPDATA%\MisterHUB`;
+/// `~/Library/Application Support/MisterHUB` on macOS; `~/.config/misterhub` on Linux.
 pub fn roaming() -> Option<PathBuf> {
     match portable() {
         Some(data) => Some(data.clone()),
-        None => std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("MisterHUB")),
+        None => system_roaming(),
     }
 }
 
-/// Everything that belongs to this PC: `%LOCALAPPDATA%\MisterHUB`.
+/// Everything that belongs to this PC: `%LOCALAPPDATA%\MisterHUB`;
+/// `~/Library/Application Support/MisterHUB/Local` on macOS; `~/.local/state/misterhub` on Linux.
 pub fn local() -> Option<PathBuf> {
     match portable() {
         Some(data) => Some(data.join("local")),
-        None => std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("MisterHUB")),
+        None => system_local(),
     }
+}
+
+#[cfg(windows)]
+fn system_roaming() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("MisterHUB"))
+}
+
+#[cfg(windows)]
+fn system_local() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("MisterHUB"))
+}
+
+#[cfg(unix)]
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(target_os = "macos")]
+fn system_roaming() -> Option<PathBuf> {
+    home().map(|h| h.join("Library/Application Support/MisterHUB"))
+}
+
+#[cfg(target_os = "macos")]
+fn system_local() -> Option<PathBuf> {
+    system_roaming().map(|d| d.join("Local"))
+}
+
+/// `$XDG_<name>` when it's set, else `~/<fallback>`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg(name: &str, fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(fallback)))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_roaming() -> Option<PathBuf> {
+    xdg("XDG_CONFIG_HOME", ".config").map(|d| d.join("misterhub"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_local() -> Option<PathBuf> {
+    xdg("XDG_STATE_HOME", ".local/state").map(|d| d.join("misterhub"))
 }

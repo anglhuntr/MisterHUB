@@ -21,6 +21,8 @@ pub struct Manifest {
     pub icon: Option<String>,
     pub code_path: Option<String>,
     pub code_path_win: Option<String>,
+    #[serde(default)]
+    pub code_path_mac: Option<String>,
     #[serde(rename = "Nodejs")]
     pub nodejs: Option<Json>,
     #[serde(rename = "OS", default)]
@@ -148,19 +150,32 @@ impl Plugin {
         self.manifest.actions.iter().find(|a| a.uuid == uuid)
     }
 
-    /// How to start it on Windows.
+    /// How to start it on this system.
     pub fn launch(&self) -> Launch {
         let m = &self.manifest;
-        if !m.os.is_empty()
-            && !m
-                .os
-                .iter()
-                .any(|o| o.platform.eq_ignore_ascii_case("windows"))
-        {
+        // Stream Deck runs on Windows and macOS; a Linux copy can run what needs neither
+        // (JavaScript and web pages), so it takes plugins made for either.
+        let here = |p: &str| {
+            if cfg!(windows) {
+                p.eq_ignore_ascii_case("windows")
+            } else if cfg!(target_os = "macos") {
+                p.eq_ignore_ascii_case("mac")
+            } else {
+                true
+            }
+        };
+        if !m.os.is_empty() && !m.os.iter().any(|o| here(&o.platform)) {
             let systems: Vec<&str> = m.os.iter().map(|o| o.platform.as_str()).collect();
             return Launch::No(format!("made for {} only", systems.join(" and ")));
         }
-        let Some(code) = m.code_path_win.as_ref().or(m.code_path.as_ref()) else {
+        let own = if cfg!(windows) {
+            m.code_path_win.as_ref()
+        } else if cfg!(target_os = "macos") {
+            m.code_path_mac.as_ref()
+        } else {
+            None
+        };
+        let Some(code) = own.or(m.code_path.as_ref()) else {
             return Launch::No("its manifest names no program".into());
         };
         let Some(path) = inside(&self.dir, code) else {
@@ -175,9 +190,15 @@ impl Plugin {
             "js" | "mjs" | "cjs" => Launch::Node(path),
             _ if m.nodejs.is_some() => Launch::Node(path),
             "html" | "htm" => Launch::Page(path),
-            "exe" => Launch::Exe(path),
-            "" if path.with_extension("exe").is_file() => Launch::Exe(path.with_extension("exe")),
-            _ => Launch::No(format!("its program {code:?} isn't one Windows can run")),
+            "exe" if cfg!(windows) => Launch::Exe(path),
+            "" if cfg!(windows) && path.with_extension("exe").is_file() => {
+                Launch::Exe(path.with_extension("exe"))
+            }
+            // A program of its own for macOS: no extension, the system says if it runs.
+            "" if cfg!(target_os = "macos") && path.is_file() => Launch::Exe(path),
+            _ => Launch::No(format!(
+                "its program {code:?} isn't one this system can run"
+            )),
         }
     }
 

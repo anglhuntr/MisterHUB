@@ -240,8 +240,10 @@ pub fn watch(stop: Arc<AtomicBool>) {
 /// Download `r`'s setup, check it and start it. With no setup or no checksum to check it
 /// against, opens the release's page instead, to download it by hand.
 pub fn install(r: &Release) -> anyhow::Result<()> {
-    // A portable copy is replaced by hand, from the release's zip.
-    let (Some(url), Some(want), None) = (&r.setup, &r.sha256, crate::dirs::portable()) else {
+    // A portable copy is replaced by hand, from the release's zip; on macOS and Linux every
+    // copy is (the setup is Windows').
+    let installs_itself = cfg!(windows) && crate::dirs::portable().is_none();
+    let (Some(url), Some(want), true) = (&r.setup, &r.sha256, installs_itself) else {
         open_page(r);
         return Ok(());
     };
@@ -286,17 +288,7 @@ pub fn open_page(r: &Release) {
     if !r.page.starts_with(RELEASES) {
         return;
     }
-    // SAFETY: plain Win32 call with valid, null-terminated strings.
-    unsafe {
-        windows::Win32::UI::Shell::ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            &windows::core::HSTRING::from(r.page.as_str()),
-            None,
-            None,
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
-    }
+    crate::desktop::open(&r.page);
 }
 
 #[cfg(test)]

@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use serde_json::{Value as Json, json};
-use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::config::Config;
 
@@ -60,11 +59,8 @@ fn is_backup_name(n: &str) -> bool {
 pub fn make(config: &Path, text: &str) -> anyhow::Result<PathBuf> {
     let dir = folder(config);
     std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
-    let t = unsafe { GetLocalTime() };
-    let stamp = format!(
-        "{:04}-{:02}-{:02}-{:02}{:02}{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-    );
+    let (y, mo, d, h, mi, s) = crate::desktop::local_time();
+    let stamp = format!("{y:04}-{mo:02}-{d:02}-{h:02}{mi:02}{s:02}");
     let mut path = dir.join(format!("config-{stamp}.toml"));
     let mut n = 2;
     while path.exists() {
@@ -124,7 +120,7 @@ pub fn read(config: &Path, name: &str) -> anyhow::Result<String> {
 pub fn open_folder(config: &Path) {
     let dir = folder(config);
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    crate::desktop::open_folder(&dir);
 }
 
 #[cfg(test)]

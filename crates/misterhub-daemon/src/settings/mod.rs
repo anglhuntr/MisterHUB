@@ -25,22 +25,45 @@ use serde_json::{Value as Json, json};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+#[cfg(windows)]
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, Theme, Window, WindowBuilder};
+#[cfg(windows)]
 use windows::Win32::Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HWND};
+#[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DwmSetWindowAttribute};
+#[cfg(windows)]
 use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
 };
+#[cfg(windows)]
 use windows::core::{HSTRING, w};
 use wry::http::{Request, Response, header};
-use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{WebContext, WebView, WebViewBuilder};
+#[cfg(windows)]
+use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 
 use crate::config::{Config, Theme as ThemeChoice};
 use crate::log;
 
 const TITLE: &str = "MisterHUB Settings";
+
+/// Where the page is served from. WebView2 (Windows) serves a custom protocol `x` as
+/// `http://x.localhost`; WebKit (macOS, Linux) as `x://localhost`.
+#[cfg(windows)]
+pub const PAGE_ORIGIN: &str = "http://misterhub.localhost";
+#[cfg(not(windows))]
+pub const PAGE_ORIGIN: &str = "misterhub://localhost";
+
+/// What a web view needs that this system may not have, for the error when it won't start.
+#[cfg(windows)]
+pub const WEBVIEW_MISSING: &str = "starting WebView2 (is the WebView2 Runtime installed?)";
+#[cfg(target_os = "macos")]
+pub const WEBVIEW_MISSING: &str = "starting the web view";
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const WEBVIEW_MISSING: &str = "starting the web view (is WebKitGTK 4.1 installed?)";
 /// Page background, dark and light, also used for the title bar and the window before the
 /// page draws (`--bg` in app.css).
 const DARK_BACKGROUND: [u8; 3] = [0x14, 0x14, 0x17];
@@ -64,6 +87,9 @@ enum UserEvent {
     Live(Json),
     /// A control pressed, released or turned on the hub.
     Input(Json),
+    /// MisterHUB was asked to open Settings while this window is open.
+    #[cfg(unix)]
+    Focus,
 }
 
 /// Open the window, or bring the one already open to the front. Returns when it closes.
@@ -87,6 +113,10 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .build(&event_loop)
         .context("creating the settings window")?;
     tint_title_bar(&window);
+    #[cfg(target_os = "macos")]
+    let _menu = mac_menu();
+    #[cfg(unix)]
+    watch_for_focus(event_loop.create_proxy());
 
     let data_dir = crate::dirs::local().map(|d| d.join("WebView2"));
     let mut context = WebContext::new(data_dir);
@@ -98,10 +128,13 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
     let proxy = event_loop.create_proxy();
     let [r, g, b] = background(&window);
     let plugin_config = opts.config.clone();
-    let webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_background_color((r, g, b, 255))
-        // The page's colours follow `prefers-color-scheme`.
-        .with_theme(page_theme(choice))
+    let builder =
+        WebViewBuilder::new_with_web_context(&mut context).with_background_color((r, g, b, 255));
+    // The page's colours follow `prefers-color-scheme`: on Windows as set here, elsewhere as
+    // the window's own theme.
+    #[cfg(windows)]
+    let builder = builder.with_theme(page_theme(choice));
+    let builder = builder
         .with_custom_protocol("misterhub".into(), move |_, req| serve(&config_dir, &req))
         .with_custom_protocol("mhplugin".into(), move |_, req| {
             plugins::serve(&plugin_config, &req)
@@ -109,7 +142,9 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .with_ipc_handler(move |req| {
             // Only the settings page itself; never a plugin's page inside it.
             let host = req.uri().host().unwrap_or("").to_ascii_lowercase();
-            if host == "misterhub.localhost" || req.uri().scheme_str() == Some("misterhub") {
+            if host == "misterhub.localhost"
+                || (req.uri().scheme_str() == Some("misterhub") && host == "localhost")
+            {
                 let _ = proxy.send_event(UserEvent::Ipc(req.into_body()));
             } else {
                 log!("settings: ignored a message from {}", req.uri());
@@ -117,14 +152,13 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         })
         // Links never take the window away from the settings page.
         .with_navigation_handler(|url| {
-            url.starts_with("http://misterhub.localhost/")
-                || url.starts_with("http://mhplugin.localhost/")
+            url.starts_with(&format!("{PAGE_ORIGIN}/"))
+                || url.starts_with(&format!("{}/", plugins::ORIGIN))
         })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_devtools(cfg!(debug_assertions))
-        .with_url("misterhub://localhost/index.html")
-        .build(&window)
-        .context("starting WebView2 (is the WebView2 Runtime installed?)")?;
+        .with_url("misterhub://localhost/index.html");
+    let webview = build_webview(builder, &window).context(WEBVIEW_MISSING)?;
 
     live::start(&event_loop.create_proxy());
     let mut state = State::new(opts, event_loop.create_proxy());
@@ -155,6 +189,12 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
             }
             Event::UserEvent(UserEvent::Reply(id, ok, value)) => {
                 let _ = webview.evaluate_script(&format!("MH.reply({id},{ok},{value})"));
+            }
+            #[cfg(unix)]
+            Event::UserEvent(UserEvent::Focus) => {
+                window.set_minimized(false);
+                window.set_visible(true);
+                window.set_focus();
             }
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 let close = state.handle(&body, &window, &webview);
@@ -241,6 +281,7 @@ impl State {
             "theme" => {
                 let choice = ThemeChoice::in_text(&format!("theme = {}", args["theme"]));
                 window.set_theme(window_theme(choice));
+                #[cfg(windows)]
                 let _ = webview.set_theme(page_theme(choice));
                 follow_theme(window, webview);
                 Ok(Json::Null)
@@ -768,9 +809,12 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
         .header(header::CONTENT_TYPE, mime)
         .header(
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; img-src 'self' data: http://mhplugin.localhost; \
-             style-src 'self' 'unsafe-inline'; font-src 'self'; \
-             frame-src http://mhplugin.localhost",
+            format!(
+                "default-src 'self'; img-src 'self' data: {plugins}; \
+                 style-src 'self' 'unsafe-inline'; font-src 'self'; \
+                 frame-src {plugins}",
+                plugins = plugins::ORIGIN
+            ),
         )
         .header(header::CACHE_CONTROL, "no-store")
         .body(body)
@@ -825,10 +869,90 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(windows)]
 fn open_in_notepad(path: &Path) {
     if let Err(e) = std::process::Command::new("notepad.exe").arg(path).spawn() {
         log!("settings: opening {}: {e}", path.display());
     }
+}
+
+/// On macOS and Linux: in TextEdit, or the desktop's editor.
+#[cfg(unix)]
+fn open_in_notepad(path: &Path) {
+    if let Err(e) = crate::unix::edit(path) {
+        log!("settings: opening {}: {e:#}", path.display());
+    }
+}
+
+/// Put the page in the window: WebView2 and macOS's WebKit take the window itself.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn build_webview(builder: WebViewBuilder<'_>, window: &Window) -> wry::Result<WebView> {
+    builder.build(window)
+}
+
+/// Put the page in the window: WebKitGTK goes into the window's GTK box, which also works
+/// under Wayland.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn build_webview(builder: WebViewBuilder<'_>, window: &Window) -> wry::Result<WebView> {
+    use tao::platform::unix::WindowExtUnix;
+    use wry::WebViewBuilderExtUnix;
+    match window.default_vbox() {
+        Some(vbox) => builder.build_gtk(vbox),
+        None => builder.build(window),
+    }
+}
+
+/// macOS's menu bar for the window: copy and paste reach the page only through an Edit menu.
+#[cfg(target_os = "macos")]
+fn mac_menu() -> Option<tray_icon::menu::Menu> {
+    use tray_icon::menu::{Menu, PredefinedMenuItem as Item, Submenu};
+    let menu = Menu::new();
+    let app = Submenu::new("MisterHUB", true);
+    app.append_items(&[
+        &Item::hide(None),
+        &Item::hide_others(None),
+        &Item::show_all(None),
+    ])
+    .ok()?;
+    let edit = Submenu::new("Edit", true);
+    edit.append_items(&[
+        &Item::undo(None),
+        &Item::redo(None),
+        &Item::separator(),
+        &Item::cut(None),
+        &Item::copy(None),
+        &Item::paste(None),
+        &Item::select_all(None),
+    ])
+    .ok()?;
+    menu.append_items(&[&app, &edit]).ok()?;
+    menu.init_for_nsapp();
+    Some(menu)
+}
+
+/// The file another MisterHUB leaves to have this window come forward.
+#[cfg(unix)]
+fn focus_file() -> PathBuf {
+    crate::unix::runtime_dir().join("settings-focus")
+}
+
+/// Come forward when [`focus_existing`] asks.
+#[cfg(unix)]
+fn watch_for_focus(proxy: EventLoopProxy<UserEvent>) {
+    let file = focus_file();
+    let _ = std::fs::remove_file(&file);
+    let _ = std::thread::Builder::new()
+        .name("settings-focus".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                if std::fs::remove_file(&file).is_ok()
+                    && proxy.send_event(UserEvent::Focus).is_err()
+                {
+                    return;
+                }
+            }
+        });
 }
 
 /// Programs with a window open now, one entry each (`exe` without `.exe`, and a window title),
@@ -934,7 +1058,12 @@ fn follow_theme(window: &Window, webview: &WebView) {
     let _ = webview.set_background_color((r, g, b, 255));
 }
 
+/// macOS and Linux draw the title bar in the window's theme already.
+#[cfg(unix)]
+fn tint_title_bar(_window: &Window) {}
+
 /// Colour the title bar like the page (Windows 11; ignored by older versions).
+#[cfg(windows)]
 fn tint_title_bar(window: &Window) {
     let [r, g, b] = background(window);
     let color = COLORREF(u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
@@ -949,13 +1078,33 @@ fn tint_title_bar(window: &Window) {
     }
 }
 
+/// One settings window at a time. The lock is kept until the process ends.
+#[cfg(unix)]
+fn first_instance() -> anyhow::Result<bool> {
+    static HELD: std::sync::OnceLock<crate::unix::Lock> = std::sync::OnceLock::new();
+    match crate::unix::Lock::take(crate::unix::SETTINGS_LOCK) {
+        Some(lock) => {
+            let _ = HELD.set(lock);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+#[cfg(unix)]
+fn focus_existing() {
+    let _ = std::fs::write(focus_file(), b"");
+}
+
 /// One settings window at a time. The mutex handle is never closed, so it lasts until the
 /// process ends.
+#[cfg(windows)]
 fn first_instance() -> anyhow::Result<bool> {
     unsafe { CreateMutexW(None, true, w!(r"Local\misterhub-settings")) }?;
     Ok(unsafe { GetLastError() } != ERROR_ALREADY_EXISTS)
 }
 
+#[cfg(windows)]
 fn focus_existing() {
     unsafe {
         if let Ok(hwnd) = FindWindowW(None, &HSTRING::from(TITLE)) {

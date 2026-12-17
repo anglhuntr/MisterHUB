@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+#[cfg(windows)]
 use windows::Win32::Media::Audio::{
     CALLBACK_NULL, HMIDIOUT, MIDIOUTCAPSW, midiOutClose, midiOutGetDevCapsW, midiOutGetNumDevs,
     midiOutOpen, midiOutShortMsg,
@@ -17,7 +18,19 @@ use crate::log;
 /// How long a note sounds.
 const NOTE_MS: u64 = 150;
 
+/// The names of the MIDI outputs. MIDI is Windows-only for now.
+#[cfg(not(windows))]
+pub fn outputs() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn send_now(_m: &Midi) -> anyhow::Result<()> {
+    bail!("MIDI isn't available on this system yet")
+}
+
 /// The names of the MIDI outputs, in Windows' order.
+#[cfg(windows)]
 pub fn outputs() -> Vec<String> {
     let n = unsafe { midiOutGetNumDevs() };
     (0..n)
@@ -112,6 +125,7 @@ pub fn send_in_order(m: &Midi) {
     let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(m.clone());
 }
 
+#[cfg(windows)]
 fn send_now(m: &Midi) -> anyhow::Result<()> {
     let outs = outputs();
     let Some(i) = pick(&outs, m.device.as_deref()) else {

@@ -9,6 +9,7 @@
 //! `done` means the service is gone.
 
 use std::io::{BufRead, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -16,8 +17,11 @@ use std::time::Duration;
 
 use misterhub_device::Module;
 use misterhub_proto::{Family, Model};
+#[cfg(windows)]
 use windows::Win32::Foundation::CloseHandle;
+#[cfg(windows)]
 use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
+#[cfg(windows)]
 use windows::core::w;
 
 use crate::log;
@@ -36,13 +40,18 @@ pub fn start() {
         return;
     };
     let spawn = |flags: u32| {
-        Command::new(&exe)
-            .arg(FLAG)
+        let mut cmd = Command::new(&exe);
+        cmd.arg(FLAG)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(flags)
-            .spawn()
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(flags);
+        // Its own process group, so a Ctrl+C in the terminal that started MisterHUB doesn't
+        // stop the guard along with it.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.spawn()
     };
     // A job that doesn't allow leaving it refuses the first; then stay in it.
     match spawn(CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(0)) {
@@ -94,7 +103,14 @@ fn left_lit(lines: impl Iterator<Item = String>) -> bool {
     lit
 }
 
+/// Whether a MisterHUB service is running for this user.
+#[cfg(unix)]
+fn service_running() -> bool {
+    crate::unix::Lock::held(crate::unix::SERVICE_LOCK)
+}
+
 /// Whether a MisterHUB service is running in this session.
+#[cfg(windows)]
 fn service_running() -> bool {
     // SYNCHRONIZE: enough to find it.
     let synchronize = SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000);

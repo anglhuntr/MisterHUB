@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::net::{TcpListener, TcpStream};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -20,12 +21,15 @@ use anyhow::Context;
 use serde_json::{Value as Json, json};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(windows)]
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
 use super::manifest::{Launch, Plugin};
@@ -86,8 +90,23 @@ pub struct Host {
 }
 
 /// A job object that ends every plugin when MisterHUB ends, however it ends.
+#[cfg(windows)]
 struct Job(HANDLE);
 
+/// On macOS and Linux plugins end with MisterHUB's own stop (see [`Host::stop_all`]).
+#[cfg(unix)]
+struct Job;
+
+#[cfg(unix)]
+impl Job {
+    fn new() -> anyhow::Result<Self> {
+        Ok(Job)
+    }
+
+    fn add(&self, _child: &Child) {}
+}
+
+#[cfg(windows)]
 impl Drop for Job {
     fn drop(&mut self) {
         unsafe {
@@ -97,8 +116,10 @@ impl Drop for Job {
 }
 
 // The handle is only used to add processes; Windows allows that from any thread.
+#[cfg(windows)]
 unsafe impl Send for Job {}
 
+#[cfg(windows)]
 impl Job {
     fn new() -> anyhow::Result<Self> {
         let h = unsafe { CreateJobObjectW(None, None) }?;
@@ -237,8 +258,9 @@ impl Host {
                 &info.to_string(),
             ])
             .current_dir(&plugin.dir)
-            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
         match log_file(&plugin.uuid) {
             Some(f) => cmd
                 .stdout(f.try_clone().map(Stdio::from).unwrap_or(Stdio::null()))
@@ -333,10 +355,10 @@ fn log_file(uuid: &str) -> Option<File> {
 pub fn info(plugin: &Plugin) -> Json {
     json!({
         "application": {
-            "font": "Segoe UI",
+            "font": FONT,
             "language": "en",
-            "platform": "windows",
-            "platformVersion": windows_version(),
+            "platform": PLATFORM,
+            "platformVersion": os_version(),
             "version": APP_VERSION,
         },
         "plugin": { "uuid": plugin.uuid, "version": plugin.manifest.version },
@@ -363,8 +385,40 @@ pub fn device() -> Json {
     })
 }
 
+/// The system as Stream Deck names it to plugins, and its interface font.
+#[cfg(windows)]
+const PLATFORM: &str = "windows";
+#[cfg(windows)]
+const FONT: &str = "Segoe UI";
+#[cfg(target_os = "macos")]
+const PLATFORM: &str = "mac";
+#[cfg(target_os = "macos")]
+const FONT: &str = "Helvetica Neue";
+#[cfg(all(unix, not(target_os = "macos")))]
+const PLATFORM: &str = "linux";
+#[cfg(all(unix, not(target_os = "macos")))]
+const FONT: &str = "sans-serif";
+
+/// `15.1`: macOS's version, as Stream Deck gives it.
+#[cfg(target_os = "macos")]
+fn os_version() -> String {
+    crate::unix::output("sw_vers", &["-productVersion"])
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_else(|_| "15.0".into())
+}
+
+/// The kernel's version, `6.8.0`: Linux has no version of its own.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn os_version() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .and_then(|v| v.split(['-', '+']).next().map(|v| v.trim().to_owned()))
+        .unwrap_or_else(|| "6.0.0".into())
+}
+
 /// `10.0.26100`: some plugins read it as a version and stop when it isn't one.
-fn windows_version() -> String {
+#[cfg(windows)]
+fn os_version() -> String {
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
     let mut v = OSVERSIONINFOW {
         dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
@@ -398,6 +452,7 @@ fn origin_allowed(origin: Option<&str>) -> bool {
                 || o == "http://misterhub.localhost"
                 || o == "http://mhplugin.localhost"
                 || o == "https://misterhub.localhost"
+                || o == "mhplugin://localhost"
         }
     }
 }

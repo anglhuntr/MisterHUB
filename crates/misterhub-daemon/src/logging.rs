@@ -46,12 +46,19 @@ pub fn write(line: &str) {
     }
 }
 
+#[cfg(windows)]
 fn timestamp() -> String {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     )
+}
+
+#[cfg(unix)]
+fn timestamp() -> String {
+    let (y, mo, d, h, mi, s) = crate::unix::local_time();
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }
 
 /// `log!("...", args)`: like `println!`, plus timestamp and log file.

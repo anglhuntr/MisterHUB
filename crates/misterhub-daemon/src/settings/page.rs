@@ -13,7 +13,9 @@ use anyhow::{Context, bail};
 use serde_json::{Value as Json, json};
 use tao::event_loop::{ControlFlow, EventLoop};
 use tao::window::WindowBuilder;
-use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
+use wry::{WebContext, WebViewBuilder};
 
 use super::plugins::{ORIGIN, encode, file_response};
 use crate::log;
@@ -22,6 +24,7 @@ use crate::plugins::manifest;
 /// The first argument that starts a page.
 pub const FLAG: &str = "--plugin-page";
 
+#[cfg(windows)]
 /// Browser options: wry's own, and a page that's never on screen still runs at full speed (a
 /// hidden page's timers would otherwise slow to once a minute).
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling \
@@ -69,8 +72,10 @@ pub fn run(args: &[OsString]) -> anyhow::Result<()> {
     let data_dir = crate::dirs::local().map(|d| d.join("PluginPages").join(&folder));
     let mut context = WebContext::new(data_dir);
     let dir = s.dir.clone();
-    let _webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_additional_browser_args(BROWSER_ARGS)
+    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    #[cfg(windows)]
+    let builder = builder.with_additional_browser_args(BROWSER_ARGS);
+    let builder = builder
         .with_custom_protocol("mhplugin".into(), move |_, req| {
             let path = super::percent_decode(req.uri().path());
             match manifest::inside(&dir, path.trim_start_matches('/')) {
@@ -82,9 +87,8 @@ pub fn run(args: &[OsString]) -> anyhow::Result<()> {
         .with_navigation_handler(|url| url.starts_with(&format!("{ORIGIN}/")))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_devtools(cfg!(debug_assertions))
-        .with_url(url)
-        .build(&window)
-        .context("starting WebView2 (is the WebView2 Runtime installed?)")?;
+        .with_url(url);
+    let _webview = super::build_webview(builder, &window).context(super::WEBVIEW_MISSING)?;
     event_loop.run(move |_, _, flow| {
         *flow = ControlFlow::Wait;
     });

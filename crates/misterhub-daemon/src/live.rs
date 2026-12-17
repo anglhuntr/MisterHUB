@@ -13,6 +13,11 @@ use image::RgbImage;
 use crate::config::Live;
 use crate::log;
 
+#[cfg(unix)]
+use unix as sys;
+#[cfg(windows)]
+use win as sys;
+
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     /// The time, formatted the way Windows is set to (e.g. `14:05` or `2:05 PM`).
@@ -91,26 +96,27 @@ impl Drop for Sampler {
 }
 
 fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicBool>) {
+    #[cfg(windows)]
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(
             None,
             windows::Win32::System::Com::COINIT_MULTITHREADED,
         );
     }
-    let mut cpu = win::CpuLoad::default();
-    let mut gpu: Option<win::GpuLoad> = None;
-    let mut media = win::Media::default();
+    let mut cpu = sys::CpuLoad::default();
+    let mut gpu: Option<sys::GpuLoad> = None;
+    let mut media = sys::Media::default();
     let mut snap = Snapshot::default();
     let mut last_slow = Instant::now() - Duration::from_secs(10);
     while !stop.load(Ordering::Relaxed) {
         let w = want.load(Ordering::Relaxed);
-        (snap.time, snap.weekday, snap.day, snap.month_day) = win::clock();
+        (snap.time, snap.weekday, snap.day, snap.month_day) = sys::clock();
         if last_slow.elapsed() >= Duration::from_millis(950) {
             last_slow = Instant::now();
             snap.cpu = cpu.sample();
-            snap.ram = win::memory_load();
+            snap.ram = sys::memory_load();
             snap.gpu = if w & WANT_GPU != 0 {
-                gpu.get_or_insert_with(win::GpuLoad::open).sample()
+                gpu.get_or_insert_with(sys::GpuLoad::open).sample()
             } else {
                 gpu = None;
                 None
@@ -132,18 +138,19 @@ fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicB
 /// registry, e.g. `Tokyo Standard Time`), in the user's own formats. `None` for a zone
 /// Windows doesn't know.
 pub fn clock_in(zone: &str) -> Option<(String, String, String, String)> {
-    win::clock_in(zone)
+    sys::clock_in(zone)
 }
 
 /// The time zones Windows knows: their names and how Windows shows them, e.g.
 /// `("Tokyo Standard Time", "(UTC+09:00) Osaka, Sapporo, Tokyo")`.
 pub fn zones() -> Vec<(String, String)> {
-    win::zones()
+    sys::zones()
 }
 
 /// Jump `secs` seconds forward (or back) in what's playing in the app that Windows' media
 /// controls show.
 pub fn seek(secs: i32) -> anyhow::Result<()> {
+    #[cfg(windows)]
     unsafe {
         // Fine if this thread has joined an apartment already.
         let _ = windows::Win32::System::Com::CoInitializeEx(
@@ -151,9 +158,164 @@ pub fn seek(secs: i32) -> anyhow::Result<()> {
             windows::Win32::System::Com::COINIT_MULTITHREADED,
         );
     }
-    win::seek(secs)
+    sys::seek(secs)
 }
 
+/// macOS and Linux: the clock in the system's own language and formats; CPU and memory load on
+/// Linux. The GPU, what's playing, and other time zones (whose names in configs are Windows')
+/// are Windows-only for now.
+#[cfg(unix)]
+mod unix {
+    use super::Playing;
+
+    /// Use the system's language and formats for times rather than C's: set once, before
+    /// anything reads them.
+    fn locale() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: a valid C string; done once.
+        ONCE.call_once(|| unsafe {
+            libc::setlocale(libc::LC_TIME, c"".as_ptr());
+        });
+    }
+
+    /// Whether the system shows a 12-hour clock.
+    fn twelve_hours() -> bool {
+        locale();
+        // SAFETY: nl_langinfo returns a string the C library owns, read at once.
+        unsafe {
+            let p = libc::nl_langinfo(libc::T_FMT);
+            if p.is_null() {
+                return false;
+            }
+            let f = std::ffi::CStr::from_ptr(p).to_string_lossy();
+            f.contains("%I") || f.contains("%l") || f.contains("%r")
+        }
+    }
+
+    /// `format` (strftime's) for the local time now.
+    fn format_now(format: &str) -> String {
+        let Ok(format) = std::ffi::CString::new(format) else {
+            return String::new();
+        };
+        locale();
+        // SAFETY: time and localtime_r only write into the struct handed to them; strftime
+        // writes at most `buf.len()` bytes and returns how many it wrote.
+        unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&now, &mut tm).is_null() {
+                return String::new();
+            }
+            let mut buf = [0u8; 64];
+            let n = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm);
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        }
+    }
+
+    /// (time, weekday, day, month and day).
+    pub fn clock() -> (String, String, String, String) {
+        let (_, _, day, ..) = crate::unix::local_time();
+        let time = if twelve_hours() {
+            format_now("%l:%M %p").trim().to_owned()
+        } else {
+            format_now("%H:%M")
+        };
+        (
+            time,
+            format_now("%a"),
+            day.to_string(),
+            format!("{} {day}", format_now("%B")),
+        )
+    }
+
+    pub fn clock_in(_zone: &str) -> Option<(String, String, String, String)> {
+        None
+    }
+
+    pub fn zones() -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Share of memory in use, from /proc/meminfo.
+    #[cfg(not(target_os = "macos"))]
+    pub fn memory_load() -> Option<u8> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = |key: &str| -> Option<u64> {
+            info.lines()
+                .find_map(|l| l.strip_prefix(key))?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        };
+        let (total, free) = (kb("MemTotal:")?, kb("MemAvailable:")?);
+        (total > 0).then(|| (((total - free.min(total)) * 100 + total / 2) / total) as u8)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn memory_load() -> Option<u8> {
+        None
+    }
+
+    /// Share of CPU time that wasn't idle since the last sample, from /proc/stat.
+    #[derive(Default)]
+    pub struct CpuLoad {
+        last: Option<(u64, u64)>,
+    }
+
+    impl CpuLoad {
+        #[cfg(not(target_os = "macos"))]
+        pub fn sample(&mut self) -> Option<u8> {
+            let stat = std::fs::read_to_string("/proc/stat").ok()?;
+            let times: Vec<u64> = stat
+                .lines()
+                .next()?
+                .split_whitespace()
+                .skip(1)
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            // user nice system idle iowait irq softirq steal
+            let total: u64 = times.iter().take(8).sum();
+            let idle = times.get(3)? + times.get(4).unwrap_or(&0);
+            let busy = total.saturating_sub(idle);
+            let prev = self.last.replace((busy, total))?;
+            let (db, dt) = (busy.saturating_sub(prev.0), total.saturating_sub(prev.1));
+            (dt > 0).then(|| ((db * 100 + dt / 2) / dt).min(100) as u8)
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn sample(&mut self) -> Option<u8> {
+            None
+        }
+    }
+
+    pub struct GpuLoad;
+
+    impl GpuLoad {
+        pub fn open() -> Self {
+            GpuLoad
+        }
+
+        pub fn sample(&mut self) -> Option<u8> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    pub struct Media;
+
+    impl Media {
+        pub fn sample(&mut self) -> Option<Playing> {
+            None
+        }
+    }
+
+    pub fn seek(_secs: i32) -> anyhow::Result<()> {
+        anyhow::bail!("seeking isn't available on this system yet")
+    }
+}
+
+#[cfg(windows)]
 mod win {
     use std::sync::Arc;
 
@@ -541,6 +703,7 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     #[test]
     fn time_zones_come_from_windows() {
         let zones = super::zones();

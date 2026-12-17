@@ -1,6 +1,7 @@
 //! Unpacking `.streamDeckPlugin` files, and Node.js for plugins written in JavaScript.
 
 use std::io::{Cursor, Read};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -134,8 +135,14 @@ impl Package {
 
 /// Where MisterHUB keeps a Node.js of its own.
 pub fn own_node() -> Option<PathBuf> {
-    crate::dirs::local().map(|d| d.join("node").join("node.exe"))
+    crate::dirs::local().map(|d| d.join("node").join(NODE))
 }
+
+/// Node.js's program.
+#[cfg(windows)]
+const NODE: &str = "node.exe";
+#[cfg(unix)]
+const NODE: &str = "node";
 
 /// The oldest Node.js plugins are made for.
 pub const NODE_MIN: u32 = 20;
@@ -145,7 +152,7 @@ pub fn find_node() -> Option<(PathBuf, String)> {
     let on_path = std::env::var_os("PATH")
         .map(|p| {
             std::env::split_paths(&p)
-                .map(|d| d.join("node.exe"))
+                .map(|d| d.join(NODE))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -161,18 +168,27 @@ pub fn find_node() -> Option<(PathBuf, String)> {
 }
 
 fn node_version(node: &Path) -> Option<String> {
-    let out = Command::new(node)
-        .arg("--version")
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
+    let mut cmd = Command::new(node);
+    cmd.arg("--version");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// On macOS and Linux, Node.js comes from the system's own installer (or nodejs.org).
+#[cfg(unix)]
+pub fn fetch_node() -> anyhow::Result<(PathBuf, String)> {
+    bail!(
+        "install Node.js {NODE_MIN} or newer (from nodejs.org or your package manager), then try again"
+    )
+}
+
 /// Download the official Node.js 24 for Windows from nodejs.org, check it against the
 /// checksums published beside it, and keep just `node.exe` in [`own_node`]'s place.
+#[cfg(windows)]
 pub fn fetch_node() -> anyhow::Result<(PathBuf, String)> {
     let dest = own_node().context("%LOCALAPPDATA% is not set")?;
     let arch = match std::env::var("PROCESSOR_ARCHITECTURE") {
@@ -221,6 +237,7 @@ pub fn fetch_node() -> anyhow::Result<(PathBuf, String)> {
 }
 
 /// Fetch `url` (https only) into `out` with Windows' own curl.
+#[cfg(windows)]
 fn download(url: &str, out: &Path) -> anyhow::Result<()> {
     let curl = std::env::var_os("SystemRoot")
         .map(|r| PathBuf::from(r).join("System32").join("curl.exe"))

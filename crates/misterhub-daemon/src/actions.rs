@@ -219,7 +219,11 @@ impl Runner {
             Action::Brightness(b) => crate::brightness::change(b.monitor(), b.step()),
             Action::GameKeys(combo) => {
                 let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
+                #[cfg(windows)]
                 game_chord(&keys)?;
+                // Elsewhere games read the same key presses as everything else.
+                #[cfg(not(windows))]
+                self.chord(&keys)?;
             }
             Action::AppKeys(k) => {
                 let keys = parse_combo(&k.keys).map_err(|e| anyhow!(e))?;
@@ -308,6 +312,7 @@ impl Runner {
 /// Press `keys` the way a game reads the keyboard: by scan code (the key's place on the
 /// keyboard), one after another, holding them all a moment before letting go in reverse. Many
 /// games only look at scan codes, and only check the keyboard once a frame.
+#[cfg(windows)]
 fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -377,6 +382,7 @@ fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
 
 /// A key's Windows virtual-key code, and the modifiers a character needs on this keyboard
 /// layout (`+` is shift and `=` on many).
+#[cfg(windows)]
 fn virtual_key(k: Key) -> Option<(u16, Vec<u16>)> {
     const SHIFT: u16 = 0x10;
     const CTRL: u16 = 0x11;
@@ -449,29 +455,28 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
             "left" => Key::LeftArrow,
             "right" => Key::RightArrow,
             "plus" => Key::Unicode('+'),
-            // Windows virtual-key codes for keys with no character.
-            "printscreen" | "prtsc" => Key::Other(0x2C),
-            "pause" => Key::Other(0x13),
-            "capslock" => Key::Other(0x14),
-            "numlock" => Key::Other(0x90),
-            "scrolllock" => Key::Other(0x91),
             n if n.len() == 4 && n.starts_with("num") && n.as_bytes()[3].is_ascii_digit() => {
-                // VK_NUMPAD0 (0x60) .. VK_NUMPAD9.
-                Key::Other(0x60 + u32::from(n.as_bytes()[3] - b'0'))
+                numpad(n.as_bytes()[3] - b'0')
             }
             f if f.len() >= 2
                 && f.starts_with('f')
                 && f[1..].chars().all(|c| c.is_ascii_digit()) =>
             {
                 match f[1..].parse::<u32>() {
-                    // Windows virtual-key codes VK_F1 (0x70) .. VK_F24 (0x87).
-                    Ok(n @ 1..=24) => Key::Other(0x6F + n),
+                    Ok(n @ 1..=24) => function_key(n).ok_or_else(|| {
+                        format!("key {part:?} in {combo:?}: this system has F keys up to f20")
+                    })?,
                     _ => {
                         return Err(format!(
                             "key {part:?} in {combo:?}: F keys go from f1 to f24"
                         ));
                     }
                 }
+            }
+            name if special_key(name).is_some() => {
+                special_key(name).flatten().ok_or_else(|| {
+                    format!("key {part:?} in {combo:?} isn't on this system's keyboards")
+                })?
             }
             single if single.chars().count() == 1 => Key::Unicode(single.chars().next().unwrap()),
             _ => {
@@ -483,6 +488,111 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
         keys.push(key);
     }
     Ok(keys)
+}
+
+/// Keys with no character, by name: `Some(None)` for one this system has no code for.
+#[cfg(windows)]
+fn special_key(name: &str) -> Option<Option<Key>> {
+    // Windows virtual-key codes.
+    let vk = match name {
+        "printscreen" | "prtsc" => 0x2C,
+        "pause" => 0x13,
+        "capslock" => 0x14,
+        "numlock" => 0x90,
+        "scrolllock" => 0x91,
+        _ => return None,
+    };
+    Some(Some(Key::Other(vk)))
+}
+
+/// Keys with no character, by name: `Some(None)` for one this system has no code for.
+#[cfg(target_os = "macos")]
+fn special_key(name: &str) -> Option<Option<Key>> {
+    match name {
+        "capslock" => Some(Some(Key::CapsLock)),
+        "printscreen" | "prtsc" | "pause" | "numlock" | "scrolllock" => Some(None),
+        _ => None,
+    }
+}
+
+/// Keys with no character, by name: `Some(None)` for one this system has no code for.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn special_key(name: &str) -> Option<Option<Key>> {
+    Some(Some(match name {
+        "printscreen" | "prtsc" => Key::PrintScr,
+        "pause" => Key::Pause,
+        "capslock" => Key::CapsLock,
+        "numlock" => Key::Numlock,
+        "scrolllock" => Key::ScrollLock,
+        _ => return None,
+    }))
+}
+
+/// Number pad key `n` (0 to 9).
+#[cfg(windows)]
+fn numpad(n: u8) -> Key {
+    // VK_NUMPAD0 (0x60) .. VK_NUMPAD9.
+    Key::Other(0x60 + u32::from(n))
+}
+
+/// Number pad key `n` (0 to 9).
+#[cfg(not(windows))]
+fn numpad(n: u8) -> Key {
+    [
+        Key::Numpad0,
+        Key::Numpad1,
+        Key::Numpad2,
+        Key::Numpad3,
+        Key::Numpad4,
+        Key::Numpad5,
+        Key::Numpad6,
+        Key::Numpad7,
+        Key::Numpad8,
+        Key::Numpad9,
+    ][usize::from(n.min(9))]
+}
+
+/// F key `n` (1 to 24), if this system has it.
+#[cfg(windows)]
+fn function_key(n: u32) -> Option<Key> {
+    // Windows virtual-key codes VK_F1 (0x70) .. VK_F24 (0x87).
+    Some(Key::Other(0x6F + n))
+}
+
+/// F key `n` (1 to 24), if this system has it.
+#[cfg(not(windows))]
+fn function_key(n: u32) -> Option<Key> {
+    let keys = [
+        Key::F1,
+        Key::F2,
+        Key::F3,
+        Key::F4,
+        Key::F5,
+        Key::F6,
+        Key::F7,
+        Key::F8,
+        Key::F9,
+        Key::F10,
+        Key::F11,
+        Key::F12,
+        Key::F13,
+        Key::F14,
+        Key::F15,
+        Key::F16,
+        Key::F17,
+        Key::F18,
+        Key::F19,
+        Key::F20,
+        #[cfg(not(target_os = "macos"))]
+        Key::F21,
+        #[cfg(not(target_os = "macos"))]
+        Key::F22,
+        #[cfg(not(target_os = "macos"))]
+        Key::F23,
+        #[cfg(not(target_os = "macos"))]
+        Key::F24,
+    ];
+    keys.get(usize::try_from(n).ok()?.checked_sub(1)?).copied()
 }
 
 #[cfg(test)]
@@ -507,7 +617,10 @@ mod tests {
             parse_combo("win+d").unwrap(),
             vec![Key::Meta, Key::Unicode('d')]
         );
+        #[cfg(windows)]
         assert_eq!(parse_combo("f13").unwrap(), vec![Key::Other(0x7C)]);
+        #[cfg(not(windows))]
+        assert_eq!(parse_combo("f13").unwrap(), vec![Key::F13]);
         assert_eq!(
             parse_combo("ctrl+plus").unwrap(),
             vec![Key::Control, Key::Unicode('+')]

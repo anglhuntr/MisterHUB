@@ -4,6 +4,11 @@
 //! chain of hub ports from the base's top hub down to a module names the connector it is plugged
 //! into: the keypad in the stock layout is at port 2 then port 3, slot `"23"`. The vendor app
 //! names slots the same way, which is how its layouts line up with ours.
+//!
+//! Only Windows says yet; on macOS and Linux every module is in no known slot.
+
+// The path readers are Windows' (and their tests run everywhere).
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::ffi::CStr;
 

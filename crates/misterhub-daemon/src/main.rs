@@ -7,21 +7,24 @@
 // A tray app: no console window of its own. When started from a terminal it attaches to that
 // terminal's console so its output still shows.
 #![windows_subsystem = "windows"]
+// On macOS and Linux some of what Windows uses has no counterpart yet, which leaves helpers
+// shared with the Windows code unused there. Windows builds keep every warning.
+#![cfg_attr(
+    not(windows),
+    allow(dead_code, unused_imports, unused_variables, unused_mut)
+)]
 
 mod actions;
 mod api;
-mod autostart;
 mod brightness;
 mod config;
+mod desktop;
 mod dirs;
-mod foreground;
 mod gestures;
 mod guard;
 mod home_assistant;
-mod http;
 mod i18n;
 mod icons;
-mod in_use;
 mod inherit;
 mod installed;
 mod live;
@@ -32,8 +35,6 @@ mod midi;
 mod module_info;
 mod obs;
 mod plugins;
-mod power;
-mod quit;
 mod render;
 mod secrets;
 mod service;
@@ -43,8 +44,27 @@ mod streamdeck;
 mod temps;
 mod tray;
 mod update;
-mod volume;
 mod weather;
+
+// Windows' own versions, and their macOS and Linux counterparts in unix/.
+#[cfg(windows)]
+mod autostart;
+#[cfg(windows)]
+mod foreground;
+#[cfg(windows)]
+mod http;
+#[cfg(windows)]
+mod in_use;
+#[cfg(windows)]
+mod power;
+#[cfg(windows)]
+mod quit;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod volume;
+#[cfg(unix)]
+use unix::{autostart, foreground, http, in_use, power, quit, volume};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,10 +74,15 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use clap::Parser;
+#[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+#[cfg(windows)]
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+#[cfg(windows)]
 use windows::Win32::System::Threading::CreateMutexW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+#[cfg(windows)]
 use windows::core::{HSTRING, w};
 
 use config::Config;
@@ -108,7 +133,7 @@ fn main() {
     let mcp = std::env::args_os().any(|a| a == "--mcp");
     if mcp {
         logging::quiet();
-    } else if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
+    } else if has_console() {
         HAS_CONSOLE.store(true, Ordering::SeqCst);
     }
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
@@ -141,17 +166,45 @@ fn main() {
         let msg = format!("{e:#}");
         log!("error: {msg}");
         if !HAS_CONSOLE.load(Ordering::SeqCst) {
-            unsafe {
-                MessageBoxW(
-                    None,
-                    &HSTRING::from(msg),
-                    w!("MisterHUB"),
-                    MB_ICONERROR | MB_OK,
-                );
-            }
+            show_error(&msg);
         }
         std::process::exit(1);
     }
+}
+
+/// Whether there is a terminal to print to: attach to the one that started this tray app, if
+/// any (Windows gives a GUI program none of its own).
+#[cfg(windows)]
+fn has_console() -> bool {
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+}
+
+#[cfg(unix)]
+fn has_console() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
+}
+
+/// Say what went wrong in a box, for a start without a terminal.
+#[cfg(windows)]
+fn show_error(msg: &str) {
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(msg),
+            w!("MisterHUB"),
+            MB_ICONERROR | MB_OK,
+        );
+    }
+}
+
+#[cfg(unix)]
+fn show_error(msg: &str) {
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("MisterHUB")
+        .set_description(msg)
+        .show();
 }
 
 fn run(args: Args) -> anyhow::Result<()> {
@@ -334,9 +387,19 @@ impl Drop for StopOnDrop {
 }
 
 /// Held for the life of the process; a second MisterHUB finds it and gives up.
+#[cfg(windows)]
 struct Instance(#[allow(dead_code)] [HANDLE; 2]);
+#[cfg(unix)]
+struct Instance(#[allow(dead_code)] unix::Lock);
 
 /// None when MisterHUB is running already.
+#[cfg(unix)]
+fn single_instance() -> anyhow::Result<Option<Instance>> {
+    Ok(unix::Lock::take(unix::SERVICE_LOCK).map(Instance))
+}
+
+/// None when MisterHUB is running already.
+#[cfg(windows)]
 fn single_instance() -> anyhow::Result<Option<Instance>> {
     let h = unsafe { CreateMutexW(None, true, w!(r"Local\misterhubd-single-instance")) }?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {

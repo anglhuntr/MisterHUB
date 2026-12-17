@@ -12,19 +12,51 @@ use crate::config::{Color, ImageFit, LabelPosition};
 use crate::icons::Icons;
 
 /// System fonts tried, in order, when the config names none.
+#[cfg(windows)]
 const DEFAULT_FONTS: &[&str] = &[
     r"C:\Windows\Fonts\segoeuib.ttf",
     r"C:\Windows\Fonts\segoeui.ttf",
     r"C:\Windows\Fonts\arialbd.ttf",
     r"C:\Windows\Fonts\arial.ttf",
 ];
+#[cfg(target_os = "macos")]
+const DEFAULT_FONTS: &[&str] = &[
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+];
+/// DejaVu or Liberation Sans, where Debian and Ubuntu, Fedora, and Arch keep them.
+#[cfg(all(unix, not(target_os = "macos")))]
+const DEFAULT_FONTS: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+];
 
 /// Fonts for letters the main font hasn't got (Chinese, Japanese, Korean), each read the first
 /// time a letter needs it: Microsoft YaHei, Yu Gothic, Malgun Gothic, all bold.
+#[cfg(windows)]
 const FALLBACK_FONTS: [&str; 3] = [
     r"C:\Windows\Fonts\msyhbd.ttc",
     r"C:\Windows\Fonts\YuGothB.ttc",
     r"C:\Windows\Fonts\malgunbd.ttf",
+];
+/// Hiragino Sans GB, Hiragino Kaku Gothic W6, Apple SD Gothic Neo.
+#[cfg(target_os = "macos")]
+const FALLBACK_FONTS: [&str; 3] = [
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc",
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+];
+/// Noto Sans CJK Bold (which has all three), where Debian and Ubuntu, Fedora, and Arch keep it.
+#[cfg(all(unix, not(target_os = "macos")))]
+const FALLBACK_FONTS: [&str; 3] = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
 ];
 
 /// The first fallback font that has `ch`. Japanese tries Yu Gothic first, so its kanji are drawn

@@ -10,12 +10,16 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
 };
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, RECT};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+#[cfg(windows)]
 use windows::core::BOOL;
 
 use crate::log;
@@ -148,8 +152,10 @@ fn raw(min: u32, pct: i32, max: u32) -> u32 {
 }
 
 /// The monitors plugged in now, one entry per physical monitor.
+#[cfg(windows)]
 struct Monitors(Vec<PHYSICAL_MONITOR>);
 
+#[cfg(windows)]
 impl Monitors {
     fn now() -> Self {
         unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
@@ -200,6 +206,7 @@ impl Monitors {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Monitors {
     fn drop(&mut self) {
         if !self.0.is_empty() {
@@ -210,6 +217,32 @@ impl Drop for Monitors {
     }
 }
 
+/// DDC/CI is Windows-only for now: no monitor takes a brightness elsewhere.
+#[cfg(not(windows))]
+struct Monitors;
+
+#[cfg(not(windows))]
+impl Monitors {
+    fn now() -> Self {
+        Monitors
+    }
+
+    fn len(&self) -> usize {
+        0
+    }
+
+    fn name(&self, _i: usize) -> String {
+        String::new()
+    }
+
+    fn range(&self, _i: usize) -> Option<(u32, u32, u32)> {
+        None
+    }
+
+    fn set(&self, _i: usize, _value: u32) -> bool {
+        false
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

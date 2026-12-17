@@ -5,10 +5,18 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
-hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 thiserror = "2.0.21"
 misterhub-proto = { path = "../misterhub-proto" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 windows = { version = "0.101.0", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Foundation"] }
+
+# macOS: hidapi's IOKit backend, which needs no feature.
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false }
+
+# Linux: hidraw through hidapi's Rust backend, so neither libudev nor libusb is needed.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }

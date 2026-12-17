@@ -139,18 +139,21 @@ struct Smi {
 
 impl Smi {
     fn read(&mut self) -> Option<f32> {
-        use std::os::windows::process::CommandExt;
         if self.missing {
             return None;
         }
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let out = std::process::Command::new("nvidia-smi")
-            .args([
-                "--query-gpu=temperature.gpu",
-                "--format=csv,noheader,nounits",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        let mut cmd = std::process::Command::new("nvidia-smi");
+        cmd.args([
+            "--query-gpu=temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output();
         match out {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
                 .lines()

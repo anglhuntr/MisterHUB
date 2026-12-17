@@ -1,5 +1,5 @@
-//! The notification-area icon and its menu. Runs on the main thread, which also pumps the
-//! Win32 messages the icon needs.
+//! The notification-area icon (the menu bar on macOS) and its menu. Runs on the main thread,
+//! which also pumps the messages the icon needs: Win32's on Windows, an event loop's elsewhere.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::Context;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
 };
@@ -33,6 +34,9 @@ pub struct TrayCtl {
 const PROFILE_ID_PREFIX: &str = "profile:";
 
 pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
+    // Running before the icon is made: macOS shows an icon only once the app has started.
+    let mut pump = Pump::new();
+    pump.pump();
     let menu = Menu::new();
     let title = MenuItem::new("MisterHUB", false, None);
     let state = MenuItem::new("Starting…", false, None);
@@ -57,12 +61,8 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let reload = MenuItem::new("Reload config", true, None);
     let edit = MenuItem::new("Edit config…", true, None);
     let open_log = MenuItem::new("Open log", ctl.log_path.is_some(), None);
-    let autostart_item = CheckMenuItem::new(
-        "Start with Windows",
-        true,
-        autostart::registered().is_some(),
-        None,
-    );
+    let autostart_item =
+        CheckMenuItem::new(AUTOSTART, true, autostart::registered().is_some(), None);
     let quit = MenuItem::new("Quit", true, None);
     // Shown under the status line once a newer MisterHUB is out.
     let update = MenuItem::new("", true, None);
@@ -98,7 +98,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     // the config, and again whenever the language changes.
     let mut language = 0;
     while !ctl.stop.load(Ordering::SeqCst) {
-        pump_messages();
+        pump.pump();
 
         if crate::update::changes() != update_seen || crate::i18n::changes() != language {
             update_seen = crate::update::changes();
@@ -128,7 +128,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
             reload.set_text(tr("Reload config"));
             edit.set_text(tr("Edit config…"));
             open_log.set_text(tr("Open log"));
-            autostart_item.set_text(tr("Start with Windows"));
+            autostart_item.set_text(tr(AUTOSTART));
             quit.set_text(tr("Quit"));
         }
 
@@ -170,10 +170,10 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
             } else if id == reload.id() {
                 let _ = ctl.commands.send(Command::Reload);
             } else if id == edit.id() {
-                open_in_notepad(&ctl.config_path);
+                open_text(&ctl.config_path);
             } else if id == open_log.id() {
                 if let Some(p) = &ctl.log_path {
-                    open_in_notepad(p);
+                    open_text(p);
                 }
             } else if id == autostart_item.id() {
                 // The menu has already flipped the tick; make the registry match it.
@@ -248,13 +248,61 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn pump_messages() {
-    unsafe {
-        let mut msg = MSG::default();
-        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+/// The menu item that starts MisterHUB when the user signs in.
+#[cfg(windows)]
+const AUTOSTART: &str = "Start with Windows";
+#[cfg(not(windows))]
+const AUTOSTART: &str = "Start at sign-in";
+
+/// Hands the tray icon what the system sent it.
+struct Pump {
+    #[cfg(not(windows))]
+    events: tao::event_loop::EventLoop<()>,
+}
+
+impl Pump {
+    #[cfg(windows)]
+    fn new() -> Self {
+        Pump {}
+    }
+
+    #[cfg(not(windows))]
+    fn new() -> Self {
+        #[allow(unused_mut)]
+        let mut events = tao::event_loop::EventLoop::new();
+        // A menu-bar app: no Dock icon, no menu of its own while in front.
+        #[cfg(target_os = "macos")]
+        {
+            use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+            events.set_activation_policy(ActivationPolicy::Accessory);
         }
+        Pump { events }
+    }
+
+    /// Handle everything waiting, then come back.
+    #[cfg(windows)]
+    fn pump(&mut self) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    /// Handle everything waiting, then come back.
+    #[cfg(not(windows))]
+    fn pump(&mut self) {
+        use tao::event::Event;
+        use tao::event_loop::ControlFlow;
+        use tao::platform::run_return::EventLoopExtRunReturn;
+        self.events.run_return(|event, _, flow| {
+            *flow = match event {
+                Event::MainEventsCleared => ControlFlow::Exit,
+                _ => ControlFlow::Poll,
+            };
+        });
     }
 }
 
@@ -275,9 +323,19 @@ fn open_settings(ctl: &TrayCtl, active: &str) {
     }
 }
 
-fn open_in_notepad(path: &std::path::Path) {
+/// Open a text file for reading or editing: in Notepad on Windows.
+#[cfg(windows)]
+fn open_text(path: &std::path::Path) {
     if let Err(e) = std::process::Command::new("notepad.exe").arg(path).spawn() {
         log!("opening {}: {e}", path.display());
+    }
+}
+
+/// Open a text file for reading or editing: in TextEdit on macOS, the desktop's editor on Linux.
+#[cfg(not(windows))]
+fn open_text(path: &std::path::Path) {
+    if let Err(e) = crate::unix::edit(path) {
+        log!("opening {}: {e:#}", path.display());
     }
 }
 

@@ -943,6 +943,7 @@
     "Edit config…": "設定ファイルを編集…",
     "Open log": "ログを開く",
     "Start with Windows": "Windows の起動時に開始",
+    "Start at sign-in": "サインイン時に起動",
     "Quit": "終了",
     "Update to MisterHUB {0}…": "MisterHUB {0} に更新…",
     "Downloading MisterHUB {0}…": "MisterHUB {0} をダウンロード中…",

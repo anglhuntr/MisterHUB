@@ -99,6 +99,18 @@ fn token_for(config: &Path) -> anyhow::Result<String> {
 }
 
 /// `n` random bytes from the system's generator, as hex.
+#[cfg(unix)]
+pub fn random_hex(n: usize) -> anyhow::Result<String> {
+    use std::io::Read;
+    let mut bytes = vec![0u8; n];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .context("making a random token")?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `n` random bytes from the system's generator, as hex.
+#[cfg(windows)]
 pub fn random_hex(n: usize) -> anyhow::Result<String> {
     let mut bytes = vec![0u8; n];
     unsafe {
@@ -135,9 +147,9 @@ pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Res
     let http = tiny_http::Server::http(("127.0.0.1", port))
         .map_err(|e| anyhow::anyhow!("listening on 127.0.0.1:{port}: {e}"))?;
     let info = info_path(config);
-    std::fs::write(
+    crate::desktop::write_private(
         &info,
-        serde_json::to_string_pretty(&json!({ "port": port, "token": token }))?,
+        serde_json::to_string_pretty(&json!({ "port": port, "token": token }))?.as_bytes(),
     )
     .with_context(|| format!("writing {}", info.display()))?;
     let http = Arc::new(http);

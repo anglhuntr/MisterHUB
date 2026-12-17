@@ -1,0 +1,28 @@
+MisterHUB for Linux (preview)
+
+Builds for Linux are tested only by automatic checks so far. Reports are welcome.
+
+1. Let your account open the hub (once):
+
+     sudo cp 70-misterhub.rules /etc/udev/rules.d/
+     sudo udevadm control --reload-rules
+     sudo udevadm trigger
+
+   Then unplug the base and plug it in again.
+
+2. MisterHUB needs GTK 3, WebKitGTK 4.1 and a tray (AppIndicator) library. On Debian and
+   Ubuntu:
+
+     sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libayatana-appindicator3-1
+
+   Volume keys use pactl (PulseAudio or PipeWire), and reading the app in front needs an X11
+   session (on Wayland, profiles that follow the app in front stay on the default).
+
+3. Start it:
+
+     ./MisterHUB
+
+   "Start at sign-in" in the tray menu starts it when you sign in.
+
+Not on Linux yet: what's playing, GPU load, screen brightness, MIDI, the list of installed apps
+and their icons, and Stream Deck plugins that come as Windows or Mac programs.

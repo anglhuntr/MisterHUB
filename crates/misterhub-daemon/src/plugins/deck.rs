@@ -1069,14 +1069,5 @@ fn open_url(url: &str) {
         log!("plugins: not opening {url:?}: only web addresses");
         return;
     }
-    unsafe {
-        windows::Win32::UI::Shell::ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            &windows::core::HSTRING::from(url),
-            None,
-            None,
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
-    }
+    crate::desktop::open(url);
 }

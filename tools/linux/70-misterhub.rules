@@ -1,0 +1,3 @@
+# Lets the person signed in at the computer open the MasterHUB modules (Cooler Master, USB
+# vendor 2516) without root. Copy to /etc/udev/rules.d/ (see INSTALL.txt).
+KERNEL=="hidraw*", SUBSYSTEMS=="usb", ATTRS{idVendor}=="2516", MODE="0660", TAG+="uaccess"

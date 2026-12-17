@@ -1,7 +1,7 @@
 //! The settings window's side of Stream Deck plugins: listing them, queueing installs and
 //! removals for the service, and serving their files and settings pages.
 //!
-//! Plugin files are served from an origin of their own (`http://mhplugin.localhost`), so a
+//! Plugin files are served from an origin of their own ([`ORIGIN`]), so a
 //! plugin's settings page can't reach into the settings window. Each HTML page gets a small
 //! script that connects it to the service once it has loaded, as Stream Deck does.
 
@@ -16,8 +16,11 @@ use crate::plugins::install::{self, Package};
 use crate::plugins::manifest::{self, Launch, Plugin};
 use crate::plugins::{self as pl, host};
 
-/// Where plugin files are served from.
+/// Where plugin files are served from (see [`super::PAGE_ORIGIN`]).
+#[cfg(windows)]
 pub const ORIGIN: &str = "http://mhplugin.localhost";
+#[cfg(not(windows))]
+pub const ORIGIN: &str = "mhplugin://localhost";
 
 /// What the service last wrote in `plugin-host.json`, if it is still running.
 fn host_status(config: &Path) -> Option<Json> {
@@ -27,6 +30,13 @@ fn host_status(config: &Path) -> Option<Json> {
     alive(pid).then_some(j)
 }
 
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    // Signal 0 only checks that the process is there.
+    libc::pid_t::try_from(pid).is_ok_and(|p| unsafe { libc::kill(p, 0) } == 0)
+}
+
+#[cfg(windows)]
 fn alive(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows::Win32::System::Threading::{

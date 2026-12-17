@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, macos-linux]
   pull_request:
   workflow_dispatch:
 
@@ -13,7 +13,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  windows:
     name: Build and test (Windows)
     runs-on: windows-latest
     steps:
@@ -47,4 +47,76 @@ jobs:
             LICENSE-MIT
             LICENSE-APACHE
             examples/config.toml
+          if-no-files-found: error
+
+  macos:
+    name: Build and test (macOS, Apple silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked -p misterhubd -p misterhub-cli
+
+      - name: App
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "misterhubd") | .version')
+          mkdir -p dist
+          sh tools/package-macos.sh "$version" target/release dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: misterhub-macos-arm64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    name: Build and test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: GTK, WebKitGTK and tray libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked -p misterhubd -p misterhub-cli
+
+      - name: Archive
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "misterhubd") | .version')
+          mkdir -p dist
+          sh tools/package-linux.sh "$version" target/release dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: misterhub-linux-x86_64
+          path: dist/*.tar.gz
           if-no-files-found: error

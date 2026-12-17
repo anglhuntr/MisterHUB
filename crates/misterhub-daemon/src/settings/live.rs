@@ -269,8 +269,115 @@ pub fn request(msg: &Json) -> bool {
     pipe::request(msg)
 }
 
+/// The sockets between the service and settings windows on macOS and Linux: one each way, in
+/// a folder only this user can open (see [`crate::unix::runtime_dir`]).
+#[cfg(unix)]
+mod pipe {
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use crate::log;
+
+    /// The socket for presses (service to windows), or for requests (windows to service).
+    fn path(kind: &str) -> PathBuf {
+        // Tests use sockets of their own, so a running MisterHUB isn't disturbed.
+        let test = if cfg!(test) {
+            format!("-test-{}", std::process::id())
+        } else {
+            String::new()
+        };
+        crate::unix::runtime_dir().join(format!("{kind}{test}.sock"))
+    }
+
+    pub fn name() -> Option<String> {
+        Some(path("presses").to_string_lossy().into_owned())
+    }
+
+    /// Listen on the socket for `kind`. Only one service runs at a time, so one left from
+    /// before is stale.
+    fn listen(kind: &str) -> Option<UnixListener> {
+        let p = path(kind);
+        let _ = std::fs::remove_file(&p);
+        match UnixListener::bind(&p) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                log!("settings socket {}: {e}", p.display());
+                None
+            }
+        }
+    }
+
+    fn file(s: UnixStream) -> File {
+        File::from(OwnedFd::from(s))
+    }
+
+    /// Hand each settings window that connects to `pipes`, after telling it the profile the hub
+    /// is on.
+    pub fn serve(
+        pipes: &Arc<Mutex<Vec<File>>>,
+        profile: &Arc<Mutex<Option<String>>>,
+        notice: &Arc<Mutex<Option<&'static str>>>,
+    ) {
+        let Some(listener) = listen("presses") else {
+            return;
+        };
+        for window in listener.incoming() {
+            let Ok(window) = window else { continue };
+            let mut window = file(window);
+            let now = profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(name) = now {
+                let line = serde_json::json!({ "t": "profile", "name": name });
+                if writeln!(window, "{line}").is_err() {
+                    continue;
+                }
+            }
+            let says = *notice.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(text) = says {
+                let line = serde_json::json!({ "t": "notice", "text": text });
+                if writeln!(window, "{line}").is_err() {
+                    continue;
+                }
+            }
+            pipes.lock().unwrap_or_else(|e| e.into_inner()).push(window);
+        }
+    }
+
+    /// Take what settings windows ask for: one JSON line per connection.
+    pub fn serve_requests(on: &dyn Fn(serde_json::Value)) {
+        let Some(listener) = listen("requests") else {
+            return;
+        };
+        for window in listener.incoming() {
+            let Ok(window) = window else { continue };
+            let mut text = String::new();
+            if window.take(1 << 16).read_to_string(&mut text).is_err() {
+                continue;
+            }
+            for line in text.lines() {
+                if let Ok(msg) = serde_json::from_str(line) {
+                    on(msg);
+                }
+            }
+        }
+    }
+
+    pub fn request(msg: &serde_json::Value) -> bool {
+        UnixStream::connect(path("requests")).is_ok_and(|mut s| writeln!(s, "{msg}").is_ok())
+    }
+
+    /// Connect to MisterHUB's socket, if it's running.
+    pub fn open(name: &str) -> Option<File> {
+        UnixStream::connect(name).ok().map(file)
+    }
+}
+
 /// The pipes between the service and settings windows: one each way per Windows user and
 /// session, which only that user can open, and only from this computer.
+#[cfg(windows)]
 mod pipe {
     use std::fs::File;
     use std::io::{Read, Write};

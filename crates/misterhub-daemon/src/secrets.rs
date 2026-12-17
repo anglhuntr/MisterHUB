@@ -1,17 +1,21 @@
 //! Passwords and tokens for other programs (OBS, Home Assistant), kept out of the config
 //! file so a shared or backed-up config never carries them. They live in
 //! `%LOCALAPPDATA%\MisterHUB\secrets.bin`, encrypted by Windows (DPAPI) so only this Windows
-//! account on this PC can read them.
+//! account on this PC can read them. On macOS and Linux the file is readable by this account
+//! only, but not encrypted.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::{Context, anyhow};
+#[cfg(windows)]
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
+#[cfg(windows)]
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
+#[cfg(windows)]
 use windows::core::PCWSTR;
 
 /// The OBS WebSocket server's password.
@@ -56,10 +60,11 @@ pub fn set(name: &str, value: Option<&str>) -> anyhow::Result<()> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&p, protect(&serde_json::to_vec(&map)?)?)?;
+    crate::desktop::write_private(&p, &protect(&serde_json::to_vec(&map)?)?)?;
     Ok(())
 }
 
+#[cfg(windows)]
 fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
     CRYPT_INTEGER_BLOB {
         cbData: data.len() as u32,
@@ -68,6 +73,7 @@ fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
 }
 
 /// Copy out what DPAPI handed back, and free it.
+#[cfg(windows)]
 fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
     unsafe {
         let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
@@ -76,6 +82,7 @@ fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
     }
 }
 
+#[cfg(windows)]
 fn protect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let input = blob(data);
     let mut out = CRYPT_INTEGER_BLOB::default();
@@ -94,6 +101,7 @@ fn protect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     Ok(take(out))
 }
 
+#[cfg(windows)]
 fn unprotect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let input = blob(data);
     let mut out = CRYPT_INTEGER_BLOB::default();
@@ -112,10 +120,21 @@ fn unprotect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     Ok(take(out))
 }
 
+/// Not encrypted on macOS and Linux: see the top of this file.
+#[cfg(unix)]
+fn protect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    Ok(data.to_vec())
+}
+
+#[cfg(unix)]
+fn unprotect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    Ok(data.to_vec())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn windows_encrypts_and_decrypts() {
         let secret = b"hunter2 \xe2\x9c\x93";
