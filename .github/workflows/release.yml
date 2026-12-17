@@ -1,12 +1,16 @@
 name: Release
 
 # Pushing a tag like v0.2.0 builds MisterHUB, tests it, and makes a draft release with:
-#   MisterHUB-Setup-<version>.exe     the installer (Inno Setup)
-#   MisterHUB-<version>-portable.zip  unpack anywhere; keeps its settings beside the exe
+#   MisterHUB-Setup-<version>.exe                 Windows installer (Inno Setup)
+#   MisterHUB-<version>-portable.zip              Windows, unpack anywhere; settings beside the exe
+#   MisterHUB-<version>-macos-arm64.zip           MisterHUB.app for Apple silicon (preview)
+#   MisterHUB-<version>-linux-x86_64.tar.gz       64-bit Linux, with its udev rule (preview)
 #   SHA256SUMS.txt
 # Publish the draft on GitHub when its notes read well: only published releases reach the
 # update check in MisterHUB. Run by hand (Actions > Release > Run workflow) it builds the same
 # files without making a release, to try them.
+#
+# No third-party actions or caches in these jobs: their files end up in a release.
 
 on:
   push:
@@ -16,18 +20,18 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  release:
-    name: Build the setup and the portable zip
+  windows:
+    name: Windows setup and portable zip
     runs-on: windows-latest
-    permissions:
-      contents: write # to make the draft release
-    env:
-      CARGO_TERM_COLOR: always
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      # Plain rustup, no third-party actions or caches in a job that can write releases.
       - name: Rust
         run: |
           rustup update stable --no-self-update
@@ -80,25 +84,128 @@ jobs:
           Compress-Archive -Path "$dir\*" -DestinationPath "dist\MisterHUB-$v-portable.zip"
           Remove-Item -Recurse $dir
 
-      - name: Checksums
-        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS app (Apple silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust
         run: |
-          Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Set-Content -Encoding ascii dist\SHA256SUMS.txt
-          Get-Content dist\SHA256SUMS.txt
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Version
+        id: version
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "misterhubd") | .version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "The tag $GITHUB_REF_NAME doesn't match misterhubd's version $v." >&2
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: cargo test --locked --workspace
+
+      - name: Build
+        run: cargo build --release --locked -p misterhubd -p misterhub-cli
+
+      - name: App
+        run: |
+          mkdir -p dist
+          sh tools/package-macos.sh "${{ steps.version.outputs.version }}" target/release dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: misterhub-${{ steps.version.outputs.version }}
+          name: release-macos
+          path: dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux tar.gz
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: GTK, WebKitGTK and tray libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev
+
+      - name: Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Version
+        id: version
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "misterhubd") | .version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "The tag $GITHUB_REF_NAME doesn't match misterhubd's version $v." >&2
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: cargo test --locked --workspace
+
+      - name: Build
+        run: cargo build --release --locked -p misterhubd -p misterhub-cli
+
+      - name: Archive
+        run: |
+          mkdir -p dist
+          sh tools/package-linux.sh "${{ steps.version.outputs.version }}" target/release dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Checksums and draft release
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to make the draft release
+    env:
+      VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          rm -f SHA256SUMS.txt
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 4
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: misterhub-${{ env.VERSION }}
           path: dist/*
           if-no-files-found: error
 
       - name: Draft release
         if: github.ref_type == 'tag'
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME --draft --verify-tag --generate-notes `
-            --title "MisterHUB ${{ steps.version.outputs.version }}" (Get-ChildItem dist -File).FullName
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --generate-notes --title "MisterHUB $VERSION" dist/*

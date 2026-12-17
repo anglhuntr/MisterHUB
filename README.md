@@ -73,7 +73,8 @@ Settings and the tray.
 
 ### macOS and Linux (preview)
 
-Each change is also built for Apple silicon Macs and 64-bit Linux, but nobody has tried these
+Releases also have **MisterHUB-<version>-macos-arm64.zip** for Apple silicon Macs and
+**MisterHUB-<version>-linux-x86_64.tar.gz** for 64-bit Linux, but nobody has tried these
 builds on a hub yet. The keys, dial, knobs, wheels, faders, lights, profiles, Settings and tray
 work the same way, with **Start at sign-in** in place of Start with Windows. Not there yet:
 what's playing, GPU load, monitor brightness, MIDI, other time zones, the installed-apps list,
