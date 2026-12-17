@@ -104,15 +104,32 @@ mod tests {
                     "{}",
                     r.id
                 );
-                // Built on Base, every key shows something.
-                assert_eq!(cfg.profiles[1].keys.len(), 15, "{}", r.id);
+            }
+            let p = cfg.profiles.last().unwrap();
+            for (n, keys) in p.key_lists() {
+                if built_on_base {
+                    // Built on Base, every key on every page shows something.
+                    assert_eq!(keys.len(), 15, "{} page {}", r.id, n + 1);
+                }
+                // Each page of several has a key that turns it.
+                if p.page_count() > 1 {
+                    assert!(
+                        keys.iter()
+                            .any(|k| matches!(k.action, Some(crate::config::Action::Page(_)))),
+                        "{} page {} has no page key",
+                        r.id,
+                        n + 1
+                    );
+                }
             }
         }
         let list = list().unwrap();
         assert_eq!(list.as_array().unwrap().len(), READY.len());
         for r in list.as_array().unwrap() {
-            assert!(r["profile"]["name"].is_string());
-            assert!(r["profile"]["keys"].as_array().unwrap().len() >= 5);
+            let p = &r["profile"];
+            assert!(p["name"].is_string());
+            let keys = p["keys"].as_array().or(p["pages"][0]["keys"].as_array());
+            assert!(keys.unwrap().len() >= 5, "{}", p["name"]);
         }
         if let Some(f) = std::env::var_os("MISTERHUB_READY_JSON") {
             std::fs::write(f, list.to_string()).unwrap();

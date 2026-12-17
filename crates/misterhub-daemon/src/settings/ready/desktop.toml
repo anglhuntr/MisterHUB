@@ -8,89 +8,193 @@ key_color = "#1B1B22"
 [profiles.lighting]
 color = "#8E24AA"
 
-[[profiles.keys]]
+[[profiles.pages]]
+name = "Edit"
+
+[[profiles.pages.keys]]
 key = 0
 icon = "copy"
 label = "Copy"
 action = { keys = "ctrl+c" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 1
 icon = "paste"
 label = "Paste"
 action = { keys = "ctrl+v" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 2
 icon = "cut"
 label = "Cut"
 action = { keys = "ctrl+x" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 3
 icon = "undo"
 label = "Undo"
 action = { keys = "ctrl+z" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 4
 icon = "redo"
 label = "Redo"
 action = { keys = "ctrl+y" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 5
 icon = "save"
 label = "Save"
 action = { keys = "ctrl+s" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 6
 icon = "search"
 label = "Find"
 action = { keys = "ctrl+f" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 7
 icon = "screenshot"
 label = "Snip"
 action = { keys = "win+shift+s" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 8
 icon = "folder"
 label = "Files"
 action = { keys = "win+e" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 9
-show = "clock"
+icon = "tabler:dots"
+label = "More"
+action = { page = "next" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 10
 icon = "window"
 label = "Windows"
 action = { keys = "win+tab" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 11
 icon = "home"
 label = "Desktop"
 action = { keys = "win+d" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 12
 icon = "calculator"
 label = "Calc"
 action = { run = "calc.exe" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 13
 icon = "settings"
 label = "Settings"
 action = { run = ["explorer.exe", "ms-settings:"] }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
+key = 14
+icon = "lock"
+label = "Lock"
+color = "#6A1B9A"
+action = { keys = "win+l" }
+
+[[profiles.pages]]
+name = "Windows"
+
+[[profiles.pages.keys]]
+key = 0
+icon = "tabler:layout-sidebar"
+icon_color = "#CE93D8"
+label = "Snap left"
+action = { keys = "win+left" }
+
+[[profiles.pages.keys]]
+key = 1
+icon = "tabler:maximize"
+icon_color = "#CE93D8"
+label = "Maximize"
+action = { keys = "win+up" }
+
+[[profiles.pages.keys]]
+key = 2
+icon = "tabler:layout-sidebar-right"
+icon_color = "#CE93D8"
+label = "Snap right"
+action = { keys = "win+right" }
+
+[[profiles.pages.keys]]
+key = 3
+icon = "tabler:device-desktop"
+icon_color = "#CE93D8"
+label = "Other screen"
+action = { keys = "win+shift+right" }
+
+[[profiles.pages.keys]]
+key = 4
+icon = "tabler:arrow-bar-down"
+icon_color = "#CE93D8"
+label = "Minimize"
+action = { keys = "win+down" }
+
+[[profiles.pages.keys]]
+key = 5
+icon = "tabler:layout-grid-add"
+label = "New desktop"
+action = { keys = "win+ctrl+d" }
+
+[[profiles.pages.keys]]
+key = 6
+icon = "tabler:arrow-left-bar"
+label = "Desktop left"
+action = { keys = "win+ctrl+left" }
+
+[[profiles.pages.keys]]
+key = 7
+icon = "tabler:arrow-right-bar"
+label = "Desktop right"
+action = { keys = "win+ctrl+right" }
+
+[[profiles.pages.keys]]
+key = 8
+icon = "tabler:x"
+label = "Close desktop"
+action = { keys = "win+ctrl+f4" }
+
+[[profiles.pages.keys]]
+key = 9
+icon = "tabler:arrow-back-up"
+label = "Back"
+action = { page = 1 }
+
+[[profiles.pages.keys]]
+key = 10
+icon = "tabler:clipboard-list"
+label = "Clipboard"
+action = { keys = "win+v" }
+
+[[profiles.pages.keys]]
+key = 11
+icon = "tabler:mood-smile"
+label = "Emoji"
+action = { keys = "win+." }
+
+[[profiles.pages.keys]]
+key = 12
+icon = "tabler:activity"
+label = "Task Mgr"
+action = { keys = "ctrl+shift+esc" }
+
+[[profiles.pages.keys]]
+key = 13
+icon = "tabler:screen-share"
+label = "Project"
+action = { keys = "win+p" }
+
+[[profiles.pages.keys]]
 key = 14
 icon = "lock"
 label = "Lock"

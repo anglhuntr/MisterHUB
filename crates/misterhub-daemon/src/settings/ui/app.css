@@ -307,6 +307,20 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 }
 .board-turn button:hover { color: var(--text); }
 .board-turn button.on { background: var(--accent); color: #fff; }
+/* Pages of keys, at the top middle of the picture of the hub. */
+.page-tabs {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); display: flex; padding: 2px; gap: 2px;
+  border: 1px solid var(--overlay-line); border-radius: 8px; background: var(--overlay); max-width: calc(100% - 340px); overflow-x: auto;
+}
+.page-tabs button {
+  padding: 4px 10px; border: 0; border-radius: 6px; background: none; white-space: nowrap;
+  color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer;
+}
+.page-tabs button b { font-weight: 700; }
+.page-tabs button:hover { color: var(--text); }
+.page-tabs button.on { background: var(--accent); color: #fff; }
+.page-tabs button.add { color: var(--text-3); }
+.page-tabs button.add:hover { color: var(--text); }
 .card.shelf { outline: 1px dashed var(--shelf-line); outline-offset: 6px; }
 /* A module drawn upright and turned the way it sits on the base; its text is turned back. */
 .card-turn { position: absolute; left: 50%; top: 50%; transform-origin: center; }

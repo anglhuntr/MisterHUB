@@ -309,6 +309,29 @@ mod tests {
     }
 
     #[test]
+    fn pages_are_saved_in_their_profile() {
+        let out = edit(EXAMPLE, |j| {
+            let second = &mut j["profiles"][1];
+            let keys = second["keys"].take();
+            second.as_object_mut().unwrap().remove("keys");
+            second["pages"] = json!([
+                { "keys": keys },
+                { "name": "More", "keys": [{ "key": 0, "label": "Back", "action": { "page": "previous" } }] },
+                {},
+            ]);
+        });
+        assert!(out.contains("# Purple LEDs while editing"), "{out}");
+        let mut cfg = crate::config::Config::parse(&out).unwrap_or_else(|e| panic!("{e:#}\n{out}"));
+        let p = &mut cfg.profiles[1];
+        assert_eq!(p.page_count(), 3);
+        assert!(p.key(0).is_some());
+        assert!(p.show_page(1));
+        assert_eq!(p.key(0).unwrap().label.as_deref(), Some("Back"));
+        assert_eq!(p.pages[1].name.as_deref(), Some("More"));
+        assert!(p.show_page(2) && p.keys.is_empty());
+    }
+
+    #[test]
     fn status_lights_and_weather_go_before_the_profiles() {
         let out = edit(EXAMPLE, |j| {
             j["weather"] = json!({ "place": "Berlin", "units": "fahrenheit" });

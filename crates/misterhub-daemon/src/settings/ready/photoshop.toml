@@ -1,6 +1,7 @@
 # Ready-made profile: Adobe Photoshop's default shortcuts. Tools, transform, deselect, layer
-# via copy and the colour keys are from Adobe's shortcut sheet; redo, zoom and fit on screen
-# are Photoshop's usual defaults, still to be checked against Adobe's list.
+# via copy and the colour keys are from Adobe's shortcut sheet; redo, zoom, fit on screen and
+# page 2's painting tools, new layer and merge down are Photoshop's usual defaults, still to
+# be checked against Adobe's list.
 [[profiles]]
 name = "Photoshop"
 base = "Base"
@@ -14,42 +15,45 @@ text_color = "#E3F2FD"
 color = "#4FC3F7"
 effect = "static"
 
-[[profiles.keys]]
+[[profiles.pages]]
+name = "Select"
+
+[[profiles.pages.keys]]
 key = 0
 icon = "tabler:arrows-move"
 icon_color = "#4FC3F7"
 label = "Move"
 action = { keys = "v" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 1
 icon = "tabler:marquee-2"
 icon_color = "#4FC3F7"
 label = "Marquee"
 action = { keys = "m" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 2
 icon = "tabler:lasso"
 icon_color = "#4FC3F7"
 label = "Lasso"
 action = { keys = "l" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 3
 icon = "tabler:wand"
 icon_color = "#4FC3F7"
 label = "Quick select"
 action = { keys = "w" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 4
 icon = "tabler:crop"
 icon_color = "#4FC3F7"
 label = "Crop"
 action = { keys = "c" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 5
 icon = "tabler:transform"
 label = "Transform"
@@ -57,33 +61,106 @@ color = "#4FC3F7"
 text_color = "#0F1A2A"
 action = { keys = "ctrl+t" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 6
 icon = "tabler:square-off"
 icon_color = "#FFD54F"
 label = "Deselect"
 action = { keys = "ctrl+d" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 7
 icon = "tabler:copy-plus"
 icon_color = "#FFD54F"
 label = "Copy layer"
 action = { keys = "ctrl+j" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 8
 icon = "tabler:arrows-exchange"
 icon_color = "#FFD54F"
 label = "Swap"
 action = { keys = "x" }
 
-[[profiles.keys]]
+[[profiles.pages.keys]]
 key = 9
+icon = "tabler:dots"
+icon_color = "#FFD54F"
+label = "More"
+action = { page = "next" }
+
+[[profiles.pages]]
+name = "Paint"
+
+[[profiles.pages.keys]]
+key = 0
+icon = "tabler:brush"
+icon_color = "#4FC3F7"
+label = "Brush"
+action = { keys = "b" }
+
+[[profiles.pages.keys]]
+key = 1
+icon = "tabler:eraser"
+icon_color = "#4FC3F7"
+label = "Eraser"
+action = { keys = "e" }
+
+[[profiles.pages.keys]]
+key = 2
+icon = "tabler:color-picker"
+icon_color = "#4FC3F7"
+label = "Eyedropper"
+action = { keys = "i" }
+
+[[profiles.pages.keys]]
+key = 3
+icon = "tabler:typography"
+icon_color = "#4FC3F7"
+label = "Type"
+action = { keys = "t" }
+
+[[profiles.pages.keys]]
+key = 4
+icon = "tabler:vector-bezier"
+icon_color = "#4FC3F7"
+label = "Pen"
+action = { keys = "p" }
+
+[[profiles.pages.keys]]
+key = 5
+icon = "tabler:rubber-stamp"
+icon_color = "#4FC3F7"
+label = "Clone"
+action = { keys = "s" }
+
+[[profiles.pages.keys]]
+key = 6
+icon = "tabler:square-plus"
+icon_color = "#FFD54F"
+label = "New layer"
+action = { keys = "ctrl+shift+n" }
+
+[[profiles.pages.keys]]
+key = 7
+icon = "tabler:stack-2"
+icon_color = "#FFD54F"
+label = "Merge"
+action = { keys = "ctrl+e" }
+
+[[profiles.pages.keys]]
+key = 8
 icon = "tabler:color-swatch"
 icon_color = "#FFD54F"
 label = "Defaults"
 action = { keys = "d" }
+
+[[profiles.pages.keys]]
+key = 9
+icon = "tabler:arrow-back-up"
+icon_color = "#FFD54F"
+label = "Back"
+action = { page = 1 }
 
 [profiles.dial]
 label = "Zoom"

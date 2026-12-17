@@ -42,6 +42,8 @@ const JPEG_QUALITY: u8 = 90;
 #[derive(Debug)]
 pub enum Command {
     SwitchProfile(String),
+    /// Switch to a profile (as [`Command::SwitchProfile`]) and turn to its page (from 0).
+    ShowPage(String, usize),
     Reload,
     /// Turn profiles that follow the app in front on or off.
     FollowApps(bool),
@@ -508,6 +510,12 @@ impl Service {
                     self.reload(status);
                 }
                 self.switch_profile(&name);
+            }
+            Command::ShowPage(name, n) => {
+                self.command(Command::SwitchProfile(name.clone()), status);
+                if self.profile().name == name {
+                    self.show_page(n);
+                }
             }
             Command::Reload => self.reload(status),
             Command::FollowApps(on) => self.set_follow(on),
@@ -1867,6 +1875,10 @@ impl Service {
             Effect::None => {}
             Effect::VolumeChanged => self.refresh_live(false),
             Effect::SwitchProfile(name) => self.switch_profile(&name),
+            Effect::Page(to) => {
+                let p = self.profile();
+                self.show_page(to.from(p.page, p.page_count()));
+            }
             Effect::Steps(steps) => {
                 self.steps.extend(steps);
                 self.run_steps();
@@ -1893,9 +1905,9 @@ impl Service {
 
     /// A toggle key was pressed: run the action of the state it's in, and switch state.
     fn toggle(&mut self, key: u8) -> anyhow::Result<()> {
+        let id = self.toggle_id(key);
         let p = self.profile();
         let Some(k) = p.key(key) else { return Ok(()) };
-        let id = (p.name.clone(), key);
         let second = self.toggled.contains(&id);
         let action = match (second, &k.toggle) {
             (true, Some(t)) => t.action.clone().or_else(|| k.action.clone()),
@@ -1914,7 +1926,27 @@ impl Service {
     }
 
     fn is_toggled(&self, key: u8) -> bool {
-        self.toggled.contains(&(self.profile().name.clone(), key))
+        self.toggled.contains(&self.toggle_id(key))
+    }
+
+    /// Which toggle key this is: its profile, and its place on the page on show.
+    fn toggle_id(&self, key: u8) -> (String, u8) {
+        let p = self.profile();
+        (p.name.clone(), p.page as u8 * 15 + key)
+    }
+
+    /// Put page `n` (from 0) of the active profile on the keypad.
+    fn show_page(&mut self, n: usize) {
+        let p = &mut self.cfg.profiles[self.active];
+        if !p.show_page(n) {
+            return;
+        }
+        log!("page {} of {}", n + 1, p.page_count());
+        if let Some(w) = &self.watchers {
+            w.page(n);
+        }
+        self.gestures.reset();
+        self.setup_all();
     }
 
     /// A profile picked by hand (tray, a key, the settings window): it becomes home, and stays
@@ -1934,6 +1966,8 @@ impl Service {
             return;
         }
         self.active = i;
+        // A profile comes in on its first page.
+        self.cfg.profiles[i].show_page(0);
         self.gestures.reset();
         match &self.app {
             Some(exe) => log!("profile: {} (for {exe})", self.profile().name),

@@ -226,7 +226,11 @@ fn run(args: Args) -> anyhow::Result<()> {
             if m["t"] == "show"
                 && let Some(name) = m["profile"].as_str()
             {
-                let _ = commands.send(service::Command::SwitchProfile(name.to_owned()));
+                let to = match m["page"].as_u64() {
+                    Some(n) => service::Command::ShowPage(name.to_owned(), n as usize),
+                    None => service::Command::SwitchProfile(name.to_owned()),
+                };
+                let _ = commands.send(to);
             }
         })
     };

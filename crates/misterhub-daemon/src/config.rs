@@ -343,8 +343,17 @@ pub struct Profile {
     pub base: Option<String>,
     #[serde(default)]
     pub keypad: Keypad,
+    /// The keys, for a profile with one page. Once the config is read, the keys of the page on
+    /// show (see [`Profile::show_page`]).
     #[serde(default)]
     pub keys: Vec<KeyBinding>,
+    /// Pages of keys, for a profile with more than one: `[[profiles.pages]]`, each with its
+    /// own `[[profiles.pages.keys]]`. Once read, the page on show has its keys in `keys`.
+    #[serde(default)]
+    pub pages: Vec<Page>,
+    /// The page on show, from 0.
+    #[serde(skip)]
+    pub page: usize,
     #[serde(default)]
     pub dial: Dial,
     #[serde(default)]
@@ -358,6 +367,17 @@ pub struct Profile {
     /// "chrome: YouTube"]`.
     #[serde(default)]
     pub apps: Vec<AppRule>,
+}
+
+/// One page of a profile's keys.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    /// A name for the page's tab in Settings ("Layers"); the hub doesn't show it.
+    #[allow(dead_code)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub keys: Vec<KeyBinding>,
 }
 
 /// An app a profile follows: a program (`"obs64"` or `"obs64.exe"`), and optionally words its
@@ -842,7 +862,39 @@ pub enum Action {
     /// = { keys = "alt+shift+b" }, "*" = { media = "next" } }`. An app is named as in a
     /// profile's `apps` (`"chrome: YouTube"` too); `"*"` is any other app.
     ByApp(BTreeMap<String, Action>),
+    /// Turn the keypad to another page of the profile: `page = "next"` or `"previous"` (going
+    /// round), or `page = 2` (counted from 1).
+    Page(PageTo),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum PageTo {
+    Number(u8),
+    Step(PageStep),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageStep {
+    Next,
+    Previous,
+}
+
+impl PageTo {
+    /// The page (from 0) this goes to from page `now` of `count`.
+    pub fn from(self, now: usize, count: usize) -> usize {
+        let count = count.max(1);
+        match self {
+            PageTo::Number(n) => usize::from(n.max(1) - 1).min(count - 1),
+            PageTo::Step(PageStep::Next) => (now + 1) % count,
+            PageTo::Step(PageStep::Previous) => (now + count - 1) % count,
+        }
+    }
+}
+
+/// The most pages a profile can have.
+pub const MAX_PAGES: usize = 10;
 
 /// Any other app, in a [`Action::ByApp`].
 pub const OTHER_APP: &str = "*";
@@ -1001,6 +1053,12 @@ impl Turn {
                 (Action::Brightness(b), false) => Action::Brightness(b.reversed()),
                 (Action::HubBrightness(n), false) => Action::HubBrightness(-n),
                 (Action::Seek(n), false) => Action::Seek(-n),
+                (Action::Page(PageTo::Step(PageStep::Next)), false) => {
+                    Action::Page(PageTo::Step(PageStep::Previous))
+                }
+                (Action::Page(PageTo::Step(PageStep::Previous)), false) => {
+                    Action::Page(PageTo::Step(PageStep::Next))
+                }
                 // Each app's action follows the direction as it would on its own.
                 (Action::ByApp(apps), false) => Action::ByApp(
                     apps.iter()
@@ -1039,10 +1097,14 @@ impl Config {
             cfg.validate()?;
         }
         for p in &mut cfg.profiles {
-            for k in &mut p.keys {
+            for k in p.all_keys_mut() {
                 if let Some(t) = &mut k.toggle {
                     t.flip = Some(Action::Toggle(k.key));
                 }
+            }
+            // The first page goes on show.
+            if !p.pages.is_empty() {
+                p.keys = std::mem::take(&mut p.pages[0].keys);
             }
         }
         Ok(cfg)
@@ -1067,7 +1129,7 @@ impl Config {
             if let Some(Screen::Image(s)) = &mut p.dial.screen {
                 fix(s);
             }
-            for k in &mut p.keys {
+            for k in p.all_keys_mut() {
                 if let Some(i) = &mut k.image {
                     fix(i);
                 }
@@ -1114,31 +1176,55 @@ impl Config {
             }
         }
         for p in &self.profiles {
-            let ctx = |what: String| format!("profile {:?}: {what}", p.name);
-            let mut seen = [false; 15];
-            for k in &p.keys {
-                if k.key > 14 {
-                    bail!(ctx(format!("key {} is out of range 0..=14", k.key)));
-                }
-                if std::mem::replace(&mut seen[k.key as usize], true) {
-                    bail!(ctx(format!("key {} is bound twice", k.key)));
-                }
-                if let Some(px) = k.label_size
-                    && !(6..=48).contains(&px)
-                {
-                    bail!(ctx(format!(
-                        "key {}: label_size {px} is outside 6..=48",
-                        k.key
-                    )));
-                }
-                if let Some(i) = k.looks.iter().position(|l| l.when == When::Always) {
-                    bail!(ctx(format!(
-                        "key {}: look {} is for \"always\"; set that on the key itself",
-                        k.key,
-                        i + 1
-                    )));
+            if !p.keys.is_empty() && !p.pages.is_empty() {
+                bail!(
+                    "profile {:?}: list its keys under keys or under pages, not both",
+                    p.name
+                );
+            }
+            if p.pages.len() > MAX_PAGES {
+                bail!(
+                    "profile {:?} has {} pages; {MAX_PAGES} at most",
+                    p.name,
+                    p.pages.len()
+                );
+            }
+        }
+        for p in &self.profiles {
+            for (n, keys) in p.key_lists() {
+                let ctx = |what: String| {
+                    if p.pages.is_empty() {
+                        format!("profile {:?}: {what}", p.name)
+                    } else {
+                        format!("profile {:?}, page {}: {what}", p.name, n + 1)
+                    }
+                };
+                let mut seen = [false; 15];
+                for k in keys {
+                    if k.key > 14 {
+                        bail!(ctx(format!("key {} is out of range 0..=14", k.key)));
+                    }
+                    if std::mem::replace(&mut seen[k.key as usize], true) {
+                        bail!(ctx(format!("key {} is bound twice", k.key)));
+                    }
+                    if let Some(px) = k.label_size
+                        && !(6..=48).contains(&px)
+                    {
+                        bail!(ctx(format!(
+                            "key {}: label_size {px} is outside 6..=48",
+                            k.key
+                        )));
+                    }
+                    if let Some(i) = k.looks.iter().position(|l| l.when == When::Always) {
+                        bail!(ctx(format!(
+                            "key {}: look {} is for \"always\"; set that on the key itself",
+                            k.key,
+                            i + 1
+                        )));
+                    }
                 }
             }
+            let ctx = |what: String| format!("profile {:?}: {what}", p.name);
             for level in [p.keypad.backlight, p.dial.backlight].into_iter().flatten() {
                 if level > 100 {
                     bail!(ctx(format!("backlight {level} is over 100")));
@@ -1303,6 +1389,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
             return Err(format!("a timer of {m} minutes: use 1 to 1440"));
         }
+        Action::Page(PageTo::Number(n)) if *n == 0 || usize::from(*n) > MAX_PAGES => {
+            return Err(format!("page {n}: pages go from 1 to {MAX_PAGES}"));
+        }
         Action::ByApp(apps) if apps.is_empty() => {
             return Err("by_app = {} names no app".into());
         }
@@ -1338,7 +1427,7 @@ impl Profile {
                 None => {}
             }
         }
-        for k in &self.keys {
+        for k in self.key_lists().flat_map(|(_, keys)| keys) {
             v.extend([&k.action, &k.hold, &k.double].into_iter().flatten());
             v.extend(k.toggle.as_ref().and_then(|t| t.action.as_ref()));
         }
@@ -1361,9 +1450,16 @@ impl Profile {
     /// Plugin actions in this profile, with where each is ("key 3", "dial", "knob left").
     pub fn plugin_actions(&self) -> Vec<(String, &PluginAction)> {
         let mut v: Vec<(String, &PluginAction)> = Vec::new();
-        for k in &self.keys {
-            if let Some(pa) = &k.plugin {
-                v.push((format!("key {}", k.key), pa));
+        for (n, keys) in self.key_lists() {
+            for k in keys {
+                if let Some(pa) = &k.plugin {
+                    let page = if self.pages.is_empty() {
+                        String::new()
+                    } else {
+                        format!("page {}, ", n + 1)
+                    };
+                    v.push((format!("{page}key {}", k.key), pa));
+                }
             }
         }
         if let Some(pa) = &self.dial.plugin {
@@ -1377,8 +1473,43 @@ impl Profile {
         v
     }
 
+    /// A key of the page on show.
     pub fn key(&self, index: u8) -> Option<&KeyBinding> {
         self.keys.iter().find(|k| k.key == index)
+    }
+
+    /// Each page's list of keys, with the page's number from 0: the page on show first.
+    pub fn key_lists(&self) -> impl Iterator<Item = (usize, &Vec<KeyBinding>)> {
+        // The page on show lives in `keys`; its slot in `pages` is empty meanwhile.
+        std::iter::once((self.page, &self.keys)).chain(
+            self.pages
+                .iter()
+                .enumerate()
+                .filter(move |(n, _)| *n != self.page)
+                .map(|(n, p)| (n, &p.keys)),
+        )
+    }
+
+    fn all_keys_mut(&mut self) -> impl Iterator<Item = &mut KeyBinding> {
+        self.keys
+            .iter_mut()
+            .chain(self.pages.iter_mut().flat_map(|p| p.keys.iter_mut()))
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len().max(1)
+    }
+
+    /// Put page `n` (from 0) on show. Whether that changed anything.
+    pub fn show_page(&mut self, n: usize) -> bool {
+        if n == self.page || n >= self.pages.len() {
+            return false;
+        }
+        let shown = std::mem::take(&mut self.keys);
+        self.pages[self.page].keys = shown;
+        self.keys = std::mem::take(&mut self.pages[n].keys);
+        self.page = n;
+        true
     }
 }
 
@@ -1907,6 +2038,86 @@ mod tests {
         assert!(bare.light(&bare.profiles[0], LedModule::Knobs).is_empty());
         let err = Config::parse("[lighting]\nbrightness=101\n[[profiles]]\nname='a'").unwrap_err();
         assert!(format!("{err:#}").contains("over 100"));
+    }
+
+    #[test]
+    fn a_profile_can_have_pages_of_keys() {
+        let text = r#"
+            [[profiles]]
+            name = "Base"
+            [[profiles.keys]]
+            key = 14
+            label = "Mute"
+            action = { media = "mute" }
+
+            [[profiles]]
+            name = "Edit"
+            base = "Base"
+            [[profiles.pages]]
+            name = "Tools"
+            [[profiles.pages.keys]]
+            key = 0
+            label = "Move"
+            action = { page = "next" }
+            [[profiles.pages.keys]]
+            key = 1
+            label = "Mic"
+            action = { mic = "mute" }
+            toggle = { label = "Muted" }
+            [[profiles.pages]]
+            name = "Layers"
+            [[profiles.pages.keys]]
+            key = 0
+            label = "Back"
+            action = { page = 1 }
+        "#;
+        let mut cfg = Config::parse(text).unwrap();
+        let p = &mut cfg.profiles[1];
+        assert_eq!(p.page_count(), 2);
+        // The first page is on show, with Base's key on it.
+        assert_eq!(p.key(0).unwrap().label.as_deref(), Some("Move"));
+        assert_eq!(p.key(14).unwrap().label.as_deref(), Some("Mute"));
+        assert_eq!(
+            p.key(1).unwrap().toggle.as_ref().unwrap().flip,
+            Some(Action::Toggle(1))
+        );
+        assert_eq!(
+            p.key(0).unwrap().action,
+            Some(Action::Page(PageTo::Step(PageStep::Next)))
+        );
+        // Turning the page: the second page, with Base's key on it too.
+        assert!(p.show_page(1));
+        assert_eq!(p.key(0).unwrap().label.as_deref(), Some("Back"));
+        assert!(p.key(1).is_none());
+        assert_eq!(p.key(14).unwrap().label.as_deref(), Some("Mute"));
+        assert!(!p.show_page(1) && !p.show_page(2));
+        assert!(p.show_page(0));
+        assert_eq!(p.key(1).unwrap().label.as_deref(), Some("Mic"));
+        // Next and previous go round.
+        let next = PageTo::Step(PageStep::Next);
+        let previous = PageTo::Step(PageStep::Previous);
+        assert_eq!((next.from(1, 2), previous.from(0, 2)), (0, 1));
+        assert_eq!((PageTo::Number(9).from(0, 2), next.from(0, 1)), (1, 0));
+    }
+
+    #[test]
+    fn page_mistakes_are_named() {
+        let bad = |extra: &str| {
+            Config::parse(&format!("[[profiles]]\nname='a'\n{extra}"))
+                .unwrap_err()
+                .to_string()
+        };
+        let both =
+            bad("[[profiles.keys]]\nkey=0\n[[profiles.pages]]\n[[profiles.pages.keys]]\nkey=1");
+        assert!(both.contains("not both"), "{both}");
+        let twice = bad(
+            "[[profiles.pages]]\n[[profiles.pages]]\n[[profiles.pages.keys]]\nkey=1\n[[profiles.pages.keys]]\nkey=1",
+        );
+        assert!(twice.contains("page 2: key 1 is bound twice"), "{twice}");
+        let zero = bad("[[profiles.keys]]\nkey=0\naction={ page = 0 }");
+        assert!(zero.contains("pages go from 1"), "{zero}");
+        let many = bad(&"[[profiles.pages]]\n".repeat(MAX_PAGES + 1));
+        assert!(many.contains("at most"), "{many}");
     }
 
     #[test]

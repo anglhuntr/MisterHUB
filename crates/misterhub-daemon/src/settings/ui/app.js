@@ -146,10 +146,21 @@ function prune(v) {
 function finalDoc() {
   const d = prune(clone(S.doc)) || {};
   for (const p of d.profiles || []) {
-    if (p.keys) {
-      // An empty key stays only where it keeps a base's key off.
-      const base = baseOf(S.doc.profiles.find((q) => q.name === p.name));
-      p.keys = p.keys.filter((k) => keyHas(k) || (base && keyHas(keyOf(base, k.key))));
+    const own = S.doc.profiles.find((q) => q.name === p.name);
+    const base = baseOf(own);
+    // An empty key stays only where it keeps a base's key off.
+    const tidy = (keys, n) => (keys || []).filter((k) => keyHas(k) || (base && keyHas(keyOf(base, k.key, n))));
+    if (own?.pages?.length) {
+      // Every page stays, a blank one too, in its place.
+      p.pages = own.pages.map((pg, n) => {
+        const out = prune(clone(pg)) || {};
+        out.keys = tidy(out.keys, n);
+        if (!out.keys.length) delete out.keys;
+        return out;
+      });
+      delete p.keys;
+    } else if (p.keys) {
+      p.keys = tidy(p.keys, 0);
       if (!p.keys.length) delete p.keys;
     }
   }
@@ -224,7 +235,7 @@ const MEDIA = [
 ];
 const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
-  ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
+  ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'],
   ['seek', 'Seek in media'], ['timer', 'Timer'], ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
@@ -322,8 +333,9 @@ function followHub() {
  */
 function showPicked() {
   const name = P()?.name;
+  const page = curPage();
   S.wantOnHub = name;
-  if (name && name !== S.onHub) MH.call('showOnHub', { profile: name }).catch(() => {});
+  if (name && (name !== S.onHub || page !== (S.onHubPage || 0))) MH.call('showOnHub', { profile: name, page }).catch(() => {});
 }
 
 /** Put the latest readings on the picture of the hub, without drawing it all again. */
@@ -343,7 +355,7 @@ function refreshLive() {
 async function refreshExtra() {
   if (!S.doc || !S.live) return;
   const p = P();
-  const shown = (p.keys || []).filter((k) => k.show && !k.plugin).map((k) => [liveOf(k.show)?.[0], k.zone]);
+  const shown = view(p).keys.filter((k) => k.show && !k.plugin).map((k) => [liveOf(k.show)?.[0], k.zone]);
   if (liveOf(p.dial?.screen) && !p.dial?.plugin) shown.push([liveOf(p.dial.screen)[0], p.dial.zone]);
   const zones = [...new Set(shown.filter(([n, z]) => n === 'clock' && z).map(([, z]) => z))];
   const wants = (n) => shown.some(([k]) => k === n);
@@ -385,7 +397,17 @@ function showInput(e) {
     // The hub went over to another profile: show that one, once nothing is being typed here.
     S.hubProfile = e.name;
     S.onHub = e.name;
+    // A profile comes in on its first page.
+    S.onHubPage = 0;
+    if (e.name !== P()?.name) (S.pageOf ||= {})[e.name] = 0;
     followHub();
+    return;
+  }
+  if (e.t === 'page') {
+    // The hub turned the page: show that page here too, unless something is being typed.
+    S.onHubPage = e.page;
+    if (S.onHub) (S.pageOf ||= {})[S.onHub] = e.page;
+    if (!busy() && P()?.name === S.onHub) renderAll();
     return;
   }
   if (e.t === 'keys') {
@@ -568,11 +590,43 @@ function chainOf(p) {
   for (let q = p; q && out.length < BASE_DEPTH && !out.includes(q); q = baseOf(q)) out.push(q);
   return out;
 }
-const ownKey = (p, i) => (p.keys || []).find((k) => k.key === i);
-/** Key `i` as the hub shows it under `p`: its own, or a copy of its base's (see inheritedFrom). */
-function keyOf(p, i) {
+/* Pages: a profile with one page lists its keys under `keys`; one with more lists them under
+   `pages`, each `{ name, keys }`. Settings edits one page at a time (curPage). */
+/** How many pages of keys `p` has. */
+const pageCount = (p) => p?.pages?.length || 1;
+/** The page of profile `p` (by name) open here, from 0. */
+const pageOpen = (p) => Math.min(S.pageOf?.[p?.name] || 0, pageCount(p) - 1);
+/** The page of the profile being edited. */
+const curPage = () => pageOpen(P());
+/** Open page `n` of the profile being edited. */
+function setCurPage(n) { (S.pageOf ||= {})[P().name] = n; }
+/** Which of its pages `p` shows when the profile built on it is on page `n`: the same one, or
+    its first when it has fewer (as inherit.rs fills them). */
+const pageFor = (p, n) => (n < pageCount(p) ? n : 0);
+/** `p`'s own list of keys on page `n`, as written (may be missing). */
+const pageKeys = (p, n) => (p.pages?.length ? p.pages[n]?.keys : p.keys);
+/** Replace `p`'s own keys on page `n` (default: the page open). */
+function setPageKeys(p, keys, n = pageOpen(p)) {
+  if (p.pages?.length) p.pages[n].keys = keys;
+  else p.keys = keys;
+}
+/** Make key `i` on the open page `k`, or nothing (`null`). */
+function putKey(p, i, k) {
+  const keys = (pageKeys(p, pageOpen(p)) || []).filter((x) => x.key !== i);
+  if (k) keys.push(k);
+  setPageKeys(p, keys);
+}
+/** Readings and the like made by view(): they hold one page, already filled in. */
+const VIEWS = new WeakSet();
+const ownKey = (p, i, n) => (pageKeys(p, n) || []).find((k) => k.key === i);
+/** Key `i` as the hub shows it under `p` on page `n` (default: the page open): its own, or a
+    copy of its base's (see inheritedFrom). */
+function keyOf(p, i, n = VIEWS.has(p) ? 0 : pageOpen(p)) {
+  if (VIEWS.has(p)) return ownKey(p, i, 0);
+  let m = n;
   for (const q of chainOf(p)) {
-    const k = ownKey(q, i);
+    m = pageFor(q, m);
+    const k = ownKey(q, i, m);
     if (!k) continue;
     if (q === p) return k;
     const c = clone(k);
@@ -585,12 +639,12 @@ const inheritedFrom = (k) => (k ? FROM.get(k) : undefined);
 /** Whether a key does or shows anything: `{ key: 3 }` alone keeps a base's key off it. */
 const keyHas = (k) => !!k && Object.keys(k).some((f) => f !== 'key');
 function keyEnsure(p, i) {
-  p.keys ||= [];
-  let k = ownKey(p, i);
+  const n = pageOpen(p);
+  let k = ownKey(p, i, n);
   if (!k) {
-    const from = keyOf(p, i);
+    const from = keyOf(p, i, n);
     k = from ? { ...clone(from), key: i } : { key: i };
-    p.keys.push(k);
+    setPageKeys(p, [...(pageKeys(p, n) || []), k], n);
   }
   return k;
 }
@@ -610,22 +664,34 @@ function partOf(p, part) {
   for (const q of chainOf(p).reverse()) out = over(q[part], out, depth);
   return out;
 }
-/** `p` as the hub sees it: every part and key with its bases filled in. Only for reading. */
-function view(p) {
+/** `p` as the hub sees it on page `n` (default: the page open): every part and key with its
+    bases filled in, that page's keys as `keys`. Only for reading. */
+function view(p, n = pageOpen(p)) {
   const v = { ...p };
   for (const part of ['keypad', 'dial', 'knobs', 'wheels', 'lighting']) {
     const x = partOf(p, part);
     if (x === undefined) delete v[part]; else v[part] = x;
   }
+  delete v.pages;
   v.keys = [];
-  for (let i = 0; i < 15; i++) { const k = keyOf(p, i); if (k) v.keys.push(k); }
+  for (let i = 0; i < 15; i++) { const k = keyOf(p, i, n); if (k) v.keys.push(k); }
+  VIEWS.add(v);
   return v;
 }
-/** `p` standing on its own: its bases written into it. */
+/** `p` standing on its own: its bases written into it, page by page. */
 function baked(p) {
-  const v = clone(view(p));
+  const v = clone(view(p, 0));
   delete v.base;
-  v.keys = v.keys.filter(keyHas);
+  if (p.pages?.length) {
+    delete v.keys;
+    v.pages = p.pages.map((pg, n) => {
+      const out = clone(pg);
+      out.keys = clone(view(p, n).keys).filter(keyHas);
+      return out;
+    });
+  } else {
+    v.keys = v.keys.filter(keyHas);
+  }
   return v;
 }
 const fileUrl = (path) => `/file?p=${encodeURIComponent(path)}`;
@@ -640,6 +706,7 @@ function describeAction(a) {
   if (a.scroll !== undefined) return `Scroll ${a.scroll}`;
   if (a.run !== undefined) return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
   if (a.profile) return `Go to ${a.profile}`;
+  if (a.page !== undefined) return a.page === 'next' ? 'Next page' : a.page === 'previous' ? 'Previous page' : `Page ${a.page}`;
   if (a.by_app) { const apps = Object.keys(a.by_app).filter((k) => k !== OTHER_APP); return apps.length ? `By app: ${apps.join(', ')}` : 'Depends on the app'; }
   if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
   if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
@@ -671,6 +738,7 @@ function turnName(b) {
   if (t.clockwise || t.anticlockwise) {
     const c = t.clockwise, a = t.anticlockwise;
     if (c?.keys === 'ctrl+tab' && a?.keys === 'ctrl+shift+tab') return 'Tabs';
+    if (c?.page === 'next' && a?.page === 'previous') return 'Pages';
     if ((c?.keys === 'ctrl+y' || c?.keys === 'shift+ctrl+z' || c?.keys === 'ctrl+shift+z') && a?.keys === 'ctrl+z') return 'Undo / redo';
     if ((c?.keys === 'ctrl+=' || c?.keys === 'ctrl+plus') && a?.keys === 'ctrl+-') return 'Zoom';
     return c ? describeAction(c) : describeAction(a);
@@ -769,6 +837,11 @@ function libraryGroups() {
   if (others.length) {
     groups.push(['Profiles', others.map((p) => ({ name: `Go to ${p.name}`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
   }
+  groups.push(['Pages', [
+    { name: 'Next page', icon: 'forward', label: 'More', action: { page: 'next' } },
+    { name: 'Previous page', icon: 'back', label: 'Back', action: { page: 'previous' } },
+    { name: 'Turn pages', icon: 'forward', turn: { clockwise: { page: 'next' }, anticlockwise: { page: 'previous' } }, press: { page: 1 } },
+  ]]);
   groups.push(['Live tiles', LIVE.map(([n, name]) => ({ name, icon: LIVE_ICONS[n] || 'info', show: n }))]);
   const plugins = (S.plugins?.plugins || []).flatMap((p) => p.actions
     .filter((a) => a.keys || a.dials)
@@ -796,7 +869,6 @@ function applyAction(a, sel) {
   commit(() => {
     const p = P();
     if (sel.t === 'key') {
-      p.keys = (p.keys || []).filter((k) => k.key !== sel.i);
       const k = { key: sel.i };
       if (a.plugin) k.plugin = { action: a.plugin, id: newId() };
       else if (a.show) k.show = a.show;
@@ -808,7 +880,7 @@ function applyAction(a, sel) {
         if (a.looks) k.looks = clone(a.looks);
       }
       if (a.color) k.color = a.color;
-      p.keys.push(k);
+      putKey(p, sel.i, k);
       return;
     }
     let o;
@@ -899,10 +971,14 @@ function renderTop() {
   syncTheme();
   const p = P();
   $('#profiles').replaceChildren(h('button', {
-    class: 'profile-pick', title: 'Profiles', 'aria-haspopup': 'menu',
-    onclick: (e) => profileMenu(e.currentTarget),
+    class: 'profile-pick', title: 'Pick the profile to edit (the hub shows it too)', 'aria-haspopup': 'menu',
+    onclick: (e) => pickProfileMenu(e.currentTarget),
   }, h('span', { class: 'pp-label' }, 'Profile'), h('b', null, p.name || '(no name)'),
-  startProfileName() === p.name ? h('span', { class: 'star', title: 'MisterHUB starts in this profile' }, '★') : null, icon('chevron')));
+  startProfileName() === p.name ? h('span', { class: 'star', title: 'MisterHUB starts in this profile' }, '★') : null, icon('chevron')),
+  h('button', {
+    class: 'profile-pick profile-manage', title: 'Add, rename, delete, import and export profiles', 'aria-haspopup': 'menu',
+    onclick: (e) => profileMenu(e.currentTarget),
+  }, 'Manage', icon('chevron')));
   const d = dirty();
   const waiting = d && problems().length > 0;
   const st = $('#status');
@@ -913,15 +989,18 @@ function renderTop() {
   $('#redo').disabled = !S.redo.length;
 }
 
-/** Switch profiles, add, rename, delete, import and export them. */
+/** Pick the profile to edit, which the hub then shows. */
+function pickProfileMenu(anchor) {
+  showMenu(anchor, S.doc.profiles.map((q, i) => [`${i === S.p ? '✓' : ' '}  ${q.name || '(no name)'}${startProfileName() === q.name ? '  ★' : ''}${pageCount(q) > 1 ? `  ·  ${pageCount(q)} pages` : ''}`, () => {
+    S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
+    if (i !== S.p) { S.p = i; renderAll(); showPicked(); }
+  }, i === S.p ? 'current' : '']));
+}
+
+/** Add, rename, delete, import and export profiles. */
 function profileMenu(anchor) {
   const p = P();
   showMenu(anchor, [
-    ...S.doc.profiles.map((q, i) => [`${i === S.p ? '✓' : ' '}  ${q.name || '(no name)'}${startProfileName() === q.name ? '  ★' : ''}`, () => {
-      S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
-      if (i !== S.p) { S.p = i; renderAll(); showPicked(); }
-    }, i === S.p ? 'current' : '']),
-    '-',
     ['New profile…', () => newProfile(false)],
     ['Ready-made profile…', () => readyProfile()],
     [`Duplicate “${p.name}”`, () => newProfile(true)],
@@ -1251,11 +1330,126 @@ function renderStage() {
       class: orientation() === turn ? 'on' : null, title: tip, 'aria-pressed': String(orientation() === turn),
       onclick: () => pickTurn(turn),
     }, label)));
-  stage.replaceChildren(board, turnButton, h('div', { class: 'stage-hint' },
+  stage.replaceChildren(board, turnButton, pageTabs(), h('div', { class: 'stage-hint' },
     off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.'
       : 'Drag an action onto a key, knob, wheel or the dial, or click one to change it.'));
   fitBoard();
   fitLabels(stage);
+}
+
+/* ------------------------------------------------------------------ pages */
+
+/** Tabs for the profile's pages of keys, and + to add one. */
+function pageTabs() {
+  const p = P();
+  const count = pageCount(p);
+  const now = curPage();
+  const tabs = count > 1 ? p.pages.map((pg, n) => h('button', {
+    class: n === now ? 'on' : null, role: 'tab', 'aria-selected': String(n === now),
+    title: `Page ${n + 1}${pg.name ? `: ${pg.name}` : ''}. Right-click to rename, move or delete it.`,
+    onclick: () => openPage(n),
+    ondblclick: () => renamePage(n),
+    oncontextmenu: (e) => { e.preventDefault(); openPage(n); pageMenu(n, { left: e.clientX, bottom: e.clientY }); },
+    // Dragging a key onto a tab opens that page, to drop it there.
+    ondragover: () => { if (typeof S.drag === 'number' && n !== curPage()) openPage(n); },
+  }, h('b', null, n + 1), pg.name ? ` ${pg.name}` : '')) : [];
+  return h('div', { class: 'page-tabs', role: 'tablist', 'aria-label': 'Pages of keys' }, tabs,
+    h('button', { class: 'add', title: 'Add a page of keys to this profile', onclick: () => addPage() },
+      count > 1 ? '+' : '+ Page'));
+}
+
+function openPage(n) {
+  if (n === curPage()) return;
+  setCurPage(n);
+  renderAll();
+  showPicked();
+}
+
+/** Whether a key, knob or the dial of `p` (or its base) turns the page. */
+function turnsPages(p) {
+  const has = (o) => JSON.stringify(o || {}).includes('"page"');
+  return chainOf(p).some((q) => has(q.keys) || has(q.pages) || has(q.knobs) || has(q.dial));
+}
+
+function addPage() {
+  const name = P().name;
+  commit(() => {
+    const p = P();
+    if (!p.pages?.length) {
+      p.pages = [p.keys?.length ? { keys: p.keys } : {}];
+      delete p.keys;
+    }
+    p.pages.push({});
+  }, { panel: true });
+  setCurPage(P().pages.length - 1);
+  renderAll();
+  showPicked();
+  toast(turnsPages(P())
+    ? `Added page ${curPage() + 1} to “${name}”.`
+    : `Added page ${curPage() + 1}. Put “Next page” (under Pages in the list) on a key or knob of each page, so the hub can turn to it.`);
+}
+
+async function renamePage(n) {
+  const pg = P().pages?.[n];
+  if (!pg) return;
+  const typed = await askText(`Name page ${n + 1}`, 'Name (only Settings shows it)', pg.name || '');
+  if (typed === null) return;
+  commit(() => setOrDel(P().pages[n], 'name', typed.trim() || undefined), { panel: true });
+}
+
+function movePage(n, by) {
+  const to = n + by;
+  commit(() => {
+    const pages = P().pages;
+    [pages[n], pages[to]] = [pages[to], pages[n]];
+  }, { panel: true });
+  setCurPage(to);
+  renderAll();
+  showPicked();
+}
+
+function duplicatePage(n) {
+  commit(() => { const pages = P().pages; pages.splice(n + 1, 0, clone(pages[n])); }, { panel: true });
+  setCurPage(n + 1);
+  renderAll();
+  showPicked();
+}
+
+async function deletePage(n) {
+  const p = P();
+  if ((p.pages?.[n]?.keys || []).some(keyHas)) {
+    const ok = await modal({
+      title: `Delete page ${n + 1}?`,
+      text: 'Its keys go with it. Undo (Ctrl+Z) brings it back while this window is open.',
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Delete', value: true, kind: 'danger' }],
+    });
+    if (!ok) return;
+  }
+  commit(() => {
+    const q = P();
+    q.pages.splice(n, 1);
+    // Down to one page: its keys go back under `keys`.
+    if (q.pages.length === 1) {
+      const only = q.pages[0];
+      delete q.pages;
+      if (only.keys?.length) q.keys = only.keys;
+    }
+  }, { panel: true });
+  setCurPage(Math.max(0, n - 1));
+  renderAll();
+  showPicked();
+}
+
+function pageMenu(n, anchor) {
+  const count = pageCount(P());
+  showMenu(anchor, [
+    ['Rename…', () => renamePage(n)],
+    n > 0 ? ['Move left', () => movePage(n, -1)] : null,
+    n < count - 1 ? ['Move right', () => movePage(n, 1)] : null,
+    count < 10 ? ['Duplicate', () => duplicatePage(n)] : null,
+    '-',
+    ['Delete page…', () => deletePage(n), 'danger'],
+  ].filter(Boolean));
 }
 
 /**
@@ -1430,6 +1624,7 @@ function defaultAction(t) {
     case 'scroll': return { scroll: 1 };
     case 'run': return { run: '' };
     case 'profile': return { profile: S.doc.profiles.find((_, i) => i !== S.p)?.name ?? P().name };
+    case 'page': return { page: 'next' };
     case 'macro': return { macro: [{ keys: '' }] };
     case 'app_volume': return { app_volume: 2 };
     case 'mic': return { mic: 'mute' };
@@ -1547,6 +1742,13 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       'aria-label': 'Profile', onchange: (e) => set({ profile: e.target.value }, true),
     }, others.map((n) => h('option', { value: n, selected: n === a.profile }, n)))),
     others.length < 2 ? hint('Add another profile to switch to.') : null);
+  } else if (t === 'page') {
+    const n = Math.max(pageCount(P()), typeof a.page === 'number' ? a.page : 0);
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'Page', onchange: (e) => set({ page: /^\d+$/.test(e.target.value) ? Number(e.target.value) : e.target.value }, true),
+    }, [['next', 'Next page'], ['previous', 'Previous page'], ...Array.from({ length: n }, (_, i) => [String(i + 1), `Page ${i + 1}`])]
+      .map(([v, l]) => h('option', { value: v, selected: String(a.page) === v }, l)))),
+    hint(pageCount(P()) > 1 ? 'Next and previous go round from the last page to the first.' : 'This profile has one page: add one with + above the hub.'));
   } else if (t === 'app_volume') {
     const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
     const store = (step, app) => set({ app_volume: app ? { app, step } : step }, false, tag);
@@ -2229,8 +2431,7 @@ function pasteKey(i, lookOnly = false) {
       const k = keyEnsure(p, i);
       for (const f of LOOK) setOrDel(k, f, from[f]);
     } else {
-      p.keys = (p.keys || []).filter((x) => x.key !== i);
-      p.keys.push({ key: i, ...from });
+      putKey(p, i, { key: i, ...from });
     }
   }, { panel: true });
 }
@@ -2239,15 +2440,14 @@ function pasteKey(i, lookOnly = false) {
 function clearKey(i) {
   commit(() => {
     const p = P();
-    p.keys = (p.keys || []).filter((x) => x.key !== i);
     const base = baseOf(p);
-    if (base && keyHas(keyOf(base, i))) p.keys.push({ key: i });
+    putKey(p, i, base && keyHas(keyOf(base, i, curPage())) ? { key: i } : null);
   }, { panel: true });
 }
 
 /** Drop this profile's own key, so its base's shows again. */
 function useBaseKey(i) {
-  commit(() => { const p = P(); p.keys = (p.keys || []).filter((x) => x.key !== i); }, { panel: true });
+  commit(() => putKey(P(), i, null), { panel: true });
 }
 
 /** Show another profile, with `sel` picked. */
@@ -2266,7 +2466,7 @@ function swapKeys(a, b) {
   commit(() => {
     // Keys from a base move as this profile's own, leaving their place empty.
     if (baseOf(P())) { keyEnsure(P(), a); keyEnsure(P(), b); }
-    for (const k of P().keys || []) {
+    for (const k of pageKeys(P(), curPage()) || []) {
       if (k.key === a) k.key = b;
       else if (k.key === b) k.key = a;
     }
@@ -2288,10 +2488,10 @@ function keyMenu(i, anchor) {
 function copyKeysFrom(name) {
   const found = S.doc.profiles.find((q) => q.name === name);
   if (!found) return;
-  const src = view(found);
+  const src = view(found, 0);
   commit(() => {
     const p = P();
-    p.keys = src.keys.filter(keyHas).map((k) => ({ key: k.key, ...keyCopy(k) }));
+    setPageKeys(p, src.keys.filter(keyHas).map((k) => ({ key: k.key, ...keyCopy(k) })));
     if (src.keypad) p.keypad = clone(src.keypad); else delete p.keypad;
   }, { panel: true });
   toast(`Keys copied from “${name}”. Undo (Ctrl+Z) puts these back.`);
@@ -2996,7 +3196,7 @@ async function readyProfile() {
       const base = baseOfReady(r);
       return h('button', { class: 'ready', onclick: () => done(r) },
         h('div', { class: 'ready-keys' }, Array.from({ length: 15 }, (_, i) => {
-          const k = (r.profile.keys || []).find((x) => x.key === i) || (base?.keys || []).find((x) => x.key === i);
+          const k = (r.profile.keys || r.profile.pages?.[0]?.keys || []).find((x) => x.key === i) || (base?.keys || base?.pages?.[0]?.keys || []).find((x) => x.key === i);
           const f = k && !k.show ? faceParts(k) : null;
           const pad = r.profile.keypad || base?.keypad || {};
           return h('div', {

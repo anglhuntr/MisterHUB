@@ -75,14 +75,40 @@ fn fill(child: &mut Value, base: &Value) {
     };
     for (k, v) in b {
         match k.as_str() {
-            "name" | "apps" | "base" => {}
-            "keys" => fill_keys(c, v),
+            // Keys go page by page, below; a profile has the pages it lists, no more.
+            "name" | "apps" | "base" | "keys" | "pages" => {}
             // Settings of the keypad and dial one by one; knobs, wheels and lighting a level
             // further: each knob's own settings, and the lighting of each kind of module.
             "keypad" | "dial" => fill_part(c, k, v, 1),
             "knobs" | "wheels" | "lighting" => fill_part(c, k, v, 2),
             _ => fill_part(c, k, v, 0),
         }
+    }
+    // Each page takes the keys it leaves out from the base's page of the same number, or the
+    // base's first page when the base has fewer (so a one-page base fills every page).
+    match c.get_mut("pages") {
+        Some(Value::Array(pages)) if !pages.is_empty() => {
+            for (n, page) in pages.iter_mut().enumerate() {
+                if let (Some(t), Some(from)) = (page.as_table_mut(), base_page(b, n)) {
+                    fill_keys(t, from);
+                }
+            }
+        }
+        _ => {
+            if let Some(from) = base_page(b, 0) {
+                fill_keys(c, from);
+            }
+        }
+    }
+}
+
+/// The keys of the base's page `n` (counted from 0), or of its first page when it has fewer.
+fn base_page(b: &Table, n: usize) -> Option<&Value> {
+    match b.get("pages").and_then(Value::as_array) {
+        Some(pages) if !pages.is_empty() => {
+            pages.get(n).or(pages.first()).and_then(|p| p.get("keys"))
+        }
+        _ => b.get("keys"),
     }
 }
 

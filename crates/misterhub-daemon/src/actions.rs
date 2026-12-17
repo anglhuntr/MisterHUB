@@ -22,6 +22,8 @@ pub enum Effect {
     Wait(u32),
     /// Make the hub's screens this many percent brighter (or darker).
     HubBrightness(i32),
+    /// Turn the keypad to another page of the profile.
+    Page(crate::config::PageTo),
 }
 
 pub struct Runner {
@@ -146,6 +148,7 @@ impl Runner {
             // The service switches toggle keys and runs the timer itself.
             Action::Toggle(_) | Action::Timer(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
+            Action::Page(to) => return Ok(Effect::Page(*to)),
             Action::ByApp(apps) => {
                 let front = foreground::current();
                 let (exe, title) = front

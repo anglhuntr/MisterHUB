@@ -35,6 +35,9 @@
 #   { by_app = { spotify = { keys = "alt+shift+b" }, "*" = { media = "next" } } }
 #                                  a different action in each app, by the app in front; apps
 #                                  are named as in `apps` below, "*" is any other app
+#   { page = "next" }              the profile's next page of keys (after the last, the first);
+#                                  "previous", or a number: { page = 1 } (on a turn: previous
+#                                  anticlockwise)
 #
 # How a key looks: label, color, text_color, image (a GIF plays), and
 #   icon = "mute"                   one of MisterHUB's common icons, drawn with the system's
@@ -112,6 +115,23 @@
 # there (each key it doesn't list, each dial, knob and wheel setting it doesn't set, and its
 # keypad and lighting settings), so shared keys live in one place. Its name and apps are its
 # own. A key listed with only its number (`key = 3`) stays empty rather than show the base's.
+#
+# A profile can have up to 10 pages of keys: list them as [[profiles.pages]], each with its
+# own [[profiles.pages.keys]] (and an optional name, which only Settings shows), instead of
+# [[profiles.keys]]. Knobs, wheels, the dial and lighting stay the same on every page; a key
+# with { page = "next" } turns it. The hub opens a profile on its first page. Built on a base
+# with pages, each page fills in from the base's page of the same number (or its first page):
+#   [[profiles.pages]]
+#   name = "Tools"
+#   [[profiles.pages.keys]]
+#   key = 14
+#   label = "More"
+#   action = { page = "next" }
+#   [[profiles.pages]]
+#   [[profiles.pages.keys]]
+#   key = 14
+#   label = "Back"
+#   action = { page = 1 }
 #
 # [screensaver] does something with the keypad and dial screens when the hub is left alone:
 #   [screensaver]

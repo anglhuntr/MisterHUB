@@ -152,15 +152,17 @@ fn first_module<'j>(doc: &'j Json, key: &str) -> Option<&'j Json> {
         .map(|(_, v)| v)
 }
 
-/// A keypad page and the profile it becomes.
+/// A keypad page (a page of the profile) or folder (a profile of its own).
 struct Page<'j> {
     name: String,
     keys: &'j [Json],
-    /// The profile the back key goes to (for a folder).
-    parent: Option<String>,
-    /// The profiles the page keys go to.
-    prev: Option<String>,
-    next: Option<String>,
+    /// For a page: its number in the profile, from 0.
+    index: Option<usize>,
+    /// For a folder: the profile, and its page, the back key goes to.
+    parent: Option<(String, Option<usize>)>,
+    /// The pages the page keys go to, from 0.
+    prev: Option<usize>,
+    next: Option<usize>,
     /// Which page or folder this is, for the pictures' file names.
     tag: String,
 }
@@ -182,7 +184,7 @@ impl Converter<'_> {
         name
     }
 
-    /// The profile(s) for one MasterHUB profile: one per keypad page and folder.
+    /// The profile(s) for one MasterHUB profile: one with its keypad pages, and one per folder.
     fn profile(&mut self, name: &str, doc: &Json) -> Vec<Json> {
         let main = self.unique(name);
         self.base = main.clone();
@@ -201,41 +203,65 @@ impl Converter<'_> {
             p.insert("name".into(), json!(main));
             return vec![Json::Object(p)];
         }
-        let names: Vec<String> = (0..pages.len())
-            .map(|i| {
-                if i == 0 {
-                    main.clone()
-                } else {
-                    self.unique(&format!("{main} · page {}", i + 1))
-                }
-            })
-            .collect();
-        let mut todo: Vec<Page> = pages
+        let count = pages.len().min(crate::config::MAX_PAGES);
+        if pages.len() > count {
+            self.note(&format!(
+                "only the first {count} keypad pages came over (MisterHUB has {count} at most)"
+            ));
+        }
+        let mut todo: Vec<Page> = pages[..count]
             .iter()
             .enumerate()
             .map(|(i, keys)| Page {
-                name: names[i].clone(),
+                name: main.clone(),
                 keys,
+                index: Some(i),
                 parent: None,
-                prev: (i > 0).then(|| names[i - 1].clone()),
-                next: names.get(i + 1).cloned(),
+                prev: i.checked_sub(1),
+                next: (i + 1 < count).then_some(i + 1),
                 tag: format!("p{}", i + 1),
             })
             .collect();
+        let mut page_keys = Vec::new();
         let mut out = Vec::new();
         let mut at = 0;
         while at < todo.len() {
             let mut folders = Vec::new();
             let keys = self.keys(&todo[at], &mut folders);
             todo.extend(folders);
-            let mut p = shared.clone();
-            p.insert("name".into(), json!(todo[at].name));
+            if todo[at].index.is_some() {
+                page_keys.push(keys);
+            } else {
+                let mut p = shared.clone();
+                p.insert("name".into(), json!(todo[at].name));
+                if !keys.is_empty() {
+                    p.insert("keys".into(), Json::Array(keys));
+                }
+                out.push(Json::Object(p));
+            }
+            at += 1;
+        }
+        let mut p = shared;
+        p.insert("name".into(), json!(main));
+        if page_keys.len() == 1 {
+            let keys = page_keys.pop().unwrap_or_default();
             if !keys.is_empty() {
                 p.insert("keys".into(), Json::Array(keys));
             }
-            out.push(Json::Object(p));
-            at += 1;
+        } else {
+            let pages = page_keys
+                .into_iter()
+                .map(|keys| {
+                    if keys.is_empty() {
+                        json!({})
+                    } else {
+                        json!({ "keys": keys })
+                    }
+                })
+                .collect();
+            p.insert("pages".into(), Json::Array(pages));
         }
+        out.insert(0, Json::Object(p));
         out
     }
 
@@ -401,12 +427,15 @@ impl Converter<'_> {
                 }
             }
             let action = match func {
-                "next-page" => page.next.clone().map(|n| json!({ "profile": n })),
-                "previous-page" => page
-                    .parent
-                    .clone()
-                    .or_else(|| page.prev.clone())
-                    .map(|n| json!({ "profile": n })),
+                "next-page" => page.next.map(|n| json!({ "page": n + 1 })),
+                "previous-page" => match &page.parent {
+                    // Out of a folder: back to its profile, on the page the folder is on.
+                    Some((name, Some(n))) if *n > 0 => {
+                        Some(json!({ "macro": [{ "profile": name }, { "page": n + 1 }] }))
+                    }
+                    Some((name, _)) => Some(json!({ "profile": name })),
+                    None => page.prev.map(|n| json!({ "page": n + 1 })),
+                },
                 "new-folder" => {
                     let inside = k["folder"].as_array().map(Vec::as_slice).unwrap_or(&[]);
                     let label = if title.is_empty() {
@@ -418,7 +447,8 @@ impl Converter<'_> {
                     folders.push(Page {
                         name: name.clone(),
                         keys: inside,
-                        parent: Some(page.name.clone()),
+                        index: None,
+                        parent: Some((page.name.clone(), page.index)),
                         prev: None,
                         next: None,
                         tag: format!("{}-f{}", page.tag, i + 1),
@@ -1085,8 +1115,9 @@ mod tests {
         };
         let out = c.profile("Work", &sample());
         let names: Vec<&str> = out.iter().map(|p| p["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["Work 2", "Work 2 · page 2", "Work 2 · Apps"]);
-        let keys = out[0]["keys"].as_array().unwrap();
+        assert_eq!(names, ["Work 2", "Work 2 · Apps"]);
+        assert_eq!(out[0]["pages"].as_array().unwrap().len(), 2);
+        let keys = out[0]["pages"][0]["keys"].as_array().unwrap();
         let by = |i: u64| keys.iter().find(|k| k["key"] == i).unwrap();
         assert_eq!(by(0)["action"], json!({ "keys": "ctrl+c" }));
         assert_eq!(by(0)["label"], "Copy");
@@ -1097,7 +1128,7 @@ mod tests {
         );
         assert_eq!(by(2)["action"], json!({ "timer": 3 }));
         assert_eq!(by(2)["show"], "timer");
-        assert_eq!(by(3)["action"], json!({ "profile": "Work 2 · page 2" }));
+        assert_eq!(by(3)["action"], json!({ "page": 2 }));
         assert!(by(4).get("action").is_none());
         assert_eq!(by(5)["action"], json!({ "profile": "Work 2 · Apps" }));
         assert_eq!(
@@ -1108,8 +1139,11 @@ mod tests {
             by(7)["action"],
             json!({ "macro": [{ "keys": "win+d" }, { "wait": 280 }, { "text": "hi" }] })
         );
+        assert_eq!(
+            out[0]["pages"][1]["keys"][0]["action"],
+            json!({ "page": 1 })
+        );
         assert_eq!(out[1]["keys"][0]["action"], json!({ "profile": "Work 2" }));
-        assert_eq!(out[2]["keys"][0]["action"], json!({ "profile": "Work 2" }));
         // Knobs, dial, wheels and lighting on every page.
         for p in &out {
             assert_eq!(p["knobs"]["left"]["turn"], json!({ "volume": 2 }));

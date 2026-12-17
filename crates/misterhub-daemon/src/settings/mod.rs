@@ -274,7 +274,7 @@ impl State {
             "pickProgram" => Ok(self.pick_program(window)),
             "importProfiles" => self.import_profiles(window, args),
             "showOnHub" => Ok(json!(live::request(
-                &json!({ "t": "show", "profile": args["profile"] })
+                &json!({ "t": "show", "profile": args["profile"], "page": args["page"] })
             ))),
             "masterHubApp" => Ok(json!(crate::mhz::app_folder().is_some())),
             "importMasterHubApp" => match crate::mhz::app_folder() {

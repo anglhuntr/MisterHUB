@@ -194,6 +194,14 @@ where ours came from.
 - **Depends on the app** gives a key, knob or the dial a different action for each app in
   front, for a profile that follows several apps (Like is Alt+Shift+B in Spotify, something
   else in another player), with one for any other app.
+- **Pages**: a profile can have up to 10 pages of keys. **+ Page** above the hub adds one, and
+  its tabs switch between them (right-click a tab to name, move, copy or delete it). Put
+  **Next page** (under Pages in the list) on a key, knob or the dial so the hub can turn them;
+  knobs, wheels and the dial stay the same on every page. A profile built on one with pages
+  fills each page from the base's page of the same number. Keypad pages imported from
+  MasterHUB come over as pages; its folders still become profiles of their own.
+- The **Profile** menu picks the profile to edit, which the hub shows too; **Manage** next to it
+  adds, copies, renames, deletes, imports and exports them.
 - General: start-up profile, appearance and font, screensaver, press timing, weather.
 - Lighting also has the status lights.
 - Advanced: the switch for scripts and AI assistants, backups and the config file,

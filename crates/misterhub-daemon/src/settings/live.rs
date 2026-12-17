@@ -245,6 +245,11 @@ impl Watchers {
         self.send(json!({ "t": "profile", "name": name }));
     }
 
+    /// The hub turned to page `n` (from 0) of its profile.
+    pub fn page(&self, n: usize) {
+        self.send(json!({ "t": "page", "page": n }));
+    }
+
     fn send(&self, msg: Json) {
         if self.pipes.lock().map_or(true, |p| p.is_empty()) {
             return;
