@@ -159,11 +159,57 @@ function h(tag, attrs, ...kids) {
     else if (k === 'title' || k === 'placeholder' || k === 'aria-label' || k === 'alt') el.setAttribute(k, tr(v));
     else el.setAttribute(k, v);
   }
+  const titled = T.lang === 'en' && isLabel(tag, el.className);
   for (const kid of kids.flat(Infinity)) {
     if (kid == null || kid === false) continue;
-    el.append(kid instanceof Node ? kid : document.createTextNode(typeof kid === 'string' ? tr(kid) : String(kid)));
+    let text = null;
+    if (!(kid instanceof Node)) text = typeof kid === 'string' ? tr(kid) : String(kid);
+    if (text != null && titled) text = titleCase(text);
+    el.append(kid instanceof Node ? kid : document.createTextNode(text));
   }
   return el;
+}
+
+/** Labels (buttons, headings, tabs, menu items, field names, choices) are written in Title
+ * Case in English; hints and messages stay sentences. */
+const LABEL_TAGS = new Set(['button', 'h1', 'h2', 'h3', 'h4', 'label', 'option', 'summary', 'legend', 'th']);
+const LABEL_CLASS = /(^|\s)(lib-name|lbl|p-title|cap|pp-label|gallery-group|tab|mod-name)(\s|$)/;
+function isLabel(tag, cls) {
+  return LABEL_TAGS.has(tag) || LABEL_CLASS.test(cls || '');
+}
+
+/** Short words left small inside a title, as in “Open in the Browser”. */
+const SMALL_WORDS = new Set(['a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for', 'so', 'yet', 'as', 'at', 'by',
+  'in', 'of', 'on', 'to', 'via', 'per', 'vs', 'from', 'into', 'with']);
+
+/**
+ * `s` in Title Case: each word's first letter made capital, except short words inside it. Text
+ * in quotes (a name), words with capitals or digits already (MisterHUB, F13), key combos, file
+ * names and units after a number (“100 ms”) are left as they are.
+ */
+function titleCase(s) {
+  // Quoted parts are names: kept as written.
+  return s.split(/(“[^”]*”|‘[^’]*’|"[^"]*")/).map((part, i) => (i % 2 ? part : titleWords(part))).join('');
+}
+function titleWords(s) {
+  const tokens = s.split(/(\s+)/);
+  const words = tokens.map((t, i) => ({ t, i })).filter((w) => w.t.trim());
+  words.forEach((w, n) => {
+    const core = w.t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    const parts = core.split('-');
+    // Nothing to do, or a name (capitals inside a part: MisterHUB, iPhone), a key combo, a
+    // file or an address.
+    if (!parts.some((p) => /^\p{Ll}/u.test(p))) return;
+    if (parts.some((p) => /^.+\p{Lu}/u.test(p)) || /[\p{N}+@_./\\:]/u.test(core)) return;
+    const prev = words[n - 1]?.t;
+    if (prev && /^\d[\d.,]*%?$/.test(prev)) return; // a unit: “100 ms”, “3 x 5”
+    const next = words[n + 1]?.t;
+    const last = n === words.length - 1 || /^[/(]/.test(next || '') || /[:/)]$/.test(w.t);
+    if (n > 0 && !last && SMALL_WORDS.has(core.toLowerCase())) return;
+    // Each part of a hyphenated word: “Start-Up”, “Ready-Made”.
+    tokens[w.i] = w.t.replace(/(^|[^\p{L}\p{N}’'])(\p{Ll})/gu, (m, before, c) => before + c.toUpperCase());
+  });
+  return tokens.join('');
 }
 
 const ICONS = {
@@ -961,6 +1007,15 @@ function profileIcon(p, cls = 'pp-icon') {
   return g ? h('span', { class: cls }, g) : null;
 }
 
+/** A tile with `name`'s first letter, coloured by the name: for an app that isn't installed
+ * here (MisterHUB ships no app logos). */
+function letterTile(name, cls) {
+  const s = String(name || '?').trim();
+  let hash = 0;
+  for (const c of s) hash = (hash * 31 + c.codePointAt(0)) % 360;
+  return h('span', { class: `${cls} letter-tile`, style: { '--hue': String(hash) }, 'aria-hidden': 'true' }, raw([...s][0]?.toUpperCase() || '?'));
+}
+
 function describeAction(a) {
   if (!a) return 'Nothing';
   if (a.keys !== undefined) return a.keys || 'Shortcut';
@@ -1700,7 +1755,7 @@ function card(kind, name, box, body, foot = []) {
   h('div', { class: 'card-body' }, inner),
   h('div', { class: 'card-foot' },
     h('span', { class: `dot${S.devices && here ? ' on' : ''}`, title: here ? moduleWords(S.devices?.find((d) => d.kind === kind)) : 'Not connected' }),
-    h('span', { class: 'name' }, name, here ? '' : h('span', { class: 'away-note' }, ' · not connected')),
+    h('span', { class: 'name mod-name' }, name, here ? '' : h('span', { class: 'away-note' }, ' · not connected')),
     foot));
 }
 
@@ -4341,6 +4396,10 @@ async function browseGallery() {
     return;
   }
   await iconList();
+  // The installed apps first, so each card shows its app's own icon from the start.
+  if (!Array.isArray(S.apps)) {
+    await MH.call('installedApps').then((l) => { if (Array.isArray(l)) S.apps = l; }).catch(() => {});
+  }
   loadApps();
   const groups = [...new Set(list.map((e) => e.group || 'More'))];
   let q = '';
@@ -4351,7 +4410,7 @@ async function browseGallery() {
     body: (done) => {
       const box = h('div', { class: 'gallery-list' });
       const card = (e) => h('button', { class: 'gallery-card', onclick: () => done(e) },
-        h('div', { class: 'ready-title' }, profileIcon({ apps: e.apps, icon: e.icon }, 'ready-icon'), h('strong', null, e.title),
+        h('div', { class: 'ready-title' }, profileIcon({ apps: e.apps, icon: e.icon }, 'ready-icon gallery-icon') || letterTile(e.title, 'ready-icon gallery-icon'), h('strong', null, e.title),
           e.tested ? null : h('span', { class: 'badge', title: 'Made from the app’s documentation; nobody has tried it with the app yet' }, 'Untested')),
         h('p', null, e.about));
       const draw = () => {

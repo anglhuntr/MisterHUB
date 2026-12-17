@@ -434,14 +434,15 @@ impl Renderer {
                         *level,
                         if *dim { Rgb([120, 124, 132]) } else { ARC_FILL },
                     );
-                    self.draw_text_in(&mut img, value, cx, cy - 9.0 * s, 100.0 * s, 46.0 * s, fg);
+                    // The number as large as fits inside the ring (62 of 76 across).
+                    self.draw_text_in(&mut img, value, cx, cy - 10.0 * s, 110.0 * s, 64.0 * s, fg);
                     self.draw_text_in(
                         &mut img,
                         &crate::i18n::tr(caption),
                         cx,
-                        cy + 25.0 * s,
+                        cy + 33.0 * s,
                         100.0 * s,
-                        14.0 * s,
+                        15.0 * s,
                         ARC_CAPTION,
                     );
                 } else {
