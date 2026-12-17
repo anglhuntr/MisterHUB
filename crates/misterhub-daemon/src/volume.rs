@@ -1,10 +1,15 @@
-//! Master and per-app volume of the default output device, through Windows Core Audio.
+//! Master and per-app volume of the default output device, the default microphone, and which
+//! devices are the defaults, through Windows Core Audio.
 
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
-    MMDeviceEnumerator, eConsole, eRender,
+    DEVICE_STATE_ACTIVE, EDataFlow, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
+    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eConsole, eRender,
 };
+use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
+use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::Interface;
 
 use crate::foreground;
@@ -28,10 +33,97 @@ impl Volume {
 
     /// The endpoint is looked up on every call so a change of default device is followed.
     fn endpoint(&self) -> windows::core::Result<IAudioEndpointVolume> {
+        self.endpoint_of(eRender)
+    }
+
+    fn endpoint_of(&self, flow: EDataFlow) -> windows::core::Result<IAudioEndpointVolume> {
         unsafe {
-            let dev = self.devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let dev = self.devices.GetDefaultAudioEndpoint(flow, eConsole)?;
             dev.Activate(CLSCTX_ALL, None)
         }
+    }
+
+    /// The default microphone's level 0..=100 and mute state.
+    pub fn mic_get(&self) -> windows::core::Result<(u8, bool)> {
+        let ep = self.endpoint_of(eCapture)?;
+        unsafe {
+            let level = ep.GetMasterVolumeLevelScalar()?;
+            Ok((
+                (level * 100.0).round().clamp(0.0, 100.0) as u8,
+                ep.GetMute()?.as_bool(),
+            ))
+        }
+    }
+
+    /// Change the default microphone's level by `delta` percent. Returns the new level.
+    pub fn mic_change(&self, delta: i32) -> windows::core::Result<u8> {
+        let ep = self.endpoint_of(eCapture)?;
+        unsafe {
+            let now = (ep.GetMasterVolumeLevelScalar()? * 100.0).round() as i32;
+            let new = (now + delta).clamp(0, 100);
+            ep.SetMasterVolumeLevelScalar(new as f32 / 100.0, std::ptr::null())?;
+            Ok(new as u8)
+        }
+    }
+
+    /// Mute the default microphone if it's on, unmute it if it's muted. Returns whether it's
+    /// muted now.
+    pub fn mic_toggle_mute(&self) -> windows::core::Result<bool> {
+        let ep = self.endpoint_of(eCapture)?;
+        unsafe {
+            let muted = !ep.GetMute()?.as_bool();
+            ep.SetMute(muted, std::ptr::null())?;
+            Ok(muted)
+        }
+    }
+
+    /// The playback (`input` false) or recording devices plugged in now, by name, with the
+    /// default one marked.
+    pub fn devices(&self, input: bool) -> windows::core::Result<Vec<Device>> {
+        let flow = if input { eCapture } else { eRender };
+        unsafe {
+            let default = self
+                .devices
+                .GetDefaultAudioEndpoint(flow, eConsole)
+                .ok()
+                .and_then(|d| id_of(&d));
+            let list = self.devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+            let mut out = Vec::new();
+            for i in 0..list.GetCount()? {
+                let Ok(dev) = list.Item(i) else { continue };
+                let Some(id) = id_of(&dev) else { continue };
+                let name = name_of(&dev).unwrap_or_else(|| id.clone());
+                out.push(Device {
+                    default: default.as_deref() == Some(id.as_str()),
+                    id,
+                    name,
+                });
+            }
+            Ok(out)
+        }
+    }
+
+    /// Make the device whose name has `want` in it (or the one after the default, for `next`)
+    /// the default for everything: playback or recording, calls included. Returns its name.
+    pub fn set_default(&self, input: bool, want: &str) -> anyhow::Result<String> {
+        let all = self.devices(input)?;
+        let kind = if input { "recording" } else { "playback" };
+        let pick = if want.trim().eq_ignore_ascii_case("next") {
+            let now = all.iter().position(|d| d.default).unwrap_or(all.len() - 1);
+            all.get((now + 1) % all.len().max(1))
+        } else {
+            let w = want.trim().to_lowercase();
+            all.iter().find(|d| d.name.to_lowercase().contains(&w))
+        };
+        let Some(dev) = pick else {
+            let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
+            anyhow::bail!(
+                "no {kind} device called {want:?}; plugged in now: {}",
+                names.join(", ")
+            );
+        };
+        policy::make_default(&dev.id)?;
+        Ok(dev.name.clone())
     }
 
     /// Current level 0..=100 and mute state.
@@ -120,5 +212,109 @@ impl Volume {
             }
         }
         Ok(Some(new as u8))
+    }
+}
+
+/// An audio device plugged in now.
+#[derive(Debug, Clone)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub default: bool,
+}
+
+unsafe fn id_of(dev: &IMMDevice) -> Option<String> {
+    unsafe {
+        let p = dev.GetId().ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+/// A device's name as Windows shows it, e.g. "Speakers (Realtek(R) Audio)".
+unsafe fn name_of(dev: &IMMDevice) -> Option<String> {
+    unsafe {
+        let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+        let mut v = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+        let inner = &v.Anonymous.Anonymous;
+        let name = (inner.vt == VT_LPWSTR)
+            .then(|| inner.Anonymous.pwszVal.to_string().ok())
+            .flatten();
+        let _ = PropVariantClear(&mut v);
+        name
+    }
+}
+
+/// Windows' own way of setting the default audio device, as its Sound settings do. It isn't
+/// documented, but has stayed the same since Windows 7, and every tool that switches devices
+/// uses it.
+#[allow(non_snake_case)]
+mod policy {
+    use windows::Win32::Media::Audio::{eCommunications, eConsole, eMultimedia};
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    use windows::core::{GUID, HRESULT, HSTRING, PCWSTR};
+    #[allow(unused_imports)] // the `interface` macro refers to it by name
+    use windows_core::{IUnknown, IUnknown_Vtbl, interface};
+
+    const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+    /// Make device `id` the default for every role: games and system sounds, music and
+    /// video, and calls.
+    pub fn make_default(id: &str) -> windows::core::Result<()> {
+        let id = HSTRING::from(id);
+        unsafe {
+            let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)?;
+            for role in [eConsole, eMultimedia, eCommunications] {
+                policy
+                    .SetDefaultEndpoint(PCWSTR(id.as_ptr()), role.0 as u32)
+                    .ok()?;
+            }
+        }
+        Ok(())
+    }
+
+    #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    pub unsafe trait IPolicyConfig: IUnknown {
+        fn GetMixFormat(&self, id: PCWSTR, format: *mut *mut core::ffi::c_void) -> HRESULT;
+        fn GetDeviceFormat(
+            &self,
+            id: PCWSTR,
+            default: i32,
+            format: *mut *mut core::ffi::c_void,
+        ) -> HRESULT;
+        fn ResetDeviceFormat(&self, id: PCWSTR) -> HRESULT;
+        fn SetDeviceFormat(
+            &self,
+            id: PCWSTR,
+            endpoint: *mut core::ffi::c_void,
+            mix: *mut core::ffi::c_void,
+        ) -> HRESULT;
+        fn GetProcessingPeriod(
+            &self,
+            id: PCWSTR,
+            default: i32,
+            period: *mut i64,
+            min: *mut i64,
+        ) -> HRESULT;
+        fn SetProcessingPeriod(&self, id: PCWSTR, period: *mut i64) -> HRESULT;
+        fn GetShareMode(&self, id: PCWSTR, mode: *mut core::ffi::c_void) -> HRESULT;
+        fn SetShareMode(&self, id: PCWSTR, mode: *mut core::ffi::c_void) -> HRESULT;
+        fn GetPropertyValue(
+            &self,
+            id: PCWSTR,
+            store: i32,
+            key: *const core::ffi::c_void,
+            value: *mut core::ffi::c_void,
+        ) -> HRESULT;
+        fn SetPropertyValue(
+            &self,
+            id: PCWSTR,
+            store: i32,
+            key: *const core::ffi::c_void,
+            value: *mut core::ffi::c_void,
+        ) -> HRESULT;
+        fn SetDefaultEndpoint(&self, id: PCWSTR, role: u32) -> HRESULT;
+        fn SetEndpointVisibility(&self, id: PCWSTR, visible: i32) -> HRESULT;
     }
 }

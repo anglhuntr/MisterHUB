@@ -4,7 +4,7 @@
 use anyhow::{Context, anyhow};
 use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 
-use crate::config::{Action, AppVolume, Media, RunSpec};
+use crate::config::{Action, AppVolume, Media, Mic, RunSpec};
 use crate::foreground;
 use crate::log;
 use crate::volume::Volume;
@@ -117,6 +117,35 @@ impl Runner {
                 if volume.app_change(&exe, step)?.is_none() {
                     log!("app volume: {exe} isn't playing any sound");
                 }
+                return Ok(Effect::VolumeChanged);
+            }
+            Action::Mic(m) => {
+                let volume = self
+                    .volume
+                    .as_ref()
+                    .context("the microphone is unavailable")?;
+                match m {
+                    Mic::Step(delta) => {
+                        volume.mic_change(*delta)?;
+                    }
+                    Mic::Do(_) => {
+                        let muted = volume.mic_toggle_mute()?;
+                        log!("microphone {}", if muted { "muted" } else { "on" });
+                    }
+                }
+                return Ok(Effect::VolumeChanged);
+            }
+            Action::Output(want) | Action::Input(want) => {
+                let input = matches!(action, Action::Input(_));
+                let volume = self
+                    .volume
+                    .as_ref()
+                    .context("audio devices are unavailable")?;
+                let name = volume.set_default(input, want)?;
+                log!(
+                    "default {} device: {name}",
+                    if input { "recording" } else { "playback" }
+                );
                 return Ok(Effect::VolumeChanged);
             }
         }

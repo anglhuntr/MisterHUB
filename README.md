@@ -80,13 +80,18 @@ from a terminal, it prints its log there too.
   (300 ms) for a second one. `[timing]` sets `hold_ms` and `double_ms`.
 - Live keys and dial: a key with `show = "..."`, or the dial's `screen`, shows a reading that
   keeps itself up to date: `clock` (in Windows' own time and date format), `volume`,
-  `app_volume` (the app in front), `cpu`, `ram`, `gpu`, or `now_playing` (the cover, or title,
+  `app_volume` (the app in front), `mic`, `cpu`, `ram`, `gpu`, or `now_playing` (the cover, or title,
   of whatever plays in an app that shows in Windows' media controls). Percentages get a level
   bar on keys and a ring on the dial. A key or screen is only sent again when what it shows
   changes, and the GPU counters and media session are only read while something shows them.
 - Per-app volume: `{ app_volume = 2 }` changes the volume of the app in front, and
   `{ app_volume = { app = "spotify", step = 2 } }` a named one, as Windows' volume mixer does.
   On a turn it follows the direction.
+- Microphone and devices: `{ mic = "mute" }` turns the default microphone off or back on, and
+  `{ mic = 5 }` changes its level (on a turn, following the direction). `{ output = "next" }`
+  makes the next playback device the default, and `{ output = "Headphones" }` the first one
+  whose name has that in it; `input` does the same for microphones. These set the default
+  for every app, calls included, as Windows' Sound settings do.
 - `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active. On Quit the LEDs go back to their own effect, as the screens go back to

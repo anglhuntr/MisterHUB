@@ -21,7 +21,9 @@ actions; one profile is active at a time and can follow the app in front. Use ge
 first. Actions are written as in the config, e.g. {\"keys\": \"ctrl+shift+m\"}, {\"text\": \
 \"hello\"}, {\"media\": \"play_pause\"} (play_pause, next, previous, stop, mute, volume_up, \
 volume_down), {\"volume\": 5}, {\"app_volume\": -5}, {\"app_volume\": {\"app\": \"spotify\", \
-\"step\": 5}}, {\"scroll\": 3}, {\"run\": \"notepad.exe\"} or {\"run\": [\"program\", \"arg\"]}, \
+\"step\": 5}}, {\"mic\": 5}, {\"mic\": \"mute\"} (turns the microphone off or on), \
+{\"output\": \"headphones\"} or {\"output\": \"next\"} (the default playback device; \"input\" \
+for recording), {\"scroll\": 3}, {\"run\": \"notepad.exe\"} or {\"run\": [\"program\", \"arg\"]}, \
 {\"profile\": \"name\"}, {\"macro\": [{\"keys\": \"ctrl+a\"}, {\"wait\": 100}, {\"keys\": \
 \"ctrl+c\"}]}. To change bindings, read get_config, change it and send the whole of it back \
 with set_config; the hub follows at once. Ask the user before set_config, run_action with run, \

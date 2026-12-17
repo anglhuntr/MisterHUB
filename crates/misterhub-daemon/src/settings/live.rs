@@ -55,6 +55,7 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
             None => Json::Null,
         };
         let master = volume.as_ref().and_then(|v| v.get().ok());
+        let mic = volume.as_ref().and_then(|v| v.mic_get().ok());
         let app = match (&volume, &front) {
             (Some(v), Some(exe)) => v.app_get(exe).ok().flatten(),
             _ => None,
@@ -66,6 +67,7 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
                 "dial": format!("{}, {}", s.weekday, s.month_day),
             },
             "volume": level(master),
+            "mic": level(mic),
             "app_volume": {
                 "app": front.as_deref().map(crate::service::app_name),
                 "reading": level(app),

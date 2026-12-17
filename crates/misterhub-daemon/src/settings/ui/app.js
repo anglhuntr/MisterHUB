@@ -206,16 +206,18 @@ const MEDIA = [
 const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
-  ['app_volume', 'App volume'], ['macro', 'Several steps'],
+  ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
+  ['macro', 'Several steps'],
 ];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
 const LIVE = [
   ['clock', 'Clock', '12:34', 'Tue 16'], ['volume', 'Volume', '42%', 'VOL'], ['app_volume', 'Volume of the app in front', '65%', 'App'],
   ['cpu', 'CPU', '23%', 'CPU'], ['ram', 'Memory', '61%', 'RAM'], ['gpu', 'GPU', '8%', 'GPU'], ['now_playing', 'Now playing', '♫', 'Playing'],
+  ['mic', 'Microphone', '80%', 'MIC'],
 ];
 const liveOf = (name) => LIVE.find(([n]) => typeof name === 'string' && n === name.trim().toLowerCase());
 /** Readings that fill a ring on the dial. */
-const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu']);
+const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu', 'mic']);
 
 /**
  * What a live reading shows now, on a key or (`dial`) the round screen: { value, caption,
@@ -235,6 +237,7 @@ function liveNow(name, dial) {
     case 'clock': return { value: L.clock.time, caption: dial ? L.clock.dial : L.clock.key, level: null, dim: false };
     case 'volume': return vol(L.volume, dial ? 'volume' : 'VOL');
     case 'app_volume': return vol(L.app_volume.reading, L.app_volume.app || 'App');
+    case 'mic': return L.mic ? { ...pct(L.mic.level, L.mic.muted ? 'MIC OFF' : 'MIC'), dim: L.mic.muted } : none('MIC');
     case 'now_playing': {
       const m = L.now_playing;
       if (!m) return none('Nothing playing');
@@ -480,6 +483,9 @@ function describeAction(a) {
     const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
     return `${v.app || 'App in front'} ${v.step > 0 ? '+' : ''}${v.step} %`;
   }
+  if (a.mic !== undefined) return a.mic === 'mute' ? 'Mic on / off' : `Mic ${a.mic > 0 ? '+' : ''}${a.mic} %`;
+  if (a.output !== undefined) return a.output === 'next' ? 'Next speakers' : `Sound to ${a.output}`;
+  if (a.input !== undefined) return a.input === 'next' ? 'Next microphone' : `Record from ${a.input}`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   return '…';
 }
@@ -941,6 +947,9 @@ function defaultAction(t) {
     case 'profile': return { profile: S.doc.profiles.find((_, i) => i !== S.p)?.name ?? P().name };
     case 'macro': return { macro: [{ keys: '' }] };
     case 'app_volume': return { app_volume: 2 };
+    case 'mic': return { mic: 'mute' };
+    case 'output': return { output: 'next' };
+    case 'input': return { input: 'next' };
     case 'wait': return { wait: 200 };
     default: return undefined;
   }
@@ -1051,6 +1060,22 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
     h('div', { class: 'field' }, appInput),
     hint(`${turning ? 'Each notch changes' : 'Changes'} one app's volume, as in Windows' volume mixer. Name a program (spotify) or leave it empty for the app in front.`));
+  } else if (t === 'mic') {
+    const toggle = a.mic === 'mute';
+    kids.push(h('div', { class: 'field' }, seg([['mute', 'Turn on / off'], ['level', 'Change level']], toggle ? 'mute' : 'level',
+      (v) => set({ mic: v === 'mute' ? 'mute' : (turning ? 2 : 5) }, true))));
+    if (toggle) {
+      kids.push(hint('Mutes the default microphone, or unmutes it. A key showing the Microphone reading says which.'));
+    } else {
+      kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+        h('div', { class: 'grow' }, h('input', {
+          type: 'number', step: 1, value: a.mic, 'aria-label': 'Microphone level change',
+          oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) set({ mic: n }, false, tag); },
+        })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
+      hint(turning ? 'Each notch raises the microphone’s level this much; turning back lowers it.' : 'Raises the microphone’s level this much (negative lowers it).'));
+    }
+  } else if (t === 'output' || t === 'input') {
+    kids.push(deviceField(t, a[t], (v) => set({ [t]: v }, true)));
   } else if (t === 'wait') {
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('input', {
@@ -1062,6 +1087,31 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   }
   return h('div', { class: step ? 'action step' : 'action' },
     caption ? h('div', { class: 'cap' }, captionIcon ? icon(captionIcon) : null, caption) : null, kids);
+}
+
+/**
+ * Picks a playback (`output`) or recording (`input`) device by name, or "next" to go round
+ * them. The names come from Windows when the window first needs them.
+ */
+function deviceField(kind, value, set) {
+  S.audio ||= {};
+  if (!S.audio[kind]) {
+    S.audio[kind] = [];
+    MH.call('audioDevices', { input: kind === 'input' })
+      .then((list) => { S.audio[kind] = list || []; if (!busy()) renderPanel(); })
+      .catch(() => {});
+  }
+  const names = S.audio[kind].map((d) => d.name);
+  const options = [['next', kind === 'input' ? 'The next microphone, in turn' : 'The next speakers or headphones, in turn'],
+    ...names.map((n) => [n, n])];
+  if (value !== 'next' && !names.includes(value)) options.push([value, `${value} (not plugged in now)`]);
+  return [h('div', { class: 'field' }, h('select', {
+    'aria-label': kind === 'input' ? 'Recording device' : 'Playback device',
+    onchange: (e) => set(e.target.value),
+  }, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)))),
+  hint(kind === 'input'
+    ? 'Makes it the microphone every app records from, calls included, as Windows’ Sound settings do.'
+    : 'Makes it where every app plays, calls included, as Windows’ Sound settings do.')];
 }
 
 /** The steps of a macro, each with its own editor, in order. */
@@ -1123,6 +1173,7 @@ function flip(a) {
   if (!a) return a;
   if (a.volume !== undefined) return { volume: -a.volume };
   if (a.scroll !== undefined) return { scroll: -a.scroll };
+  if (typeof a.mic === 'number') return { mic: -a.mic };
   if (a.app_volume !== undefined) {
     return typeof a.app_volume === 'object' ? { app_volume: { ...a.app_volume, step: -a.app_volume.step } } : { app_volume: -a.app_volume };
   }
@@ -1349,6 +1400,7 @@ function liveField(value, set) {
     ram: 'How much memory is in use.',
     gpu: 'How busy the graphics card is.',
     now_playing: 'The cover of what is playing in any app that shows in Windows’ media controls, or its title.',
+    mic: 'The default microphone’s level, dimmed with MIC OFF while it’s muted.',
   }[value] || '')];
 }
 

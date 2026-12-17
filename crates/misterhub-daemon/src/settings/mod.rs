@@ -206,6 +206,7 @@ impl State {
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
             "windows" => Ok(open_apps()),
+            "audioDevices" => Ok(audio_devices(args["input"].as_bool().unwrap_or(false))),
             "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
@@ -487,6 +488,24 @@ fn open_apps() -> Json {
     }
     out.sort_by_key(|v| v["exe"].as_str().unwrap_or_default().to_owned());
     Json::Array(out)
+}
+
+/// The playback (or recording) devices plugged in now, for the device-switching actions.
+/// Read on a thread of its own, which can join the kind of COM apartment Core Audio wants
+/// whatever this window's thread has joined.
+fn audio_devices(input: bool) -> Json {
+    let list = std::thread::spawn(move || {
+        crate::volume::Volume::new()
+            .and_then(|v| v.devices(input))
+            .unwrap_or_default()
+    })
+    .join()
+    .unwrap_or_default();
+    Json::Array(
+        list.into_iter()
+            .map(|d| json!({ "name": d.name, "default": d.default }))
+            .collect(),
+    )
 }
 
 /// Colour the title bar like the page (Windows 11; ignored by older versions).

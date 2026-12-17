@@ -21,10 +21,14 @@
 #                                  several actions in a row; { wait = ms } pauses (up to 10000)
 #   { app_volume = 2 }             the volume of the app in front +2 % (Windows' volume mixer);
 #                                  { app_volume = { app = "spotify", step = 2 } } for a named one
+#   { mic = "mute" }               turn the default microphone off, or back on; { mic = 5 }
+#                                  changes its level (on a turn: lower anticlockwise)
+#   { output = "next" }            make the next playback device the default; or a name, e.g.
+#                                  { output = "Headphones" }; { input = ... } for microphones
 #
 # Live readings: a key with `show = "..."` draws a reading instead of its label and picture,
 # and the dial can show one as its `screen`. They are: clock, volume, app_volume (the app in
-# front), cpu, ram, gpu, now_playing (the cover, or title, of what plays in any app that shows
+# front), mic, cpu, ram, gpu, now_playing (the cover, or title, of what plays in any app that shows
 # in Windows' media controls).
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:

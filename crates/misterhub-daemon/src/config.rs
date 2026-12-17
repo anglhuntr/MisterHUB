@@ -412,10 +412,12 @@ pub enum Live {
     Gpu,
     /// What's playing (any app that shows in Windows' media controls), with its cover.
     NowPlaying,
+    /// The default microphone's level, and whether it's muted.
+    Mic,
 }
 
 impl Live {
-    pub const ALL: [Live; 7] = [
+    pub const ALL: [Live; 8] = [
         Live::Clock,
         Live::Volume,
         Live::AppVolume,
@@ -423,6 +425,7 @@ impl Live {
         Live::Ram,
         Live::Gpu,
         Live::NowPlaying,
+        Live::Mic,
     ];
 
     pub fn name(self) -> &'static str {
@@ -434,6 +437,7 @@ impl Live {
             Live::Ram => "ram",
             Live::Gpu => "gpu",
             Live::NowPlaying => "now_playing",
+            Live::Mic => "mic",
         }
     }
 
@@ -498,6 +502,28 @@ pub enum Action {
     /// Change one app's volume by this many percent: the app in front (`app_volume = 2`) or a
     /// named one (`app_volume = { app = "spotify", step = 2 }`). Negated anticlockwise.
     AppVolume(AppVolume),
+    /// The default microphone: change its level by this many percent (`mic = 5`, negated
+    /// anticlockwise), or `mic = "mute"` to mute it or unmute it.
+    Mic(Mic),
+    /// Make a playback device the default: the first whose name has this in it
+    /// (`output = "Headphones"`), or `output = "next"` to go round them in turn.
+    Output(String),
+    /// The same for recording devices (`input = "USB mic"`, `input = "next"`).
+    Input(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Mic {
+    Step(i32),
+    Do(MicDo),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicDo {
+    /// Mute if it's on, unmute if it's muted.
+    Mute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -566,6 +592,7 @@ impl Turn {
                 (Action::Volume(n), false) => Action::Volume(-n),
                 (Action::Scroll(n), false) => Action::Scroll(-n),
                 (Action::AppVolume(v), false) => Action::AppVolume(v.reversed()),
+                (Action::Mic(Mic::Step(n)), false) => Action::Mic(Mic::Step(-n)),
                 _ => a.clone(),
             },
         }
@@ -775,6 +802,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         Action::AppVolume(AppVolume::App { app, .. }) => {
             AppRule::parse(app)?;
         }
+        Action::Output(name) | Action::Input(name) if name.trim().is_empty() => {
+            return Err("name a device, or say \"next\"".into());
+        }
         _ => {}
     }
     Ok(())
@@ -857,6 +887,40 @@ mod tests {
         let cfg = Config::parse(&format!("orientation = \"vertical\"\n{one}")).unwrap();
         assert_eq!(cfg.orientation, Orientation::Vertical);
         assert!(Config::parse(&format!("orientation = \"sideways\"\n{one}")).is_err());
+    }
+
+    #[test]
+    fn microphone_and_devices() {
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "a"
+            [[profiles.keys]]
+            key = 0
+            action = { mic = "mute" }
+            show = "mic"
+            [[profiles.keys]]
+            key = 1
+            action = { output = "next" }
+            [profiles.dial]
+            turn = { mic = 2 }
+            "#,
+        )
+        .unwrap();
+        let p = &cfg.profiles[0];
+        let k0 = p.key(0).unwrap();
+        assert_eq!(k0.show, Some(Live::Mic));
+        assert_eq!(k0.action, Some(Action::Mic(Mic::Do(MicDo::Mute))));
+        assert_eq!(
+            p.key(1).unwrap().action,
+            Some(Action::Output("next".into()))
+        );
+        assert_eq!(
+            p.dial.turn.as_ref().unwrap().action(false),
+            Action::Mic(Mic::Step(-2))
+        );
+        let blank = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ input = ' ' }";
+        assert!(Config::parse(blank).is_err());
     }
 
     #[test]

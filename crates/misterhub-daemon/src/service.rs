@@ -640,6 +640,12 @@ impl Service {
                 };
                 reading(state.map(|(l, _)| l), caption, muted)
             }
+            Live::Mic => {
+                let state = self.runner.volume().and_then(|v| v.mic_get().ok());
+                let muted = state.is_some_and(|(_, m)| m);
+                let caption = if muted { "MIC OFF" } else { "MIC" };
+                reading(state.map(|(l, _)| l), caption, muted)
+            }
             Live::AppVolume => {
                 let exe = self.front.as_deref().unwrap_or("");
                 let name = app_name(exe);
@@ -1202,6 +1208,7 @@ fn sample_view(kind: Live, dial: bool) -> View {
         ),
         Live::Volume => reading(&pct(42), if dial { "VOLUME" } else { "VOL" }, Some(42)),
         Live::AppVolume => reading(&pct(65), "Spotify", Some(65)),
+        Live::Mic => reading(&pct(80), "MIC", Some(80)),
         Live::Cpu => reading(&pct(23), "CPU", Some(23)),
         Live::Ram => reading(&pct(61), "RAM", Some(61)),
         Live::Gpu => reading(&pct(8), "GPU", Some(8)),
