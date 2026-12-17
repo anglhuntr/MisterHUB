@@ -67,6 +67,7 @@ const ICONS = {
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   press: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
   key: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
 };
@@ -146,7 +147,9 @@ function finalDoc() {
   const d = prune(clone(S.doc)) || {};
   for (const p of d.profiles || []) {
     if (p.keys) {
-      p.keys = p.keys.filter((k) => Object.keys(k).length > 1);
+      // An empty key stays only where it keeps a base's key off.
+      const base = baseOf(S.doc.profiles.find((q) => q.name === p.name));
+      p.keys = p.keys.filter((k) => keyHas(k) || (base && keyHas(keyOf(base, k.key))));
       if (!p.keys.length) delete p.keys;
     }
   }
@@ -224,7 +227,7 @@ const ACTIONS = [
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'],
-  ['seek', 'Seek in media'], ['timer', 'Timer'], ['macro', 'Several steps'],
+  ['seek', 'Seek in media'], ['timer', 'Timer'], ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
 /** Live readings a key or the dial can show, with made-up values for the picture of the hub. */
 const LIVE = [
@@ -466,7 +469,9 @@ function inspectorFrame(pa) {
   return field('Settings', box);
 }
 /** Inside a macro: no nested macros, and a pause. */
-const STEP_ACTIONS = [...ACTIONS.filter(([t]) => t !== 'macro'), ['wait', 'Wait']];
+const STEP_ACTIONS = [...ACTIONS.filter(([t]) => t !== 'macro' && t !== 'by_app'), ['wait', 'Wait']];
+/** For one app's action inside a 'Depends on the app'. */
+const INNER_ACTIONS = ACTIONS.filter(([t]) => t !== 'by_app');
 const MACRO_STEPS = 100;
 const WAIT_MAX_MS = 10000;
 const TIMING = { hold: [500, 150, 5000], double: [300, 100, 1000] }; // default, min, max (ms)
@@ -521,9 +526,9 @@ function lightAt(l, m) {
   const own = l[m] || {};
   return { effect: own.effect ?? l.effect, color: own.color ?? l.color, brightness: own.brightness ?? l.brightness };
 }
-/** What the service sets on `m` under profile `p` (profile lighting over the top-level one). */
+/** What the service sets on `m` under profile `p` (profile lighting, then its bases', over the top-level one). */
 function lightFor(p, m) {
-  const a = lightAt(p.lighting, m);
+  const a = lightAt(partOf(p, 'lighting'), m);
   const b = lightAt(S.doc.lighting, m);
   return { effect: a.effect ?? b.effect, color: a.color ?? b.color, brightness: a.brightness ?? b.brightness };
 }
@@ -546,12 +551,82 @@ function ledLook(l, override) {
   return { cls, style, effect, own };
 }
 
-function keyOf(p, i) { return (p.keys || []).find((k) => k.key === i); }
+/* Profiles built on another (`base`): whatever a profile leaves out comes from its base, the
+   way the service merges them (inherit.rs). Reading goes through keyOf and view(); edits go
+   to the profile itself, and an edit to a key it took from its base makes the key its own. */
+const BASE_DEPTH = 8;
+/** Copies of keys taken from a base → the name of the profile they came from. */
+const FROM = new WeakMap();
+
+/** The profile `p` is built on, if it names one that exists. */
+function baseOf(p) {
+  return p?.base ? S.doc.profiles.find((q) => q.name === p.base && q !== p) || null : null;
+}
+/** `p`, its base, that one's base... */
+function chainOf(p) {
+  const out = [];
+  for (let q = p; q && out.length < BASE_DEPTH && !out.includes(q); q = baseOf(q)) out.push(q);
+  return out;
+}
+const ownKey = (p, i) => (p.keys || []).find((k) => k.key === i);
+/** Key `i` as the hub shows it under `p`: its own, or a copy of its base's (see inheritedFrom). */
+function keyOf(p, i) {
+  for (const q of chainOf(p)) {
+    const k = ownKey(q, i);
+    if (!k) continue;
+    if (q === p) return k;
+    const c = clone(k);
+    FROM.set(c, q.name);
+    return c;
+  }
+  return undefined;
+}
+const inheritedFrom = (k) => (k ? FROM.get(k) : undefined);
+/** Whether a key does or shows anything: `{ key: 3 }` alone keeps a base's key off it. */
+const keyHas = (k) => !!k && Object.keys(k).some((f) => f !== 'key');
 function keyEnsure(p, i) {
   p.keys ||= [];
-  let k = keyOf(p, i);
-  if (!k) { k = { key: i }; p.keys.push(k); }
+  let k = ownKey(p, i);
+  if (!k) {
+    const from = keyOf(p, i);
+    k = from ? { ...clone(from), key: i } : { key: i };
+    p.keys.push(k);
+  }
   return k;
+}
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+/** `own` with what it leaves out filled from `base`, `depth` levels down. */
+function over(own, base, depth) {
+  if (own === undefined) return base === undefined ? undefined : clone(base);
+  if (depth === 0 || !isObj(own) || !isObj(base)) return clone(own);
+  const o = clone(own);
+  for (const [k, v] of Object.entries(base)) o[k] = k in o ? over(o[k], v, depth - 1) : clone(v);
+  return o;
+}
+/** `p.keypad`, `.dial`, `.knobs`, `.wheels` or `.lighting` with its bases filled in. */
+function partOf(p, part) {
+  const depth = ['knobs', 'wheels', 'lighting'].includes(part) ? 2 : 1;
+  let out;
+  for (const q of chainOf(p).reverse()) out = over(q[part], out, depth);
+  return out;
+}
+/** `p` as the hub sees it: every part and key with its bases filled in. Only for reading. */
+function view(p) {
+  const v = { ...p };
+  for (const part of ['keypad', 'dial', 'knobs', 'wheels', 'lighting']) {
+    const x = partOf(p, part);
+    if (x === undefined) delete v[part]; else v[part] = x;
+  }
+  v.keys = [];
+  for (let i = 0; i < 15; i++) { const k = keyOf(p, i); if (k) v.keys.push(k); }
+  return v;
+}
+/** `p` standing on its own: its bases written into it. */
+function baked(p) {
+  const v = clone(view(p));
+  delete v.base;
+  v.keys = v.keys.filter(keyHas);
+  return v;
 }
 const fileUrl = (path) => `/file?p=${encodeURIComponent(path)}`;
 const cssUrl = (path) => `url("${fileUrl(path)}")`;
@@ -565,6 +640,7 @@ function describeAction(a) {
   if (a.scroll !== undefined) return `Scroll ${a.scroll}`;
   if (a.run !== undefined) return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
   if (a.profile) return `Go to ${a.profile}`;
+  if (a.by_app) { const apps = Object.keys(a.by_app).filter((k) => k !== OTHER_APP); return apps.length ? `By app: ${apps.join(', ')}` : 'Depends on the app'; }
   if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
   if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
   if (a.app_volume !== undefined) {
@@ -844,7 +920,7 @@ function profileMenu(anchor) {
     '-',
     ['Import profiles…', () => importProfiles('importProfiles')],
     S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
-    [`Export “${p.name}”…`, () => exportProfiles([p], p.name)],
+    [`Export “${p.name}”…`, () => exportProfiles([baked(p)], p.name)],
     S.doc.profiles.length > 1 ? ['Export all profiles…', () => exportProfiles(S.doc.profiles, 'MisterHUB profiles')] : null,
   ].filter(Boolean));
 }
@@ -1033,7 +1109,7 @@ const isSel = (t, k, v) => S.sel.t === t && (k === undefined || S.sel[k] === v);
 
 function renderStage() {
   if (!S.doc) return;
-  const p = P();
+  const p = view(P());
   const stage = $('#stage');
   const pad = p.keypad || {};
 
@@ -1044,10 +1120,11 @@ function renderStage() {
     const fg = k?.text_color || pad.text_color || '#FFFFFF';
     const face = !k?.plugin && !liveOf(k?.show) ? faceParts(k) : null;
     keys.push(h('button', {
-      class: `key${face ? face.cls : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}`,
+      class: `key${face ? face.cls : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}${keyHas(k) && inheritedFrom(k) ? ' inherited' : ''}`,
       'data-key': i,
+      'data-from': keyHas(k) ? inheritedFrom(k) || null : null,
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null, ...(face?.style || {}) },
-      title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}`,
+      title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`,
       onclick: () => select({ t: 'key', i }),
       oncontextmenu: (e) => { e.preventDefault(); select({ t: 'key', i }); keyMenu(i, { left: e.clientX, bottom: e.clientY }); },
       draggable: 'true',
@@ -1076,7 +1153,7 @@ function renderStage() {
     dialFace = [dialPlugin?.action.icon ? h('img', { class: 'dial-icon', src: dialPlugin.action.icon, alt: '' }) : null,
       h('div', { class: 'vol' }, h('small', null, dialPlugin?.action.name || 'Plugin missing'))];
   } else if (dialLive) {
-    dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0], 'data-zone': P().dial?.zone || null }, liveDialKids(dialLive[0], P().dial?.zone));
+    dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0], 'data-zone': dial.zone || null }, liveDialKids(dialLive[0], dial.zone));
   } else if (dial.screen) {
     dialFace = null;
   } else {
@@ -1333,6 +1410,10 @@ function defaultAction(t) {
     case 'brightness': return { brightness: 10 };
     case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
+    case 'by_app': {
+      const app = (P().apps || []).map(normalApp).find(Boolean) || 'spotify';
+      return { by_app: { [app]: { keys: '' } } };
+    }
     default: return undefined;
   }
 }
@@ -1351,14 +1432,14 @@ const joinArgs = (a) => a.map((x) => (/\s/.test(x) || x === '' ? `"${x}"` : x)).
  * Edits one action. `get()` reads it; `set(action, structural)` stores it (undefined clears).
  * `turning` tells the hints that this action runs on a turn.
  */
-function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false }) {
+function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false, inner = false }) {
   const a = get();
   const t = actionType(a);
   const kids = [];
   const typeSel = h('select', {
     'aria-label': `${caption || 'Step'}: action`,
     onchange: (e) => set(defaultAction(e.target.value), true),
-  }, (step ? STEP_ACTIONS : ACTIONS).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
+  }, (step ? STEP_ACTIONS : inner ? INNER_ACTIONS : ACTIONS).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
   kids.push(h('div', { class: 'field' }, typeSel));
 
   if (t === 'keys' || t === 'game_keys') {
@@ -1374,7 +1455,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       }),
     }, 'Record');
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, input), rec), problem,
-      step || t !== 'keys' ? null : h('div', { class: 'chips' }, ['ctrl+c', 'ctrl+v', 'win+d', 'alt+tab', 'ctrl+shift+esc', 'win+shift+s', 'f13'].map((c) => h('button', {
+      step || inner || t !== 'keys' ? null : h('div', { class: 'chips' }, ['ctrl+c', 'ctrl+v', 'win+d', 'alt+tab', 'ctrl+shift+esc', 'win+shift+s', 'f13'].map((c) => h('button', {
         class: 'chip', onclick: () => set({ keys: c }, true),
       }, c)))));
     if (t === 'game_keys') kids.push(hint('Pressed the way games read the keyboard, by each key’s place, and held a moment. Use it when a game ignores a keyboard shortcut.'));
@@ -1507,6 +1588,8 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms'))));
   } else if (t === 'macro') {
     kids.push(macroEditor({ get, set, tag }));
+  } else if (t === 'by_app') {
+    kids.push(byAppEditor({ get, set, tag, turning }));
   }
   return h('div', { class: step ? 'action step' : 'action' },
     caption ? h('div', { class: 'cap' }, captionIcon ? icon(captionIcon) : null, caption) : null, kids);
@@ -1580,7 +1663,52 @@ function flip(a) {
   if (a.app_volume !== undefined) {
     return typeof a.app_volume === 'object' ? { app_volume: { ...a.app_volume, step: -a.app_volume.step } } : { app_volume: -a.app_volume };
   }
+  if (a.by_app) return { by_app: Object.fromEntries(Object.entries(a.by_app).map(([app, x]) => [app, flip(x)])) };
   return clone(a);
+}
+
+const OTHER_APP = '*';
+/** A different action for each app in front: a row per app, and one for any other app. */
+function byAppEditor({ get, set, tag, turning }) {
+  const map = () => ({ ...(get()?.by_app || {}) });
+  const store = (m, structural, t) => set(Object.keys(m).length ? { by_app: m } : undefined, structural, t);
+  const rows = Object.entries(map()).sort(([x], [y]) => (x === OTHER_APP) - (y === OTHER_APP));
+  const rename = (from, text) => {
+    const to = normalApp(text);
+    if (!to) { toast('Give a program’s name, such as spotify, not its path.'); return false; }
+    if (to === from) return to;
+    const m = map();
+    if (to in m) { toast(`“${to}” already has a row.`); return false; }
+    store(Object.fromEntries(Object.entries(m).map(([k, v]) => [k === from ? to : k, v])), true);
+    return to;
+  };
+  const nextApp = (m) => {
+    const free = (P().apps || []).map(normalApp).find((a) => a && !(a in m));
+    if (free) return free;
+    let n = 'app';
+    for (let i = 2; n in m; i++) n = `app${i}`;
+    return n;
+  };
+  return h('div', { class: 'steps by-app' },
+    rows.map(([app]) => h('div', { class: 'step-row' },
+      h('div', { class: 'grow' },
+        app === OTHER_APP
+          ? h('div', { class: 'cap' }, 'Any other app')
+          : h('input', {
+            type: 'text', class: 'mono', value: app, placeholder: 'spotify', spellcheck: 'false', 'aria-label': 'App',
+            onchange: (e) => { e.target.value = rename(app, e.target.value.trim()) || app; },
+          }),
+        actionEditor({
+          caption: null, inner: true, turning, tag: `${tag}:${app}`,
+          get: () => map()[app],
+          set: (x, s, t) => { const m = map(); if (x === undefined) delete m[app]; else m[app] = x; store(m, s || x === undefined, t); },
+        })),
+      h('div', { class: 'step-tools' },
+        h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove ${app === OTHER_APP ? 'any other app' : app}`, onclick: () => { const m = map(); delete m[app]; store(m, true); } }, icon('x'))))),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn small', onclick: () => { const m = map(); m[nextApp(m)] = { keys: '' }; store(m, true); } }, 'Add an app'),
+      OTHER_APP in map() ? null : h('button', { class: 'btn small', onclick: () => { const m = map(); m[OTHER_APP] = { media: 'play_pause' }; store(m, true); } }, 'Add “any other app”')),
+    hint('Runs the action for the app in front. Name a program (spotify, ms-teams), or a program and words in its window title (chrome: YouTube Music).'));
 }
 
 /** Edits `obj().turn` (the object is looked up fresh on every change). */
@@ -1596,12 +1724,13 @@ function turnEditor({ id, obj, ensure, labels }) {
   }, { panel: structural, tag });
   const out = [seg([['same', 'Same action both ways'], ['split', 'One for each way']], mode, (m) => {
     S.turnMode[modeKey] = m;
+    const shown = obj()?.turn;
     store((o) => {
       if (m === 'split') {
-        const a = o.turn && !isSplit(o.turn) ? o.turn : undefined;
+        const a = shown && !isSplit(shown) ? shown : undefined;
         o.turn = a ? { clockwise: clone(a), anticlockwise: flip(a) } : {};
       } else {
-        const a = o.turn?.clockwise;
+        const a = shown?.clockwise;
         setOrDel(o, 'turn', a ? clone(a) : undefined);
       }
     }, true);
@@ -1620,7 +1749,7 @@ function turnEditor({ id, obj, ensure, labels }) {
         caption: label, captionIcon: 'turn', tag: `${id}:${dir}`,
         get: () => obj()?.turn?.[dir],
         set: (a, structural, tag) => store((o) => {
-          if (!o.turn || !isSplit(o.turn)) o.turn = {};
+          if (!o.turn || !isSplit(o.turn)) { const shown = obj()?.turn; o.turn = isSplit(shown) ? clone(shown) : {}; }
           setOrDel(o.turn, dir, a);
         }, structural, tag),
       }));
@@ -1629,6 +1758,19 @@ function turnEditor({ id, obj, ensure, labels }) {
     if (!t || !t.clockwise || !t.anticlockwise) out.push(hint('Set both directions, or choose “Same action both ways”.', true));
   }
   return out;
+}
+
+/** For a profile built on another: where what it leaves empty comes from. */
+function baseNote() {
+  const base = baseOf(P());
+  return base ? h('div', { class: 'from-base' }, icon('link'),
+    h('span', null, `Anything left empty here comes from “${base.name}”.`),
+    h('button', { class: 'btn small', onclick: () => goToProfile(base.name, S.sel) }, `Open “${base.name}”`)) : null;
+}
+
+/** Profiles `p` could be built on: any other, except ones built on `p` (that would go round). */
+function basesFor(p) {
+  return S.doc.profiles.filter((q) => q !== p && !chainOf(q).includes(p));
 }
 
 function panelHead(title, sub, extra) {
@@ -1703,7 +1845,10 @@ function pluginKeyFace(pa) {
 function keyPanel(i) {
   const p = P();
   const k = keyOf(p, i) || {};
-  const pad = p.keypad || {};
+  const pad = partOf(p, 'keypad') || {};
+  const from = keyHas(k) ? inheritedFrom(k) : undefined;
+  const base = baseOf(p);
+  const underBase = !from && base && keyHas(keyOf(base, i)) ? base.name : null;
   const edit = (fn, structural = true, tag = null) => commit(() => fn(keyEnsure(P(), i)), { panel: structural, tag });
   const bg = k.color || pad.key_color || '#000000';
   const fg = k.text_color || pad.text_color || '#FFFFFF';
@@ -1719,7 +1864,16 @@ function keyPanel(i) {
   const head = h('div', { class: 'p-head' },
     k.plugin ? h('div', { class: 'key key-preview' }, pluginKeyFace(k.plugin)) : preview,
     h('div', { class: 't' }, h('h2', { class: 'p-title' }, `Key ${i + 1}`), h('div', { class: 'p-sub' }, what)),
-    keyOf(p, i) ? h('button', { class: 'btn small', title: 'Clear this key', onclick: () => clearKey(i) }, 'Clear') : null);
+    keyHas(k) ? h('button', { class: 'btn small', title: 'Clear this key', onclick: () => clearKey(i) }, 'Clear') : null);
+  const note = from
+    ? h('div', { class: 'from-base' }, icon('link'),
+      h('span', null, `From “${from}”. Change anything here and this key becomes this profile’s own.`),
+      h('button', { class: 'btn small', onclick: () => goToProfile(from, { t: 'key', i }) }, `Open “${from}”`))
+    : underBase
+      ? h('div', { class: 'from-base' }, icon('link'),
+        h('span', null, keyHas(k) ? `This profile’s own key, over the one in “${underBase}”.` : `Left empty here, over the key in “${underBase}”.`),
+        h('button', { class: 'btn small', onclick: () => useBaseKey(i) }, `Use the key from “${underBase}”`))
+      : null;
   const plugin = section('Plugin', pluginChooser({
     obj: () => keyOf(P(), i), ensure: () => keyEnsure(P(), i), forKeys: true,
     clear: (x) => { delete x.action; delete x.hold; delete x.double; delete x.show; },
@@ -1755,7 +1909,7 @@ function keyPanel(i) {
     get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => setOrDel(kk, 'action', a), s, t),
   }));
   return [
-    head, look, action,
+    head, note, look, action,
     moreOptions([
       k.plugin ? null : section('Hold and press twice', holdEditors({
         id: `key${i}`, get: () => keyOf(P(), i),
@@ -2029,7 +2183,7 @@ function keyCopy(k) {
 
 function copyKey(i) {
   const k = keyOf(P(), i);
-  if (!k) { toast('This key does nothing yet: there is nothing to copy.'); return false; }
+  if (!keyHas(k)) { toast('This key does nothing yet: there is nothing to copy.'); return false; }
   S.clip = keyCopy(k);
   toast(`Key ${i + 1} copied.`);
   return true;
@@ -2050,13 +2204,37 @@ function pasteKey(i, lookOnly = false) {
   }, { panel: true });
 }
 
+/** Empty the key. Over a base with a key there, it stays empty rather than showing that one. */
 function clearKey(i) {
+  commit(() => {
+    const p = P();
+    p.keys = (p.keys || []).filter((x) => x.key !== i);
+    const base = baseOf(p);
+    if (base && keyHas(keyOf(base, i))) p.keys.push({ key: i });
+  }, { panel: true });
+}
+
+/** Drop this profile's own key, so its base's shows again. */
+function useBaseKey(i) {
   commit(() => { const p = P(); p.keys = (p.keys || []).filter((x) => x.key !== i); }, { panel: true });
+}
+
+/** Show another profile, with `sel` picked. */
+function goToProfile(name, sel) {
+  const j = S.doc.profiles.findIndex((q) => q.name === name);
+  if (j < 0) return;
+  S.p = j;
+  S.hubProfile = null;
+  S.sel = sel || { t: 'none' };
+  renderAll();
+  showPicked();
 }
 
 /** Swap two keys (dragging one onto the other); onto an empty key, that's a move. */
 function swapKeys(a, b) {
   commit(() => {
+    // Keys from a base move as this profile's own, leaving their place empty.
+    if (baseOf(P())) { keyEnsure(P(), a); keyEnsure(P(), b); }
     for (const k of P().keys || []) {
       if (k.key === a) k.key = b;
       else if (k.key === b) k.key = a;
@@ -2066,7 +2244,7 @@ function swapKeys(a, b) {
 }
 
 function keyMenu(i, anchor) {
-  const has = !!keyOf(P(), i);
+  const has = keyHas(keyOf(P(), i));
   showMenu(anchor, [
     ['Copy\tCtrl+C', () => copyKey(i)],
     ['Cut\tCtrl+X', () => { if (copyKey(i)) clearKey(i); }],
@@ -2077,11 +2255,12 @@ function keyMenu(i, anchor) {
 
 /** Replace every key of this profile with another profile's. */
 function copyKeysFrom(name) {
-  const src = S.doc.profiles.find((q) => q.name === name);
-  if (!src) return;
+  const found = S.doc.profiles.find((q) => q.name === name);
+  if (!found) return;
+  const src = view(found);
   commit(() => {
     const p = P();
-    p.keys = (src.keys || []).map((k) => ({ key: k.key, ...keyCopy(k) }));
+    p.keys = src.keys.filter(keyHas).map((k) => ({ key: k.key, ...keyCopy(k) }));
     if (src.keypad) p.keypad = clone(src.keypad); else delete p.keypad;
   }, { panel: true });
   toast(`Keys copied from “${name}”. Undo (Ctrl+Z) puts these back.`);
@@ -2122,10 +2301,11 @@ function zoneField(zone, set) {
 }
 
 function keypadPanel() {
-  const pad = P().keypad || {};
+  const pad = partOf(P(), 'keypad') || {};
   const edit = (fn, structural = true, tag = null) => commit(() => { const p = P(); p.keypad ||= {}; fn(p.keypad); }, { panel: structural, tag });
   return [
     panelHead('Keypad', `15 keys on one screen · profile ${P().name}`),
+    baseNote(),
     section('Screen',
       levelField({ label: 'Brightness', value: pad.backlight, def: 'unchanged', tag: 'pad:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) }),
       imageField({ label: 'Background picture', value: pad.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }),
@@ -2138,22 +2318,23 @@ function keypadPanel() {
 }
 
 function dialPanel() {
-  const dial = P().dial || {};
+  const dial = partOf(P(), 'dial') || {};
   const edit = (fn, structural = true, tag = null) => commit(() => { const p = P(); p.dial ||= {}; fn(p.dial); }, { panel: structural, tag });
   const screenKind = !dial.screen ? 'own' : (liveOf(dial.screen) ? 'live' : 'image');
   const plugin = section('Plugin', pluginChooser({
-    obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; }, forKeys: false,
+    obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; }, forKeys: false,
     clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; },
   }), dial.plugin ? hint('The plugin gets the turns and presses, and draws the screen.') : null);
   return [
     panelHead('Dial', `Round screen, turn and press · profile ${P().name}`),
+    baseNote(),
     dial.plugin ? plugin : null,
     dial.plugin ? null : section('Turn', turnEditor({
-      id: 'dial', obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
+      id: 'dial', obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
       labels: ['Clockwise', 'Anticlockwise'],
     })),
     dial.plugin ? null : section('Press', actionEditor({
-      caption: null, tag: 'dial:press', get: () => P().dial?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
+      caption: null, tag: 'dial:press', get: () => partOf(P(), 'dial')?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Screen',
       dial.plugin ? null : field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
@@ -2167,7 +2348,7 @@ function dialPanel() {
       screenKind === 'image' && !dial.plugin ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
       levelField({ label: 'Brightness', value: dial.backlight, def: 'unchanged', tag: 'dial:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) })),
     moreOptions([
-      dial.plugin ? null : section('Hold and press twice', holdEditors({ id: 'dial', get: () => P().dial, set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
+      dial.plugin ? null : section('Hold and press twice', holdEditors({ id: 'dial', get: () => partOf(P(), 'dial'), set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
       dial.plugin ? null : plugin,
     ]),
   ];
@@ -2175,19 +2356,20 @@ function dialPanel() {
 
 function knobPanel(pos) {
   const ensure = () => { const p = P(); p.knobs ||= {}; p.knobs[pos] ||= {}; return p.knobs[pos]; };
-  const knob = P().knobs?.[pos] || {};
+  const knob = partOf(P(), 'knobs')?.[pos] || {};
   const edit = (fn, structural = true, tag = null) => commit(() => fn(ensure()), { panel: structural, tag });
   const l = lightFor(P(), 'knobs');
   const plugin = section('Plugin', pluginChooser({
-    obj: () => P().knobs?.[pos], ensure, forKeys: false,
+    obj: () => partOf(P(), 'knobs')?.[pos], ensure, forKeys: false,
     clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; },
   }), knob.plugin ? hint('The plugin gets the turns and presses. Knobs have no screen, so it can’t show anything here.') : null);
   return [
     panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
+    baseNote(),
     knob.plugin ? plugin : null,
-    knob.plugin ? null : section('Turn', turnEditor({ id: `knob:${pos}`, obj: () => P().knobs?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
+    knob.plugin ? null : section('Turn', turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
     knob.plugin ? null : section('Press', actionEditor({
-      caption: null, tag: `knob:${pos}:press`, get: () => P().knobs?.[pos]?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
+      caption: null, tag: `knob:${pos}:press`, get: () => partOf(P(), 'knobs')?.[pos]?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Light',
       colorField({
@@ -2197,7 +2379,7 @@ function knobPanel(pos) {
       hint('Over the knob lighting colour. Effect and brightness are under lighting.'),
       h('button', { class: 'btn small', style: { marginTop: '10px' }, onclick: () => select({ t: 'lighting', m: 'knobs' }) }, icon('light'), ' Knob lighting')),
     moreOptions([
-      knob.plugin ? null : section('Hold and press twice', holdEditors({ id: `knob:${pos}`, get: () => P().knobs?.[pos], set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
+      knob.plugin ? null : section('Hold and press twice', holdEditors({ id: `knob:${pos}`, get: () => partOf(P(), 'knobs')?.[pos], set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
       knob.plugin ? null : plugin,
     ]),
   ];
@@ -2207,7 +2389,8 @@ function wheelPanel(side) {
   const ensure = () => { const p = P(); p.wheels ||= {}; p.wheels[side] ||= {}; return p.wheels[side]; };
   return [
     panelHead(WHEELS[side], `Scroll wheel module · profile ${P().name}`),
-    section('Roll', turnEditor({ id: `wheel:${side}`, obj: () => P().wheels?.[side], ensure, labels: ['Roll down (towards you)', 'Roll up (away from you)'] })),
+    baseNote(),
+    section('Roll', turnEditor({ id: `wheel:${side}`, obj: () => partOf(P(), 'wheels')?.[side], ensure, labels: ['Roll down (towards you)', 'Roll up (away from you)'] })),
   ];
 }
 
@@ -2242,8 +2425,11 @@ function lightingPanel() {
   const below = (mod) => {
     if (scope === 'all') return m === 'all' ? {} : { effect: S.doc.lighting?.effect, color: S.doc.lighting?.color, brightness: S.doc.lighting?.brightness };
     const a = m === 'all' ? {} : { effect: p.lighting?.effect, color: p.lighting?.color, brightness: p.lighting?.brightness };
+    // Then the profile it's built on, then every profile's.
+    const bl = baseOf(p) ? partOf(baseOf(p), 'lighting') : undefined;
+    const f = m === 'all' ? { effect: bl?.effect, color: bl?.color, brightness: bl?.brightness } : lightAt(bl, mod);
     const b = lightAt(S.doc.lighting, mod);
-    return { effect: a.effect ?? b.effect, color: a.color ?? b.color, brightness: a.brightness ?? b.brightness };
+    return { effect: a.effect ?? f.effect ?? b.effect, color: a.color ?? f.color ?? b.color, brightness: a.brightness ?? f.brightness ?? b.brightness };
   };
   const inherited = below(mods[0]);
   const effEffect = here.effect ?? inherited.effect ?? ((here.color ?? inherited.color) ? 'static' : null);
@@ -2278,7 +2464,7 @@ function lightingPanel() {
       field(null, seg(LED_MODULES, m, (v) => { S.lightModule = v; S.sel = { t: 'lighting', m: v === 'all' ? undefined : v }; renderStage(); renderPanel(); })),
       hint(scope === 'all'
         ? (m === 'all' ? 'Shared by every LED module in every profile.' : `Only the ${m}, in every profile.`)
-        : `Only while “${p.name}” is active; overrides the every-profile settings.`)),
+        : `Only while “${p.name}” is active; overrides the every-profile settings.${p.base ? ` What’s left at Default comes from “${p.base}”.` : ''}`)),
     section('Effect', effects),
     section('Colour',
       colorField({
@@ -2315,13 +2501,27 @@ function profilePanel() {
       renameProfile(p.name, v);
     },
   });
-  const bound = (p.keys || []).filter((k) => k.action).length;
+  const v = view(p);
+  const bound = v.keys.filter((k) => k.action || k.show || k.plugin).length;
+  const fromBase = v.keys.filter((k) => keyHas(k) && inheritedFrom(k)).length;
+  const bases = basesFor(p);
+  const used = S.doc.profiles.filter((q) => q.base === p.name);
   return [
     panelHead(p.name, 'Profile'),
     section('Profile', field('Name', name),
       isStart
         ? hint('★ MisterHUB starts in this profile.')
         : h('button', { class: 'btn small', onclick: () => commit((d) => { d.profile = p.name; }, { panel: true }) }, 'Start MisterHUB in this profile')),
+    S.doc.profiles.length > 1 ? section('Based on',
+      field(null, h('select', {
+        'aria-label': 'Based on',
+        onchange: (e) => setBase(e.target.value || null),
+      }, h('option', { value: '', selected: !p.base }, 'Nothing: it stands on its own'),
+      bases.map((q) => h('option', { value: q.name, selected: q.name === p.base }, q.name)))),
+      hint(p.base
+        ? `Keys, knobs, wheels, dial and lighting this profile leaves empty come from “${p.base}”, so a change there shows here too. ${fromBase} of its keys come from there.`
+        : 'Build this profile on another to share keys: set the volume knob, mute and clock once in a profile such as “Base”, and every profile built on it has them.'),
+      used.length ? hint(`Built on this one: ${used.map((q) => `“${q.name}”`).join(', ')}.`) : null) : null,
     appsSection(p),
     S.doc.profiles.length > 1 ? section('Keys',
       field('Copy every key from', h('select', {
@@ -2332,9 +2532,9 @@ function profilePanel() {
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     section('In this profile', h('div', { class: 'layers' },
       h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
-      h('div', null, h('b', null, 'Dial: '), describeAction(p.dial?.press), p.dial?.turn ? ' · turns' : ''),
-      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, `${KNOBS[k]}: `), p.knobs?.[k]?.turn || p.knobs?.[k]?.press ? 'set' : 'nothing')),
-      h('div', null, h('b', null, 'Lighting: '), p.lighting ? 'its own' : 'shared'))),
+      h('div', null, h('b', null, 'Dial: '), describeAction(v.dial?.press), v.dial?.turn ? ' · turns' : ''),
+      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, `${KNOBS[k]}: `), v.knobs?.[k]?.turn || v.knobs?.[k]?.press ? 'set' : 'nothing')),
+      h('div', null, h('b', null, 'Lighting: '), p.lighting ? 'its own' : v.lighting ? `from “${p.base}”` : 'shared'))),
     h('div', { class: 'row' },
       h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),
@@ -2698,10 +2898,25 @@ function walk(o, fn, parent = null, key = null) {
   for (const [k, v] of Object.entries(o)) walk(v, fn, o, k);
 }
 
+/** Build this profile on `name`, or (null) let it stand on its own, keeping all it shows now. */
+function setBase(name) {
+  const p = P();
+  if ((p.base || null) === name) return;
+  const was = p.base;
+  const keep = name ? null : baked(p);
+  commit((d) => {
+    const q = d.profiles[S.p];
+    if (keep) { Object.keys(q).forEach((k) => delete q[k]); Object.assign(q, keep); }
+    else q.base = name;
+  }, { panel: true });
+  toast(name ? `“${p.name}” is now built on “${name}”.` : `“${p.name}” now has its own copy of what it took from “${was}”.`);
+}
+
 function renameProfile(from, to) {
   commit((d) => {
     d.profiles[S.p].name = to;
     if (d.profile === from) d.profile = to;
+    for (const q of d.profiles) if (q.base === from) q.base = to;
     walk(d.profiles, (o) => { if (o.profile === from && typeof o.profile === 'string') o.profile = to; });
   }, { panel: true });
 }
@@ -2786,11 +3001,14 @@ async function deleteProfile() {
   const p = P();
   const ok = await modal({
     title: `Delete “${p.name}”?`,
-    text: 'Its keys, knobs and lighting go with it, and buttons that switch to it are cleared. Undo (Ctrl+Z) brings it back while this window is open.',
+    text: 'Its keys, knobs and lighting go with it, and buttons that switch to it are cleared. Profiles built on it keep what they show. Undo (Ctrl+Z) brings it back while this window is open.',
     buttons: [{ label: 'Cancel', value: false }, { label: 'Delete', value: true, kind: 'danger' }],
   });
   if (!ok) return;
+  // Profiles built on this one keep everything they show: it is written into them.
+  const builtOn = S.doc.profiles.map((q, j) => (q.base === p.name ? [j, baked(q)] : null)).filter(Boolean);
   commit((d) => {
+    for (const [j, b] of builtOn) d.profiles[j] = b;
     const name = d.profiles[S.p].name;
     d.profiles.splice(S.p, 1);
     if (d.profile === name) delete d.profile;
@@ -2828,6 +3046,7 @@ async function importProfiles(call) {
   if (added.length) {
     commit((d) => {
       d.profiles.push(...added);
+      for (const q of added) if (q.base && !d.profiles.some((x) => x.name === q.base && x !== q)) delete q.base;
       S.p = d.profiles.length - added.length;
     }, { panel: true });
     S.sel = { t: 'none' };
@@ -2978,7 +3197,7 @@ window.addEventListener('keydown', (e) => {
     if (e.ctrlKey && k === 'c') { e.preventDefault(); copyKey(i); }
     else if (e.ctrlKey && k === 'x') { e.preventDefault(); if (copyKey(i)) clearKey(i); }
     else if (e.ctrlKey && k === 'v') { e.preventDefault(); pasteKey(i, e.shiftKey); }
-    else if (e.key === 'Delete' && keyOf(P(), i)) { e.preventDefault(); clearKey(i); }
+    else if (e.key === 'Delete' && keyHas(keyOf(P(), i))) { e.preventDefault(); clearKey(i); }
   }
   else if (e.key === 'Escape') { if (!$('#menu').hidden) hideMenu(); }
 }, true);

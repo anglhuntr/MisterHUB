@@ -185,6 +185,15 @@ where ours came from.
 - Lighting: for every profile or one, for all LED modules or one kind, with what each module
   ends up showing.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
+- **Based on** (Profile settings) builds a profile on another: keys, knobs, wheels, dial and
+  lighting it leaves empty come from that one, so shared keys (volume, mute, the clock) live in
+  one place and every profile built on it follows when they change. Those keys show faded with
+  a link mark; changing one makes it the profile's own, and **Use the key from …** puts the
+  shared one back. Clearing a key keeps it empty. Exporting one profile writes in what it
+  shares, so it works on its own.
+- **Depends on the app** gives a key, knob or the dial a different action for each app in
+  front, for a profile that follows several apps (Like is Alt+Shift+B in Spotify, something
+  else in another player), with one for any other app.
 - General: start-up profile, appearance and font, screensaver, press timing, weather.
 - Lighting also has the status lights.
 - Advanced: the switch for scripts and AI assistants, backups and the config file,

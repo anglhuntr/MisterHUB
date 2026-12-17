@@ -208,7 +208,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 16px 22px 32px;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 30px; align-content: start;
 }
-.panel > .p-head, .panel > .more-opts, .panel > .sheet-tabs, .panel > .empty-panel, .panel > .row, .panel > .btn { grid-column: 1 / -1; }
+.panel > .p-head, .panel > .from-base, .panel > .more-opts, .panel > .sheet-tabs, .panel > .empty-panel, .panel > .row, .panel > .btn { grid-column: 1 / -1; }
 .grip { height: 7px; margin-bottom: -4px; flex: none; position: relative; z-index: 4; cursor: ns-resize; }
 .grip:hover { background: var(--accent-soft); }
 body.sheet .stage, body.sheet .grip { display: none; }
@@ -644,3 +644,16 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 /* Where an action being dragged from the list can go, and where it would land. */
 .key.can-drop, .dial-ring.can-drop, .knob.can-drop, .wheel.can-drop { outline: 1px solid rgba(176, 92, 240, 0.7); outline-offset: 2px; }
 .key.drop, .dial-ring.drop, .knob.drop, .wheel.drop { outline: 2px dashed var(--accent); outline-offset: 3px; }
+/* Keys a profile takes from the profile it's built on: a little faded, with a link mark. */
+.key.inherited { opacity: 0.6; }
+.key.inherited:hover, .key.inherited.sel-ring { opacity: 0.85; }
+.key.inherited::after {
+  content: ''; position: absolute; right: 5px; top: 5px; width: 11px; height: 11px; background: rgba(255, 255, 255, 0.75);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7'/%3E%3Cpath d='M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.from-base {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 16px; padding: 8px 10px;
+  border-radius: 8px; background: var(--accent-soft); color: var(--text-2); font-size: 12px;
+}
+.from-base > span { flex: 1; min-width: 160px; }
+.from-base svg { width: 14px; height: 14px; flex: none; color: var(--accent); }

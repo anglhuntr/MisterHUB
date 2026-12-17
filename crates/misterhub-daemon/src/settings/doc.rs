@@ -280,6 +280,35 @@ mod tests {
     }
 
     #[test]
+    fn a_base_an_empty_key_and_keys_by_app_are_saved() {
+        let out = edit(EXAMPLE, |j| {
+            let first = j["profiles"][0]["name"].clone();
+            let second = &mut j["profiles"][1];
+            second["base"] = first;
+            second["keys"].as_array_mut().unwrap().extend([
+                json!({ "key": 13 }),
+                json!({ "key": 12, "action": { "by_app": {
+                    "spotify": { "keys": "alt+shift+b" },
+                    "chrome: YouTube Music": { "keys": "plus" },
+                    "*": { "media": "next" },
+                } } }),
+            ]);
+        });
+        let cfg = crate::config::Config::parse(&out).unwrap();
+        let p = &cfg.profiles[1];
+        let empty = p.key(13).unwrap();
+        assert!(empty.label.is_none() && empty.action.is_none(), "{out}");
+        let Some(crate::config::Action::ByApp(apps)) = &p.key(12).unwrap().action else {
+            panic!("{out}");
+        };
+        assert_eq!(apps.len(), 3);
+        // Every key of the first profile shows in the second, unless the second sets its own.
+        for k in &cfg.profiles[0].keys {
+            assert!(p.key(k.key).is_some(), "key {} missing", k.key);
+        }
+    }
+
+    #[test]
     fn status_lights_and_weather_go_before_the_profiles() {
         let out = edit(EXAMPLE, |j| {
             j["weather"] = json!({ "place": "Berlin", "units": "fahrenheit" });

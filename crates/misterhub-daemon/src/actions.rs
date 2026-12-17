@@ -146,6 +146,17 @@ impl Runner {
             // The service switches toggle keys and runs the timer itself.
             Action::Toggle(_) | Action::Timer(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
+            Action::ByApp(apps) => {
+                let front = foreground::current();
+                let (exe, title) = front
+                    .as_ref()
+                    .map(|w| (w.exe.as_str(), w.title.as_str()))
+                    .unwrap_or_default();
+                match Action::for_app(apps, exe, title) {
+                    Some(a) => return self.run(a),
+                    None => log!("nothing set for {exe:?} on this control"),
+                }
+            }
             Action::Output(want) | Action::Input(want) => {
                 let input = matches!(action, Action::Input(_));
                 let volume = self

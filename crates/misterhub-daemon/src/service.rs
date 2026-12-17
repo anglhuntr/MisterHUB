@@ -1841,6 +1841,17 @@ impl Service {
     }
 
     fn try_act(&mut self, action: &Action) -> anyhow::Result<()> {
+        // Pick the action for the app in front first, so timers and toggles work there too.
+        if let Action::ByApp(apps) = action {
+            let front = foreground::current().unwrap_or_default();
+            return match Action::for_app(apps, &front.exe, &front.title) {
+                Some(a) => self.try_act(a),
+                None => {
+                    log!("nothing set for {:?} on this control", front.exe);
+                    Ok(())
+                }
+            };
+        }
         if let Action::Toggle(key) = action {
             return self.toggle(*key);
         }

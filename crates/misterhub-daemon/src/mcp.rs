@@ -28,7 +28,9 @@ for recording), {\"brightness\": 10} or {\"brightness\": {\"monitor\": 2, \"step
 games), {\"seek\": 10} (seconds, in what's playing), \
 {\"scroll\": 3}, {\"run\": \"notepad.exe\"} or {\"run\": [\"program\", \"arg\"]}, \
 {\"profile\": \"name\"}, {\"macro\": [{\"keys\": \"ctrl+a\"}, {\"wait\": 100}, {\"keys\": \
-\"ctrl+c\"}]}. To change bindings, read get_config, change it and send the whole of it back \
+\"ctrl+c\"}]}, {\"by_app\": {\"spotify\": {\"keys\": \"alt+shift+b\"}, \"*\": {\"media\": \
+\"next\"}}} (by the app in front; \"*\" is any other). A profile with \"base\": \"Base\" takes \
+whatever it leaves out from that profile; get_config shows profiles as written. To change bindings, read get_config, change it and send the whole of it back \
 with set_config; the hub follows at once. Ask the user before set_config, run_action with run, \
 keys or text, or anything else they didn't ask for.";
 

@@ -19,6 +19,7 @@ mod guard;
 mod http;
 mod icons;
 mod in_use;
+mod inherit;
 mod live;
 mod logging;
 mod mcp;

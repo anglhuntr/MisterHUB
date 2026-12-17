@@ -337,6 +337,10 @@ impl LedEffect {
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub name: String,
+    /// Another profile this one is built on: whatever this one leaves out comes from it (see
+    /// [`crate::inherit`]). Already filled in by the time the config is read.
+    #[allow(dead_code)]
+    pub base: Option<String>,
     #[serde(default)]
     pub keypad: Keypad,
     #[serde(default)]
@@ -825,6 +829,38 @@ pub enum Action {
     /// Make the hub's screens (the keypad and the dial) brighter by this many percent
     /// (negated anticlockwise), until MisterHUB stops.
     HubBrightness(i32),
+    /// A different action for each app, by the app in front when it runs: `by_app = { spotify
+    /// = { keys = "alt+shift+b" }, "*" = { media = "next" } }`. An app is named as in a
+    /// profile's `apps` (`"chrome: YouTube"` too); `"*"` is any other app.
+    ByApp(BTreeMap<String, Action>),
+}
+
+/// Any other app, in a [`Action::ByApp`].
+pub const OTHER_APP: &str = "*";
+
+impl Action {
+    /// For a [`Action::ByApp`]: the action for a window of `exe` titled `title`. A rule that names
+    /// words in the title wins over one for the whole program, and either over `"*"`.
+    pub fn for_app<'a>(
+        apps: &'a BTreeMap<String, Action>,
+        exe: &str,
+        title: &str,
+    ) -> Option<&'a Action> {
+        let rules: Vec<(AppRule, &Action)> = apps
+            .iter()
+            .filter(|(k, _)| k.as_str() != OTHER_APP)
+            .filter_map(|(k, a)| AppRule::parse(k).ok().map(|r| (r, a)))
+            .collect();
+        let find = |with_title: bool| {
+            rules
+                .iter()
+                .find(|(r, _)| r.title.is_some() == with_title && r.matches(exe, title))
+                .map(|(_, a)| *a)
+        };
+        find(true)
+            .or_else(|| find(false))
+            .or_else(|| apps.get(OTHER_APP))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -956,6 +992,12 @@ impl Turn {
                 (Action::Brightness(b), false) => Action::Brightness(b.reversed()),
                 (Action::HubBrightness(n), false) => Action::HubBrightness(-n),
                 (Action::Seek(n), false) => Action::Seek(-n),
+                // Each app's action follows the direction as it would on its own.
+                (Action::ByApp(apps), false) => Action::ByApp(
+                    apps.iter()
+                        .map(|(app, a)| (app.clone(), Turn::Same(a.clone()).action(false)))
+                        .collect(),
+                ),
                 _ => a.clone(),
             },
         }
@@ -979,8 +1021,14 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> anyhow::Result<Self> {
+        // Read as written first, so mistakes are reported with their place in the file.
         let mut cfg: Config = toml::from_str(text)?;
         cfg.validate()?;
+        let mut doc: toml::Table = toml::from_str(text)?;
+        if crate::inherit::resolve(&mut doc)? {
+            cfg = toml::Value::Table(doc).try_into()?;
+            cfg.validate()?;
+        }
         for p in &mut cfg.profiles {
             for k in &mut p.keys {
                 if let Some(t) = &mut k.toggle {
@@ -1245,6 +1293,20 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
             return Err(format!("a timer of {m} minutes: use 1 to 1440"));
+        }
+        Action::ByApp(apps) if apps.is_empty() => {
+            return Err("by_app = {} names no app".into());
+        }
+        Action::ByApp(apps) => {
+            for (app, a) in apps {
+                if app != OTHER_APP {
+                    AppRule::parse(app)?;
+                }
+                if matches!(a, Action::ByApp(_)) {
+                    return Err(format!("by_app: {app:?} can't depend on the app again"));
+                }
+                check_action(a, profiles, in_macro).map_err(|e| format!("for {app}: {e}"))?;
+            }
         }
         _ => {}
     }
@@ -1836,5 +1898,49 @@ mod tests {
         assert!(bare.light(&bare.profiles[0], LedModule::Knobs).is_empty());
         let err = Config::parse("[lighting]\nbrightness=101\n[[profiles]]\nname='a'").unwrap_err();
         assert!(format!("{err:#}").contains("over 100"));
+    }
+
+    #[test]
+    fn a_key_can_do_something_different_in_each_app() {
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "Music"
+            [[profiles.keys]]
+            key = 0
+            action = { by_app = { spotify = { keys = "alt+shift+b" }, "chrome: YouTube Music" = { keys = "plus" }, "*" = { media = "next" } } }
+            "#,
+        )
+        .unwrap();
+        let Some(Action::ByApp(apps)) = &cfg.profiles[0].key(0).unwrap().action else {
+            panic!("not by_app");
+        };
+        let keys = |a: Option<&Action>| match a {
+            Some(Action::Keys(k)) => k.clone(),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(
+            keys(Action::for_app(apps, "Spotify.exe", "")),
+            "alt+shift+b"
+        );
+        assert_eq!(
+            keys(Action::for_app(apps, "chrome.exe", "Song - YouTube Music")),
+            "plus"
+        );
+        assert_eq!(
+            Action::for_app(apps, "chrome.exe", "News"),
+            Some(&Action::Media(Media::Next))
+        );
+
+        let bad = |a: &str| {
+            let text = format!(
+                "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction = {{ by_app = {a} }}"
+            );
+            format!("{:#}", Config::parse(&text).unwrap_err())
+        };
+        assert!(bad("{}").contains("names no app"));
+        assert!(bad(r#"{ 'C:\x\y.exe' = { keys = "a" } }"#).contains("not its path"));
+        assert!(bad(r#"{ zoom = { by_app = { teams = { keys = "a" } } } }"#).contains("again"));
+        assert!(bad(r#"{ zoom = { keys = "notakey" } }"#).contains("zoom"));
     }
 }

@@ -32,6 +32,9 @@
 #   { seek = 10 }                  10 seconds on in what's playing (on a turn: back anticlockwise)
 #   { timer = 25 }                 start a 25-minute countdown, or pause / resume it;
 #                                  { timer = "stop" } clears it
+#   { by_app = { spotify = { keys = "alt+shift+b" }, "*" = { media = "next" } } }
+#                                  a different action in each app, by the app in front; apps
+#                                  are named as in `apps` below, "*" is any other app
 #
 # How a key looks: label, color, text_color, image (a GIF plays), and
 #   icon = "mute"                   one of MisterHUB's common icons, drawn with the system's
@@ -102,6 +105,11 @@
 # A profile with `apps` takes over while one of them is in front, and hands back to the profile
 # you picked when it isn't: "obs64" (the exe's name, .exe optional) or "chrome: YouTube" (only
 # windows whose title contains those words). The tray menu can turn this off.
+#
+# A profile with `base = "Base"` is built on that profile: whatever it leaves out comes from
+# there (each key it doesn't list, each dial, knob and wheel setting it doesn't set, and its
+# keypad and lighting settings), so shared keys live in one place. Its name and apps are its
+# own. A key listed with only its number (`key = 3`) stays empty rather than show the base's.
 #
 # [screensaver] does something with the keypad and dial screens when the hub is left alone:
 #   [screensaver]
