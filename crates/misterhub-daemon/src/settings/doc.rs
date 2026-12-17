@@ -26,6 +26,7 @@ pub fn apply(text: &str, edit: &Json) -> anyhow::Result<(String, bool)> {
     let merged = (|| {
         let mut doc: DocumentMut = text.parse()?;
         merge_table(doc.as_table_mut(), obj, false)?;
+        place_before_profiles(&mut doc);
         let out = doc.to_string();
         // Keep Windows line endings if the file has them (Notepad, git on Windows).
         anyhow::Ok(if text.contains("\r\n") {
@@ -46,6 +47,41 @@ pub fn apply(text: &str, edit: &Json) -> anyhow::Result<(String, bool)> {
         bail!("the edited settings could not be written as TOML");
     }
     Ok((out, false))
+}
+
+/// Put new top-level sections (`[weather]`, `[[status_lights]]`) above the profiles, where
+/// the example config has its shared settings, instead of after the last profile.
+fn place_before_profiles(doc: &mut DocumentMut) {
+    let Some(first) = doc
+        .get("profiles")
+        .and_then(Item::as_array_of_tables)
+        .and_then(|a| a.get(0))
+        .and_then(Table::position)
+    else {
+        return;
+    };
+    fn place(t: &mut Table, at: isize) {
+        if t.position().is_none() {
+            t.set_position(Some(at));
+        }
+        for (_, item) in t.iter_mut() {
+            match item {
+                Item::Table(sub) => place(sub, at),
+                Item::ArrayOfTables(a) => a.iter_mut().for_each(|sub| place(sub, at)),
+                _ => {}
+            }
+        }
+    }
+    for (k, item) in doc.as_table_mut().iter_mut() {
+        if k == "profiles" {
+            continue;
+        }
+        match item {
+            Item::Table(t) => place(t, first - 1),
+            Item::ArrayOfTables(a) => a.iter_mut().for_each(|t| place(t, first - 1)),
+            _ => {}
+        }
+    }
 }
 
 fn merge_table(t: &mut dyn TableLike, obj: &Map<String, Json>, inline: bool) -> anyhow::Result<()> {
@@ -241,6 +277,26 @@ mod tests {
         let cfg = crate::config::Config::parse(&out).unwrap();
         let t = cfg.profiles[1].key(9).unwrap().toggle.as_ref().unwrap();
         assert_eq!(t.label.as_deref(), Some("Mic off"));
+    }
+
+    #[test]
+    fn status_lights_and_weather_go_before_the_profiles() {
+        let out = edit(EXAMPLE, |j| {
+            j["weather"] = json!({ "place": "Berlin", "units": "fahrenheit" });
+            j["status_lights"] = json!([
+                { "when": "mic_muted", "lights": "knobs", "color": "#FF0000" },
+                { "when": "playing", "brightness": "volume", "effect": "breathing" },
+            ]);
+        });
+        let first_profile = out.find("[[profiles]]").unwrap();
+        assert!(
+            out.find("[[status_lights]]").unwrap() < first_profile,
+            "{out}"
+        );
+        assert!(out.find("[weather]").unwrap() < first_profile, "{out}");
+        let cfg = crate::config::Config::parse(&out).unwrap();
+        assert_eq!(cfg.status_lights.len(), 2);
+        assert_eq!(cfg.weather.unwrap().place, "Berlin");
     }
 
     #[test]

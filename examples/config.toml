@@ -72,6 +72,16 @@
 # modules keep their own effect (rainbow, out of the box); when MisterHUB quits, or switches
 # to a profile without lighting, they go back to it.
 #
+# Status lights take over LEDs while something is going on; for each module the first that
+# applies wins, and the lighting comes back when none does:
+#   [[status_lights]]
+#   when = "mic_muted"     muted, mic_in_use, camera_in_use, playing, timer_running,
+#                          timer_done, always
+#   lights = "knobs"       all (the default), base, knobs, sliders
+#   color = "#FF0000"
+#   effect = "breathing"   as for lighting; static if left out
+#   brightness = 100       or "volume" / "mic" to follow that level; the lighting's if left out
+#
 # A profile with `apps` takes over while one of them is in front, and hands back to the profile
 # you picked when it isn't: "obs64" (the exe's name, .exe optional) or "chrome: YouTube" (only
 # windows whose title contains those words). The tray menu can turn this off.

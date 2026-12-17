@@ -421,3 +421,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 
 /* The cover of what's playing, on a key or the dial's round screen. */
 .key img.cover, .dial-live img.cover {position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:inherit; pointer-events:none}
+
+/* One status light in the General panel. */
+.status-light { padding: 10px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); margin-bottom: 10px; }
+.status-light .row { align-items: center; gap: 6px; }

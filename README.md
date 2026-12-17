@@ -118,6 +118,13 @@ from a terminal, it prints its log there too.
   profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
   one is active. On Quit the LEDs go back to their own effect, as the screens go back to
   their logo.
+- Status lights show what's going on, over the lighting: `[[status_lights]]` with
+  `when = "mic_muted"` (or `muted`, `mic_in_use`, `camera_in_use`, `playing`,
+  `timer_running`, `timer_done`, `always`), the `lights` they take (`all`, `base`, `knobs`,
+  `sliders`) and an `effect`, `color` and `brightness`. A brightness of `"volume"` or `"mic"`
+  follows that level, so the base can dim with the volume. For each module the first that
+  applies wins; when none does, the profile's lighting comes back. `mic_in_use` and
+  `camera_in_use` are what Windows' own "in use" icon shows.
 - A profile can follow apps: `apps = ["obs64", "chrome: YouTube"]` makes it take over while
   OBS, or a Chrome window with YouTube in its title, is in front, and hands back when it isn't.
   Program names are the exe's, with or without `.exe`; case doesn't matter, and a title rule

@@ -22,8 +22,8 @@ use misterhub_proto::{Family, Model};
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
-    Action, Color, Config, KnobPos, LedEffect, LedModule, Live, Orientation, Profile, Screen,
-    WheelSide,
+    Action, Color, Config, Follow, KnobPos, LedEffect, LedModule, Level, Live, Orientation,
+    Profile, Screen, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -99,6 +99,16 @@ struct Attached {
     shown_dial: Option<String>,
     /// LED module: how its LEDs were before the service first changed them.
     leds_before: Option<LedState>,
+    /// LED module: the status light on show, if one is (otherwise the profile's lighting).
+    status: Option<StatusLook>,
+}
+
+/// How a status light makes an LED module look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StatusLook {
+    effect: LedEffect,
+    color: Option<Color>,
+    brightness: u8,
 }
 
 /// What to put an LED module back to: per zone, its brightness when the service found it and
@@ -374,6 +384,8 @@ impl Service {
         self.gestures.reset();
         self.steps.clear();
         for a in &mut self.mods {
+            // Lit again from the profile when the computer wakes.
+            a.status = None;
             if let Err(e) = a.go_dark() {
                 log!("putting out {}: {e:#}", a.label());
             }
@@ -453,6 +465,7 @@ impl Service {
                 shown: Default::default(),
                 shown_dial: None,
                 leds_before: None,
+                status: None,
             };
             log!("connected: {}", a.label());
             if let Err(e) = self.setup(&mut a) {
@@ -537,6 +550,10 @@ impl Service {
                     }
                 }
             }
+            Model::Base | Model::Knob3 | Model::Slider5 if a.status.take().is_some() => {
+                // A status light was on show: the next check puts it back over this profile.
+                self.setup_lights(a, led_module(m.model))?
+            }
             Model::Base => self.setup_lights(a, LedModule::Base)?,
             Model::Knob3 => self.setup_lights(a, LedModule::Knobs)?,
             Model::Slider5 => self.setup_lights(a, LedModule::Sliders)?,
@@ -605,7 +622,14 @@ impl Service {
     /// Tell the sampler what's on show, so it reads only that.
     fn want_live(&self) {
         let (keys, dial) = self.live_shown();
-        self.live.want(keys.into_iter().map(|(_, l)| l).chain(dial));
+        let playing = self
+            .cfg
+            .status_lights
+            .iter()
+            .any(|s| s.when == When::Playing)
+            .then_some(Live::NowPlaying);
+        self.live
+            .want(keys.into_iter().map(|(_, l)| l).chain(dial).chain(playing));
     }
 
     /// What `kind` looks like now, on `key` or (`dial`) the round screen.
@@ -1020,10 +1044,99 @@ impl Service {
     }
 
     /// Redraw live keys and screens whose reading changed (or all of them, with `force`).
+    /// Show the status lights that apply now, and the profile's lighting where none does.
+    fn refresh_status(&mut self) {
+        if self.asleep
+            || (self.cfg.status_lights.is_empty() && self.mods.iter().all(|a| a.status.is_none()))
+        {
+            return;
+        }
+        let mut facts: std::collections::HashMap<When, bool> = Default::default();
+        let mut holds = |w: When, this: &Self| -> bool {
+            *facts.entry(w).or_insert_with(|| match w {
+                When::Always => true,
+                When::Muted => this.current_volume().is_some_and(|(_, m)| m),
+                When::MicMuted => this
+                    .runner
+                    .volume()
+                    .and_then(|v| v.mic_get().ok())
+                    .is_some_and(|(_, m)| m),
+                When::MicInUse => crate::in_use::now(crate::in_use::Device::Microphone),
+                When::CameraInUse => crate::in_use::now(crate::in_use::Device::Camera),
+                When::Playing => this.live.get().media.as_ref().is_some_and(|m| m.playing),
+                When::TimerRunning => this.countdown.ends.is_some(),
+                When::TimerDone => this.countdown.just_done(),
+            })
+        };
+        let mut wanted: Vec<(usize, Option<StatusLook>)> = Vec::new();
+        for (i, a) in self.mods.iter().enumerate() {
+            if !matches!(a.module.model, Model::Base | Model::Knob3 | Model::Slider5) {
+                continue;
+            }
+            let module = led_module(a.module.model);
+            let look = self
+                .cfg
+                .status_lights
+                .iter()
+                .filter(|s| s.lights.covers(module))
+                .find(|s| holds(s.when, self))
+                .map(|s| StatusLook {
+                    effect: s.effect.unwrap_or(LedEffect::Static),
+                    color: s.color,
+                    brightness: match s.brightness {
+                        Some(Level::Fixed(n)) => n,
+                        Some(Level::Follow(Follow::Volume)) => self
+                            .current_volume()
+                            .map_or(0, |(l, muted)| if muted { 0 } else { l }),
+                        Some(Level::Follow(Follow::Mic)) => self
+                            .runner
+                            .volume()
+                            .and_then(|v| v.mic_get().ok())
+                            .map_or(0, |(l, muted)| if muted { 0 } else { l }),
+                        None => self
+                            .cfg
+                            .light(self.profile(), module)
+                            .brightness
+                            .unwrap_or(100),
+                    },
+                });
+            if look != a.status {
+                wanted.push((i, look));
+            }
+        }
+        let mut mods = std::mem::take(&mut self.mods);
+        for (i, look) in wanted {
+            let a = &mut mods[i];
+            let module = led_module(a.module.model);
+            let all = if module == LedModule::Base {
+                0
+            } else {
+                ALL_LEDS
+            };
+            let result = match look {
+                Some(l) => {
+                    a.remember_leds();
+                    let m = &a.module;
+                    m.set_led_mode(all, l.effect.mode())
+                        .and_then(|()| m.set_led_brightness(all, l.brightness))
+                        .and_then(|()| l.color.map_or(Ok(()), |c| m.set_led_color(all, c.0)))
+                        .map_err(anyhow::Error::from)
+                }
+                None => self.setup_lights(a, module),
+            };
+            match result {
+                Ok(()) => a.status = look,
+                Err(e) => log!("status light on {}: {e:#}", a.label()),
+            }
+        }
+        self.mods = mods;
+    }
+
     fn refresh_live(&mut self, force: bool) {
         if self.countdown.tick() {
             log!("timer: time's up");
         }
+        self.refresh_status();
         let (keys, dial) = self.live_shown();
         if keys.is_empty() && dial.is_none() {
             return;
@@ -1304,6 +1417,15 @@ fn key_colors(p: &Profile, key: u8) -> (Color, Color) {
     (bg, fg)
 }
 
+/// The kind of LED module a model is (for the base, knobs and sliders).
+fn led_module(model: Model) -> LedModule {
+    match model {
+        Model::Knob3 => LedModule::Knobs,
+        Model::Slider5 => LedModule::Sliders,
+        _ => LedModule::Base,
+    }
+}
+
 /// The time zone a clock on `key` (or the dial) is set to.
 fn zone_of(p: &Profile, key: Option<u8>) -> Option<&str> {
     match key {
@@ -1349,6 +1471,11 @@ impl Countdown {
         }
     }
 
+    /// Whether it ran out within the last minute.
+    fn just_done(&self) -> bool {
+        self.done.is_some_and(|d| d.elapsed() < Self::DONE_FOR)
+    }
+
     /// Whether it ran out just now.
     fn tick(&mut self) -> bool {
         match self.ends {
@@ -1378,7 +1505,7 @@ impl Countdown {
                 level: fraction(l),
                 dim: paused,
             },
-            None if self.done.is_some_and(|d| d.elapsed() < Self::DONE_FOR) => View::Reading {
+            None if self.just_done() => View::Reading {
                 value: "0:00".into(),
                 caption: if dial { "TIME'S UP" } else { "DONE" }.into(),
                 level: Some(0),

@@ -17,6 +17,7 @@ mod foreground;
 mod gestures;
 mod guard;
 mod http;
+mod in_use;
 mod live;
 mod logging;
 mod mcp;

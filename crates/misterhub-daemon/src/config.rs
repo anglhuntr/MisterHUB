@@ -31,7 +31,80 @@ pub struct Config {
     pub orientation: Orientation,
     /// Where the weather tiles show the weather for.
     pub weather: Option<Weather>,
+    /// LEDs that show what's going on, over the profiles' lighting. For each LED module the
+    /// first that applies wins.
+    #[serde(default)]
+    pub status_lights: Vec<StatusLight>,
     pub profiles: Vec<Profile>,
+}
+
+/// `[[status_lights]]`: while `when` holds, `lights` show `color` with `effect` at
+/// `brightness`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusLight {
+    pub when: When,
+    #[serde(default)]
+    pub lights: Lights,
+    pub color: Option<Color>,
+    pub effect: Option<LedEffect>,
+    /// 0..=100, or `"volume"` / `"mic"` to follow that level.
+    pub brightness: Option<Level>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    /// The default microphone is muted.
+    MicMuted,
+    /// The sound is muted.
+    Muted,
+    /// An app is using a microphone (Windows' "in use" icon).
+    MicInUse,
+    /// An app is using a camera.
+    CameraInUse,
+    /// Something is playing in an app that shows in Windows' media controls.
+    Playing,
+    /// The `timer` countdown is going.
+    TimerRunning,
+    /// The `timer` countdown just ran out (for a minute).
+    TimerDone,
+    Always,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lights {
+    #[default]
+    All,
+    Base,
+    Knobs,
+    Sliders,
+}
+
+impl Lights {
+    pub fn covers(self, m: LedModule) -> bool {
+        match self {
+            Lights::All => true,
+            Lights::Base => m == LedModule::Base,
+            Lights::Knobs => m == LedModule::Knobs,
+            Lights::Sliders => m == LedModule::Sliders,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Level {
+    Fixed(u8),
+    Follow(Follow),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Follow {
+    Volume,
+    Mic,
 }
 
 /// `[weather]`: `place = "Berlin"` (or `"52.52, 13.41"`), and `units = "fahrenheit"` for °F.
@@ -853,6 +926,19 @@ impl Config {
         {
             bail!("[weather] needs a place");
         }
+        for (i, s) in self.status_lights.iter().enumerate() {
+            if let Some(Level::Fixed(l)) = s.brightness
+                && l > 100
+            {
+                bail!("status light {}: brightness {l} is over 100", i + 1);
+            }
+            if s.color.is_none() && s.effect.is_none() && s.brightness.is_none() {
+                bail!(
+                    "status light {}: set a color, an effect or a brightness",
+                    i + 1
+                );
+            }
+        }
         if let Some(port) = self.api.port
             && port < 1024
         {
@@ -1151,6 +1237,35 @@ mod tests {
         assert_eq!(cfg.weather.as_ref().unwrap().units, Units::Fahrenheit);
         let long = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\naction={ timer = 0 }";
         assert!(Config::parse(long).is_err());
+    }
+
+    #[test]
+    fn status_lights() {
+        let cfg = Config::parse(
+            r##"
+            [[status_lights]]
+            when = "mic_muted"
+            lights = "knobs"
+            color = "#FF0000"
+            effect = "breathing"
+            [[status_lights]]
+            when = "always"
+            lights = "base"
+            brightness = "volume"
+            [[profiles]]
+            name = "a"
+            "##,
+        )
+        .unwrap();
+        let s = &cfg.status_lights;
+        assert_eq!(s[0].when, When::MicMuted);
+        assert!(s[0].lights.covers(LedModule::Knobs) && !s[0].lights.covers(LedModule::Base));
+        assert_eq!(s[1].brightness, Some(Level::Follow(Follow::Volume)));
+        assert!(Lights::All.covers(LedModule::Sliders));
+        let empty = "[[status_lights]]\nwhen='muted'\n[[profiles]]\nname='a'";
+        assert!(Config::parse(empty).is_err());
+        let bright = "[[status_lights]]\nwhen='muted'\nbrightness=150\n[[profiles]]\nname='a'";
+        assert!(Config::parse(bright).is_err());
     }
 
     #[test]

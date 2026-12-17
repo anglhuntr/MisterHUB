@@ -1863,6 +1863,7 @@ function generalPanel() {
       label: 'Font', value: S.doc.font, what: 'font',
       set: (v) => commit((d) => setOrDel(d, 'font', v), { panel: true }),
     }), hint('A .ttf or .otf file. Without one, MisterHUB uses a Windows font.')),
+    statusSection(),
     apiSection(),
     section('Config file', h('div', { class: 'image-field' }, h('div', { class: 'path' }, S.path)),
       h('div', { class: 'row', style: { marginTop: '10px' } },
@@ -1870,6 +1871,51 @@ function generalPanel() {
         h('button', { class: 'btn small', onclick: () => reloadFromFile() }, 'Reload from file')),
       hint('Saving keeps the comments in the file. The previous version is kept as config.toml.bak.')),
   ];
+}
+
+const WHEN = [
+  ['mic_muted', 'The microphone is muted'], ['muted', 'The sound is muted'],
+  ['mic_in_use', 'An app is using a microphone (on air)'], ['camera_in_use', 'An app is using a camera'],
+  ['playing', 'Something is playing'], ['timer_running', 'The timer is going'], ['timer_done', 'The timer just ran out'],
+  ['always', 'Always'],
+];
+const LIGHTS = [['all', 'All LEDs'], ['base', 'The base'], ['knobs', 'The knobs'], ['sliders', 'The sliders']];
+
+/** Status lights: LEDs that show what's going on, over the profiles' lighting. */
+function statusSection() {
+  const list = S.doc.status_lights || [];
+  const edit = (fn, structural = true, tag = null) => commit((d) => {
+    d.status_lights ||= [];
+    fn(d.status_lights);
+    if (!d.status_lights.length) delete d.status_lights;
+  }, { panel: structural, tag });
+  const rows = list.map((s, j) => {
+    const at = (fn, structural, tag) => edit((l) => fn(l[j]), structural, tag);
+    const bmode = s.brightness === 'volume' || s.brightness === 'mic' ? s.brightness : (s.brightness === undefined ? 'profile' : 'fixed');
+    return h('div', { class: 'status-light' },
+      h('div', { class: 'row' },
+        h('div', { class: 'step-n' }, `${j + 1}`),
+        h('div', { class: 'grow' }, h('select', { 'aria-label': `Status light ${j + 1}: when`, onchange: (e) => at((o) => { o.when = e.target.value; }) },
+          WHEN.map(([v, label]) => h('option', { value: v, selected: v === s.when }, label)))),
+        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move status light ${j + 1} up`, disabled: j === 0, onclick: () => edit((l) => l.splice(j - 1, 0, ...l.splice(j, 1))) }, '\u2191'),
+        h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove status light ${j + 1}`, onclick: () => edit((l) => l.splice(j, 1)) }, icon('x'))),
+      field('Lights', h('select', { 'aria-label': `Status light ${j + 1}: lights`, onchange: (e) => at((o) => setOrDel(o, 'lights', e.target.value === 'all' ? undefined : e.target.value)) },
+        LIGHTS.map(([v, label]) => h('option', { value: v, selected: v === (s.lights || 'all') }, label)))),
+      field('Effect', h('select', { 'aria-label': `Status light ${j + 1}: effect`, onchange: (e) => at((o) => setOrDel(o, 'effect', e.target.value === 'static' ? undefined : e.target.value)) },
+        EFFECTS.map(([v, label]) => h('option', { value: v, selected: v === (s.effect || 'static') }, label)))),
+      colorField({
+        label: 'Colour', value: s.color, inherit: '#FFFFFF', tag: `status${j}:color`,
+        set: (v, structural, tag) => at((o) => setOrDel(o, 'color', v), structural, tag),
+      }),
+      field('Brightness', seg([['profile', 'As the profile'], ['fixed', 'Set'], ['volume', 'Volume'], ['mic', 'Mic level']], bmode,
+        (m) => at((o) => setOrDel(o, 'brightness', m === 'profile' ? undefined : (m === 'fixed' ? 100 : m))))),
+      bmode === 'fixed' ? levelField({ label: null, value: s.brightness, def: 100, clearable: false, tag: `status${j}:bright`, set: (v, st, tg) => at((o) => { o.brightness = v; }, st, tg) }) : null);
+  });
+  return section('Status lights', rows,
+    h('button', { class: 'btn small', onclick: () => edit((l) => l.push({ when: 'mic_muted', lights: 'knobs', color: '#FF0000' })) }, 'Add a status light'),
+    hint(list.length
+      ? 'While one applies, its LEDs show it instead of the profile\u2019s lighting. For each module the first that applies wins, so put the most important first.'
+      : 'LEDs can show what\u2019s going on: the knobs turn red while the mic is muted, say, or the base dims with the volume.'));
 }
 
 /** Copies `text`, or selects it in `el` for Ctrl+C when the clipboard is out of reach. */
