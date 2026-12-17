@@ -20,7 +20,9 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   weather, timer, and what's playing with its cover art. GIFs play on keys and the dial.
 - **Profiles** that switch with the app in front (`obs64`, `chrome: YouTube`). Ready-made ones
   for media, calls, gaming and desktop work, and import from Cooler Master's MasterHUB.
-- **Lighting** for the base, knobs and sliders, per profile. Status lights show a muted mic,
+- **Faders** that set the master, app or mic volume, monitor or hub brightness, a MIDI
+  controller, an OBS source's volume or a Home Assistant light.
+- **Lighting** for the base, knobs and faders, per profile. Status lights show a muted mic,
   a camera in use or a running timer.
 - **Stream Deck plugins** on keys, the dial and the knobs.
 - **Behaves well:** a screensaver, dark when the PC sleeps or the monitors turn off, the hub
@@ -52,11 +54,12 @@ actions, readings, the API and plugins, see the **[guide](docs/guide.md)**.
 
 ## Status
 
-Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module and scroll wheels.
+Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module, scroll wheels and
+5-fader module.
 
 | Works | Not yet |
 |---|---|
-| Keys, dial, knobs, wheels, LEDs, hot-plug | Sliders: no module to test with |
+| Keys, dial, knobs, wheels, faders, LEDs, hot-plug | |
 | Settings, profiles, import and export | Code signing |
 | Live tiles, GIFs, icons, screensaver | macOS and Linux (planned) |
 | Sleep, shutdown and monitors-off handling | Native checks of the translations |

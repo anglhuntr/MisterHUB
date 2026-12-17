@@ -499,7 +499,14 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
   background: var(--led, #333); box-shadow: 0 0 18px var(--led-glow, transparent);
 }
 .track { position: absolute; top: 18px; bottom: 16px; width: 8px; border-radius: 4px; background: #0c0c0e; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.05); }
-.track::after { content: ""; position: absolute; left: -9px; width: 26px; height: 14px; top: var(--pos, 50%); border-radius: 4px; background: linear-gradient(#505058, #2a2a30); box-shadow: 0 0 10px var(--led-glow, transparent); border: 1px solid var(--led, #444); }
+.track::after { content: ""; position: absolute; left: -9px; width: 26px; height: 14px; top: calc((100% - 14px) * var(--down, 0.5)); border-radius: 4px; background: linear-gradient(#505058, #2a2a30); box-shadow: 0 0 10px var(--led-glow, transparent); border: 1px solid var(--led, #444); transition: top 0.06s linear; }
+/* sliders: each a column with its track and name */
+.fader { position: absolute; top: 8px; bottom: 6px; width: 80px; border-radius: 10px; cursor: pointer; }
+.fader:hover { background: rgba(255, 255, 255, 0.03); }
+.fader .track { left: 36px; top: 12px; bottom: 30px; }
+.fader-name { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-turn .fader-name { transform: rotate(var(--unturn, 0deg)); }
+.fader.moved .track::after { box-shadow: 0 0 0 2px var(--accent), 0 0 14px var(--accent); }
 
 .fx-rainbow { --led: linear-gradient(90deg, #ff3b7a, #ff9a3b, #f5e13b, #3bf5a4, #3b9bff, #a43bff, #ff3b7a) !important; background-size: 200% 100% !important; animation: slide 4s linear infinite; }
 .fx-breathing { animation: breathe 3s ease-in-out infinite; }
@@ -512,6 +519,8 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 @media (prefers-reduced-motion: reduce) { .fx-rainbow, .fx-breathing, .fx-strobe, .fx-moving { animation: none; } }
 
 .stage-hint { position: absolute; left: 0; right: 0; bottom: 14px; text-align: center; color: var(--text-3); font-size: 12px; pointer-events: none; }
+.stage-hint .link-btn { pointer-events: auto; border: 0; padding: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.stage-hint .link-btn:hover { filter: brightness(1.25); }
 
 /* ---------- inspector ---------- */
 .p-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 18px; }

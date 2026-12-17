@@ -102,6 +102,73 @@ pub fn call(url: &str, c: &HaCall) {
     });
 }
 
+/// The service call that sets light `entity` to `level` percent: off at 0.
+fn light_call(entity: &str, level: u8) -> HaCall {
+    let mut data = std::collections::BTreeMap::new();
+    if level > 0 {
+        data.insert(
+            "brightness_pct".to_owned(),
+            HaValue::Int(i64::from(level.min(100))),
+        );
+    }
+    HaCall {
+        service: if level > 0 {
+            "light.turn_on"
+        } else {
+            "light.turn_off"
+        }
+        .into(),
+        entity: Some(entity.to_owned()),
+        data,
+    }
+}
+
+/// Set light `entity` to `level` percent (0 turns it off), on the Home Assistant at `url`, off
+/// the caller's thread. Levels for a light that wait while one is sent give way to the newest.
+pub fn set_light(url: &str, entity: &str, level: u8) {
+    type Job = (String, String, u8);
+    static TX: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> =
+        std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let _ = std::thread::Builder::new()
+            .name("home-assistant".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut todo = vec![first];
+                    for n in rx.try_iter() {
+                        todo.retain(|o| (&o.0, &o.1) != (&n.0, &n.1));
+                        todo.push(n);
+                    }
+                    for (url, entity, level) in todo {
+                        let c = light_call(&entity, level);
+                        let run = || -> anyhow::Result<()> {
+                            let (domain, service) =
+                                c.service.split_once('.').context("service needs a dot")?;
+                            ask(
+                                &url,
+                                &token()?,
+                                "POST",
+                                &format!("/api/services/{domain}/{service}"),
+                                Some(&call_body(&c)),
+                            )?;
+                            Ok(())
+                        };
+                        if let Err(e) = run() {
+                            log!("Home Assistant {entity}: {e:#}");
+                        }
+                    }
+                }
+            });
+        std::sync::Mutex::new(tx)
+    });
+    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send((
+        url.to_owned(),
+        entity.to_owned(),
+        level,
+    ));
+}
+
 /// Check the address and `token` (or the saved one): Home Assistant's own words on success.
 pub fn test(url: &str, token_now: Option<&str>) -> anyhow::Result<String> {
     let token = match token_now.filter(|t| !t.trim().is_empty()) {
@@ -135,6 +202,20 @@ pub fn entities(url: &str) -> anyhow::Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fader_dims_a_light_and_turns_it_off_at_the_bottom() {
+        assert_eq!(
+            call_body(&light_call("light.desk", 40)),
+            json!({ "entity_id": "light.desk", "brightness_pct": 40 })
+        );
+        assert_eq!(light_call("light.desk", 40).service, "light.turn_on");
+        assert_eq!(
+            call_body(&light_call("light.desk", 0)),
+            json!({ "entity_id": "light.desk" })
+        );
+        assert_eq!(light_call("light.desk", 0).service, "light.turn_off");
+    }
 
     #[test]
     fn service_calls_carry_the_entity_and_data() {

@@ -4,7 +4,12 @@
 use anyhow::{Context, anyhow};
 use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 
-use crate::config::{Action, AppVolume, Media, Mic, RunSpec};
+use crate::config::{Action, AppVolume, FaderSets, Media, Mic, RunSpec};
+
+/// A fader's 0..=100 as a MIDI value, 0..=127.
+fn midi_value(level: u8) -> u8 {
+    ((u16::from(level.min(100)) * 127 + 50) / 100) as u8
+}
 use crate::foreground;
 use crate::log;
 use crate::volume::Volume;
@@ -22,6 +27,8 @@ pub enum Effect {
     Wait(u32),
     /// Make the hub's screens this many percent brighter (or darker).
     HubBrightness(i32),
+    /// Set the hub's screens to this brightness, 0..=100.
+    HubLevel(u8),
     /// Turn the keypad to another page of the profile.
     Page(crate::config::PageTo),
     /// Flip the lights switch.
@@ -65,6 +72,58 @@ impl Runner {
 
     pub fn volume(&self) -> Option<&Volume> {
         self.volume.as_ref()
+    }
+
+    /// Set what a fader sets to `level`, 0..=100 (bottom to top).
+    pub fn set_level(&mut self, sets: &FaderSets, level: u8) -> anyhow::Result<Effect> {
+        let level = level.min(100);
+        let volume = || self.volume.as_ref().context("the volume is unavailable");
+        match sets {
+            FaderSets::Volume => volume()?.set(level)?,
+            FaderSets::AppInFront | FaderSets::AppVolume(_) => {
+                let exe = match sets {
+                    FaderSets::AppVolume(app) => app.clone(),
+                    _ => {
+                        foreground::current()
+                            .filter(|w| !w.exe.is_empty())
+                            .context("can't tell which app is in front")?
+                            .exe
+                    }
+                };
+                if !volume()?.app_set(&exe, level)? {
+                    log!("app volume: {exe} isn't playing any sound");
+                }
+            }
+            FaderSets::Mic => volume()?.mic_set(level)?,
+            FaderSets::Brightness => crate::brightness::set(None, level),
+            FaderSets::Monitor(n) => crate::brightness::set(Some(*n), level),
+            FaderSets::HubBrightness => return Ok(Effect::HubLevel(level)),
+            FaderSets::Midi(m) => crate::midi::send_in_order(&crate::config::Midi {
+                device: m.device.clone(),
+                channel: m.channel,
+                note: None,
+                velocity: 0,
+                cc: Some(m.cc),
+                value: Some(midi_value(level)),
+                program: None,
+            }),
+            FaderSets::Obs(input) => crate::obs::set_volume(
+                self.obs.as_deref().unwrap_or(crate::obs::DEFAULT_ADDRESS),
+                input,
+                level,
+            ),
+            FaderSets::Light(entity) => match &self.home_assistant {
+                Some(url) => crate::home_assistant::set_light(url, entity, level),
+                None => log!("Home Assistant isn't set up: add it in Settings › Connections"),
+            },
+        }
+        Ok(match sets {
+            FaderSets::Volume
+            | FaderSets::AppInFront
+            | FaderSets::AppVolume(_)
+            | FaderSets::Mic => Effect::VolumeChanged,
+            _ => Effect::None,
+        })
     }
 
     pub fn run(&mut self, action: &Action) -> anyhow::Result<Effect> {
@@ -429,6 +488,14 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fader_spans_the_whole_midi_range() {
+        assert_eq!(midi_value(0), 0);
+        assert_eq!(midi_value(50), 64);
+        assert_eq!(midi_value(100), 127);
+        assert_eq!(midi_value(200), 127);
+    }
 
     #[test]
     fn combos() {

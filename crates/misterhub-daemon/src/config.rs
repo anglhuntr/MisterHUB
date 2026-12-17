@@ -450,6 +450,9 @@ pub struct Profile {
     pub knobs: BTreeMap<KnobPos, Knob>,
     #[serde(default)]
     pub wheels: BTreeMap<WheelSide, Wheel>,
+    /// The fader module's sliders, by number: `[profiles.faders.1]` for the first.
+    #[serde(default)]
+    pub faders: BTreeMap<FaderNo, Fader>,
     /// Overrides the top-level `[lighting]` while this profile is active.
     #[serde(default)]
     pub lighting: Lighting,
@@ -813,6 +816,130 @@ impl WheelSide {
             1 => Some(Self::Left),
             _ => None,
         }
+    }
+}
+
+/// A slider of the fader module, 1 to 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FaderNo(u8);
+
+impl FaderNo {
+    pub const COUNT: u8 = 5;
+
+    /// The module reports its sliders' places in this order, and numbers their LEDs the same.
+    pub fn from_index(index: u8) -> Option<Self> {
+        (index < Self::COUNT).then_some(Self(index + 1))
+    }
+
+    pub fn index(self) -> u8 {
+        self.0 - 1
+    }
+}
+
+impl<'de> Deserialize<'de> for FaderNo {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        match s.trim().parse::<u8>() {
+            Ok(n) if (1..=Self::COUNT).contains(&n) => Ok(Self(n)),
+            _ => Err(serde::de::Error::custom(format!(
+                "fader {s:?}: the faders are numbered 1 to {}",
+                Self::COUNT
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fader {
+    /// What it does, for Settings, as for knobs.
+    #[allow(dead_code)]
+    pub label: Option<String>,
+    /// What the slider's place sets: bottom is 0 %, top 100 %.
+    pub sets: Option<FaderSets>,
+    /// This slider's LED colour, over the lighting colour.
+    pub color: Option<Color>,
+}
+
+/// Something a slider sets to where it stands. It's sent only when the slider moves, so a
+/// slider doesn't jump a level when MisterHUB starts or the profile changes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaderSets {
+    /// The master volume: `sets = "volume"`.
+    Volume,
+    /// The volume of the app in front: `sets = "app_in_front"`.
+    AppInFront,
+    /// One app's volume: `sets = { app_volume = "spotify" }`.
+    AppVolume(String),
+    /// The default microphone's level: `sets = "mic"`.
+    Mic,
+    /// Every monitor's brightness, over DDC/CI: `sets = "brightness"`.
+    Brightness,
+    /// One monitor's: `sets = { monitor = 2 }`, counted from 1.
+    Monitor(usize),
+    /// The hub's screens (the keypad and the dial), until MisterHUB stops.
+    HubBrightness,
+    /// A MIDI control change, 0 to 127: `sets = { midi = { cc = 7 } }`.
+    Midi(FaderMidi),
+    /// An OBS source's volume: `sets = { obs = "Mic/Aux" }`.
+    Obs(String),
+    /// A Home Assistant light's brightness; the bottom turns it off:
+    /// `sets = { light = "light.desk" }`.
+    Light(String),
+}
+
+/// The control change a slider sends: see [`FaderSets::Midi`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaderMidi {
+    /// Part of the output's name; the first output when left out.
+    pub device: Option<String>,
+    #[serde(default = "midi_channel")]
+    pub channel: u8,
+    pub cc: u8,
+}
+
+impl FaderSets {
+    /// The least time between two levels sent, so a slider moved fast doesn't flood what it
+    /// sets (the module reports about 120 times a second). The last level always goes.
+    pub fn gap(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(match self {
+            FaderSets::Light(_) => 250,
+            FaderSets::Obs(_) | FaderSets::Brightness | FaderSets::Monitor(_) => 50,
+            _ => 30,
+        })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let part = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        };
+        match self {
+            FaderSets::AppVolume(app) => {
+                AppRule::parse(app)?;
+            }
+            FaderSets::Monitor(0) => return Err("monitors are counted from 1".into()),
+            FaderSets::Midi(m) if !(1..=16).contains(&m.channel) => {
+                return Err(format!("MIDI channel {}: use 1 to 16", m.channel));
+            }
+            FaderSets::Midi(m) if m.cc > 127 => {
+                return Err(format!("MIDI controller {}: use 0 to 127", m.cc));
+            }
+            FaderSets::Obs(name) if name.trim().is_empty() => {
+                return Err("OBS: name the source".into());
+            }
+            FaderSets::Light(e) if !matches!(e.split_once('.'), Some((d, o)) if part(d) && part(o)) =>
+            {
+                return Err(format!(
+                    "Home Assistant light {e:?}: use domain.name, like light.desk"
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -1524,6 +1651,12 @@ impl Config {
             }
             for a in p.all_actions() {
                 check_action(a, &names, false).map_err(|e| anyhow::anyhow!(ctx(e)))?;
+            }
+            for (no, f) in &p.faders {
+                if let Some(s) = &f.sets {
+                    s.check()
+                        .map_err(|e| anyhow::anyhow!(ctx(format!("fader {}: {e}", no.0))))?;
+                }
             }
             let mut ids: Vec<&str> = Vec::new();
             for (what, pa) in p.plugin_actions() {
@@ -2400,6 +2533,70 @@ mod tests {
             knob.turn.as_ref().unwrap().action(false),
             Action::Keys("ctrl+shift+tab".into())
         );
+    }
+
+    #[test]
+    fn faders_set_levels() {
+        let cfg = Config::parse(
+            r##"
+            [[profiles]]
+            name = "a"
+            [profiles.faders.1]
+            label = "All"
+            sets = "volume"
+            color = "#00FF00"
+            [profiles.faders.2]
+            sets = { app_volume = "spotify" }
+            [profiles.faders.3]
+            sets = { midi = { cc = 7, device = "loopMIDI" } }
+            [profiles.faders.4]
+            sets = { monitor = 2 }
+            [profiles.faders.5]
+            sets = { light = "light.desk" }
+            "##,
+        )
+        .unwrap();
+        let f = &cfg.profiles[0].faders;
+        assert_eq!(f.len(), 5);
+        let first = FaderNo::from_index(0).unwrap();
+        assert_eq!(first.index(), 0);
+        assert_eq!(f[&first].sets, Some(FaderSets::Volume));
+        assert_eq!(f[&first].color.map(|c| c.0), Some([0, 255, 0]));
+        assert_eq!(
+            f[&FaderNo::from_index(1).unwrap()].sets,
+            Some(FaderSets::AppVolume("spotify".into()))
+        );
+        assert_eq!(
+            f[&FaderNo::from_index(2).unwrap()].sets,
+            Some(FaderSets::Midi(FaderMidi {
+                device: Some("loopMIDI".into()),
+                channel: 1,
+                cc: 7
+            }))
+        );
+        assert_eq!(FaderNo::from_index(5), None);
+        for (bad, why) in [
+            ("[profiles.faders.6]\nsets = 'volume'", "1 to 5"),
+            ("[profiles.faders.0]\nsets = 'volume'", "1 to 5"),
+            (
+                "[profiles.faders.1]\nsets = { monitor = 0 }",
+                "counted from 1",
+            ),
+            (
+                "[profiles.faders.1]\nsets = { midi = { cc = 200 } }",
+                "0 to 127",
+            ),
+            (
+                "[profiles.faders.1]\nsets = { light = 'desk' }",
+                "domain.name",
+            ),
+            ("[profiles.faders.1]\nsets = 'loud'", "unknown variant"),
+        ] {
+            let err = Config::parse(&format!("[[profiles]]\nname='a'\n{bad}"))
+                .map(|_| ())
+                .unwrap_err();
+            assert!(format!("{err:#}").contains(why), "{bad}: {err:#}");
+        }
     }
 
     #[test]

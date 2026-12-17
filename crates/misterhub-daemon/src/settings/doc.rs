@@ -396,6 +396,23 @@ mod tests {
     }
 
     #[test]
+    fn faders_are_written_by_number() {
+        let out = edit(EXAMPLE, |j| {
+            j["profiles"][0]["faders"] = json!({
+                "1": { "label": "All", "sets": "volume", "color": "#00FF00" },
+                "3": { "sets": { "midi": { "cc": 7, "channel": 2 } } },
+            });
+        });
+        let cfg = crate::config::Config::parse(&out).unwrap();
+        let f = &cfg.profiles[0].faders;
+        assert_eq!(f.len(), 2, "{out}");
+        assert_eq!(
+            f[&crate::config::FaderNo::from_index(0).unwrap()].sets,
+            Some(crate::config::FaderSets::Volume)
+        );
+    }
+
+    #[test]
     fn from_nothing() {
         let j = json!({ "profiles": [{ "name": "a", "keypad": { "backlight": 50 } }] });
         let (out, _) = apply("", &j).unwrap();

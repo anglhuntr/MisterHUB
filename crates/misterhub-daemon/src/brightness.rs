@@ -24,15 +24,42 @@ use crate::log;
 /// buttons changed it.
 const TRUST: Duration = Duration::from_secs(10);
 
-/// A change of `delta` percent for monitor `n` (1-based, in the order Windows lists them), or
-/// every monitor.
-type Job = (Option<usize>, i32);
+/// A change for monitor `n` (1-based, in the order Windows lists them), or every monitor.
+type Job = (Option<usize>, Change);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// This many percent brighter (or darker).
+    By(i32),
+    /// To this level, 0..=100.
+    To(i32),
+}
+
+/// What the changes that piled up for one monitor come to: a level to start from (`None`: the
+/// monitor's own), then a change from it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Sum {
+    from: Option<i32>,
+    delta: i32,
+}
+
+impl Sum {
+    fn add(&mut self, c: Change) {
+        match c {
+            Change::By(d) => self.delta += d,
+            Change::To(level) => {
+                *self = Sum {
+                    from: Some(level),
+                    delta: 0,
+                }
+            }
+        }
+    }
+}
 
 static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
 
-/// Make monitor `monitor` (1-based), or every monitor, `delta` percent brighter (or darker).
-/// Returns at once; the monitors are changed on their own thread.
-pub fn change(monitor: Option<usize>, delta: i32) {
+fn send(job: Job) {
     let tx = WORKER.get_or_init(|| {
         let (tx, rx) = channel();
         let _ = std::thread::Builder::new()
@@ -40,7 +67,18 @@ pub fn change(monitor: Option<usize>, delta: i32) {
             .spawn(move || work(rx));
         tx
     });
-    let _ = tx.send((monitor, delta));
+    let _ = tx.send(job);
+}
+
+/// Make monitor `monitor` (1-based), or every monitor, `delta` percent brighter (or darker).
+/// Returns at once; the monitors are changed on their own thread.
+pub fn change(monitor: Option<usize>, delta: i32) {
+    send((monitor, Change::By(delta)));
+}
+
+/// Set monitor `monitor` (1-based), or every monitor, to `level` percent. Returns at once.
+pub fn set(monitor: Option<usize>, level: u8) {
+    send((monitor, Change::To(i32::from(level.min(100)))));
 }
 
 fn work(rx: Receiver<Job>) {
@@ -51,11 +89,11 @@ fn work(rx: Receiver<Job>) {
         let mut jobs = vec![first];
         jobs.extend(rx.try_iter());
         let monitors = Monitors::now();
-        let mut deltas: HashMap<usize, i32> = HashMap::new();
-        for (which, delta) in jobs {
+        let mut sums: HashMap<usize, Sum> = HashMap::new();
+        for (which, change) in jobs {
             match which {
                 Some(n) if n >= 1 && n <= monitors.len() => {
-                    *deltas.entry(n - 1).or_default() += delta
+                    sums.entry(n - 1).or_default().add(change)
                 }
                 Some(n) => log!(
                     "brightness: there is no monitor {n}; Windows lists {}",
@@ -63,12 +101,12 @@ fn work(rx: Receiver<Job>) {
                 ),
                 None => {
                     for i in 0..monitors.len() {
-                        *deltas.entry(i).or_default() += delta;
+                        sums.entry(i).or_default().add(change);
                     }
                 }
             }
         }
-        for (i, delta) in deltas {
+        for (i, sum) in sums {
             let Some((min, now, max)) = monitors.range(i) else {
                 if !told_no_ddc.contains(&i) {
                     told_no_ddc.push(i);
@@ -80,11 +118,12 @@ fn work(rx: Receiver<Job>) {
                 }
                 continue;
             };
-            let level = match known.get(&i) {
-                Some(&(level, at)) if at.elapsed() < TRUST => level,
+            let level = match (sum.from, known.get(&i)) {
+                (Some(level), _) => level,
+                (None, Some(&(level, at))) if at.elapsed() < TRUST => level,
                 _ => percent(min, now, max),
             };
-            let new = (level + delta).clamp(0, 100);
+            let new = (level + sum.delta).clamp(0, 100);
             if monitors.set(i, raw(min, new, max)) {
                 known.insert(i, (new, Instant::now()));
             } else {
@@ -174,6 +213,31 @@ impl Drop for Monitors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_set_wins_over_changes_before_it() {
+        let mut s = Sum::default();
+        s.add(Change::By(5));
+        s.add(Change::To(40));
+        s.add(Change::By(-10));
+        assert_eq!(
+            s,
+            Sum {
+                from: Some(40),
+                delta: -10
+            }
+        );
+        let mut s = Sum::default();
+        s.add(Change::By(5));
+        s.add(Change::By(5));
+        assert_eq!(
+            s,
+            Sum {
+                from: None,
+                delta: 10
+            }
+        );
+    }
 
     #[test]
     fn levels_follow_the_monitors_own_range() {

@@ -37,6 +37,8 @@ enum Cmd {
     /// Where OBS is, or `None` to let go of it.
     Address(Option<String>),
     Do(ObsDo),
+    /// A request whose answer no one waits for.
+    Send(&'static str, Json),
     /// A request for Settings, answered on the sender.
     Ask(String, Json, Sender<anyhow::Result<Json>>),
 }
@@ -72,6 +74,22 @@ pub fn act(address: &str, what: &ObsDo) {
     WORKER_STARTED.store(true, Ordering::Relaxed);
     send(Cmd::Address(Some(address.to_owned())));
     send(Cmd::Do(what.clone()));
+}
+
+/// Set source `input`'s volume in OBS at `address` to where a fader stands, 0..=100.
+pub fn set_volume(address: &str, input: &str, level: u8) {
+    WORKER_STARTED.store(true, Ordering::Relaxed);
+    send(Cmd::Address(Some(address.to_owned())));
+    send(Cmd::Send(
+        "SetInputVolume",
+        json!({ "inputName": input, "inputVolumeMul": volume_mul(level) }),
+    ));
+}
+
+/// A fader's place as an OBS volume multiplier: cubed, so its travel follows loudness as an
+/// ear hears it (half way is about -18 dB) rather than piling it all at the top.
+fn volume_mul(level: u8) -> f64 {
+    (f64::from(level.min(100)) / 100.0).powi(3)
 }
 
 /// Ask OBS at `address` for `request`, waiting for the answer. For Settings.
@@ -160,7 +178,9 @@ fn run(rx: Receiver<Cmd>) {
                                 Cmd::Ask(_, _, tx) => {
                                     let _ = tx.send(Err(anyhow!("{e:#}")));
                                 }
-                                Cmd::Do(_) if !said_down => log!("OBS: {e:#}"),
+                                Cmd::Do(_) | Cmd::Send(..) if !said_down => {
+                                    log!("OBS: {e:#}")
+                                }
                                 _ => {}
                             }
                         }
@@ -176,6 +196,7 @@ fn run(rx: Receiver<Cmd>) {
                     let (req, data) = request_for(&what);
                     c.request(req, data, None)
                 }
+                Cmd::Send(req, data) => c.request(req, data, None),
                 Cmd::Ask(req, data, tx) => c.request(&req, data, Some(tx)),
                 Cmd::Address(_) => Ok(()),
             };

@@ -557,6 +557,24 @@ function showInput(e) {
     if (!busy() && P()?.name === S.onHub) renderAll();
     return;
   }
+  if (e.t === 'faders') {
+    // The sliders stand where the hub says: move them on the board, and light up those moving.
+    const was = S.faderAt;
+    S.faderAt = e.at;
+    e.at.forEach((v, i) => {
+      const el = document.querySelector(`[data-fader="${i + 1}"]`);
+      if (!el) return;
+      el.querySelector('.track')?.style.setProperty('--down', faderDown(i));
+      if (was && was[i] !== v) {
+        el.classList.add('moved');
+        clearTimeout(el.movedTimer);
+        el.movedTimer = setTimeout(() => el.classList.remove('moved'), 400);
+      }
+    });
+    const now = document.getElementById('fader-now');
+    if (now && S.sel.t === 'fader') now.textContent = tr(`Now at ${e.at[S.sel.n - 1]} %`);
+    return;
+  }
   if (e.t === 'keys') {
     S.held = new Set(e.held);
     document.querySelectorAll('[data-key]').forEach((el) => el.classList.toggle('pressed', S.held.has(Number(el.dataset.key))));
@@ -645,9 +663,43 @@ const MACRO_STEPS = 100;
 const WAIT_MAX_MS = 10000;
 const TIMING = { hold: [500, 150, 5000], double: [300, 100, 1000] }; // default, min, max (ms)
 const PRESETS = ['#FFFFFF', '#FF3B30', '#FF9500', '#FFCC00', '#34C759', '#00C7BE', '#1E88E5', '#5E5CE6', '#B05CF0', '#FF2D96', '#202124', '#000000'];
-const LED_MODULES = [['all', 'All modules'], ['base', 'Base'], ['knobs', 'Knobs'], ['sliders', 'Sliders']];
+const LED_MODULES = [['all', 'All modules'], ['base', 'Base'], ['knobs', 'Knobs'], ['sliders', 'Faders']];
 const KNOBS = { middle: 'Middle knob', left: 'Left knob', right: 'Right knob' };
 const WHEELS = { left: 'Left wheel', right: 'Right wheel' };
+/** The fader module's sliders, numbered as the config does, 1 on the left. */
+const FADERS = [1, 2, 3, 4, 5];
+/** What a fader can set: config `sets`, as the kind the menu shows. */
+const FADER_SETS = [['', 'Nothing'], ['volume', 'Master volume'], ['app_in_front', 'Volume of the app in front'],
+  ['app_volume', 'One app’s volume'], ['mic', 'Microphone level'], ['brightness', 'Monitor brightness'],
+  ['hub_brightness', 'Hub screen brightness'], ['midi', 'MIDI control change'], ['obs', 'OBS source volume'],
+  ['light', 'Home Assistant light']];
+/** The menu's kind for a fader's `sets`. */
+function faderKind(s) {
+  if (!s) return '';
+  if (typeof s === 'string') return s;
+  if (s.monitor !== undefined) return 'brightness';
+  return Object.keys(s)[0] || '';
+}
+/** A few words for what a fader sets, to name it on the board: page content, so names of the
+    person's own (a label, an app, a source, a light) stay as written. */
+function faderLabel(f) {
+  if (f?.label) return raw(f.label);
+  const s = f?.sets;
+  const k = faderKind(s);
+  if (!k) return null;
+  if (k === 'app_volume') return raw(s.app_volume ? `${s.app_volume[0].toUpperCase()}${s.app_volume.slice(1)}` : '');
+  if (k === 'brightness' && s.monitor) return `Monitor ${s.monitor}`;
+  if (k === 'midi') return `CC ${s.midi?.cc ?? ''}`;
+  if (k === 'obs') return raw(s.obs);
+  if (k === 'light') return raw(String(s.light || '').split('.').pop().replace(/_/g, ' '));
+  return { volume: 'Volume', app_in_front: 'App in front', mic: 'Mic level', brightness: 'Brightness', hub_brightness: 'Hub screens' }[k] || k;
+}
+function faderTitle(n) { return `Fader ${n}`; }
+/** How far down fader `i` (from 0) stands, 0..1, for the board: as the hub last said, or half way. */
+function faderDown(i) {
+  const v = S.faderAt?.[i];
+  return v === undefined ? 0.5 : (100 - v) / 100;
+}
 
 const NAMED_KEYS = new Set(['ctrl', 'control', 'shift', 'alt', 'win', 'windows', 'meta', 'super', 'cmd', 'enter',
   'return', 'esc', 'escape', 'tab', 'space', 'backspace', 'delete', 'del', 'insert', 'ins', 'home', 'end',
@@ -808,9 +860,9 @@ function over(own, base, depth) {
   for (const [k, v] of Object.entries(base)) o[k] = k in o ? over(o[k], v, depth - 1) : clone(v);
   return o;
 }
-/** `p.keypad`, `.dial`, `.knobs`, `.wheels` or `.lighting` with its bases filled in. */
+/** `p.keypad`, `.dial`, `.knobs`, `.wheels`, `.faders` or `.lighting` with its bases filled in. */
 function partOf(p, part) {
-  const depth = ['knobs', 'wheels', 'lighting'].includes(part) ? 2 : 1;
+  const depth = ['knobs', 'wheels', 'faders', 'lighting'].includes(part) ? 2 : 1;
   let out;
   for (const q of chainOf(p).reverse()) out = over(q[part], out, depth);
   return out;
@@ -819,7 +871,7 @@ function partOf(p, part) {
     bases filled in, that page's keys as `keys`. Only for reading. */
 function view(p, n = pageOpen(p)) {
   const v = { ...p };
-  for (const part of ['keypad', 'dial', 'knobs', 'wheels', 'lighting']) {
+  for (const part of ['keypad', 'dial', 'knobs', 'wheels', 'faders', 'lighting']) {
     const x = partOf(p, part);
     if (x === undefined) delete v[part]; else v[part] = x;
   }
@@ -1449,6 +1501,14 @@ function present(kind) {
   return !S.devices || S.devices.some((d) => d.kind === kind);
 }
 
+/** Whether the board shows modules that aren't plugged in: off unless asked, and remembered. */
+function showAway() {
+  try { return localStorage.getItem('showAwayModules') === '1'; } catch { return false; }
+}
+function setShowAway(on) {
+  try { localStorage.setItem('showAwayModules', on ? '1' : '0'); } catch { /* not kept */ }
+}
+
 /* Where modules sit. The base is a 6 x 4 grid of cells (lying flat, cable at the back). Each
  * connector on it is a hub port, and the daemon reports a module's port chain as its slot ("23").
  * SLOTS gives each connector's spot on the base in cells, measured from the top-left corner; every
@@ -1671,11 +1731,17 @@ function renderStage() {
       ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, k.label).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': k.label || null }, liveKeyKids(liveOf(k.show)[0], k.zone, k.label))
       : face.kids));
   }
-  const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders;
-  const L = layout(['keypad', 'dial', 'knobs', 'roller', ...(sliders ? ['sliders'] : [])]);
+  const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders
+    || Object.keys(p.faders || {}).length > 0;
+  // Modules that aren't plugged in stay out of the way, unless asked for (to set them up ahead),
+  // or nothing is plugged in at all.
+  const kinds = ['keypad', 'dial', 'knobs', 'roller', ...(sliders ? ['sliders'] : [])];
+  const away = kinds.filter((k) => !present(k));
+  const hideAway = away.length > 0 && !showAway() && S.devices.some((d) => MODULES[d.kind]);
+  const L = layout(hideAway ? kinds.filter(present) : kinds);
   const at = L.mods;
 
-  const keypad = card('keypad', '15-key LCD pad', at.keypad,
+  const keypad = at.keypad && card('keypad', '15-key LCD pad', at.keypad,
     h('div', { class: 'keypad-screen', style: { backgroundImage: pad.screen ? cssUrl(pad.screen) : null } }, keys),
     footButton('gear', 'Keypad screen and colours', { t: 'keypad' }));
 
@@ -1693,7 +1759,7 @@ function renderStage() {
   } else {
     dialFace = h('span', null, 'Its own', h('br'), 'picture');
   }
-  const dialCard = card('dial', 'Dial', at.dial,
+  const dialCard = at.dial && card('dial', 'Dial', at.dial,
     h('div', {
       class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}${S.down.has('dial') ? ' pressed' : ''}`, 'data-ctl': 'dial',
       title: 'Dial', onclick: () => select({ t: 'dial' }),
@@ -1718,7 +1784,7 @@ function renderStage() {
         turnLabel(p.knobs?.[pos]) || pos[0].toUpperCase() + pos.slice(1)),
     ];
   });
-  const knobsCard = card('knobs', 'Knobs', at.knobs, knobs,
+  const knobsCard = at.knobs && card('knobs', 'Knobs', at.knobs, knobs,
     footButton('light', 'Knob lighting', { t: 'lighting', m: 'knobs' }));
 
   const wheels = [['left', 22, 246], ['right', 270, 494]].map(([side, a, b]) => h('div', {
@@ -1726,7 +1792,7 @@ function renderStage() {
     style: { left: `${a}px`, width: `${b - a}px` },
     title: WHEELS[side], onclick: () => select({ t: 'wheel', side }),
   }, h('span', null, turnLabel(p.wheels?.[side]) || (side === 'left' ? 'Left' : 'Right'))));
-  const rollerCard = card('roller', 'Scroll wheels', at.roller, wheels);
+  const rollerCard = at.roller && card('roller', 'Scroll wheels', at.roller, wheels);
 
   const plate = L.plate;
   const baseLook = ledLook(lightFor(p, 'base'), null);
@@ -1748,15 +1814,22 @@ function renderStage() {
     footButton('light', 'Base lighting', { t: 'lighting', m: 'base' }));
   baseCard.classList.add('plate');
   let slidersCard = null;
-  if (sliders) {
-    const look = ledLook(lightFor(p, 'sliders'), null);
+  if (at.sliders) {
+    const light = lightFor(p, 'sliders');
     const [sw] = uprightBody('sliders');
-    slidersCard = card('sliders', 'Sliders', at.sliders,
-      [0, 1, 2, 3, 4].map((i) => h('div', {
-        class: `track hit ${look.cls}`, style: { left: `${sw / 2 - 124 + i * 60}px`, '--pos': `${20 + i * 12}%`, ...look.style },
-        onclick: () => select({ t: 'lighting', m: 'sliders' }),
-      })),
-      footButton('light', 'Slider lighting', { t: 'lighting', m: 'sliders' }));
+    slidersCard = card('sliders', 'Faders', at.sliders,
+      FADERS.map((n, i) => {
+        const look = ledLook(light, p.faders?.[n]?.color);
+        return h('div', {
+          // Not a data-ctl: actions aren't dropped on a fader, it sets a level.
+          class: `fader${isSel('fader', 'n', n) ? ' sel-ring' : ''}`, 'data-fader': n,
+          style: { left: `${sw / 2 - 40 + (i - 2) * 88}px` },
+          title: faderTitle(n), onclick: () => select({ t: 'fader', n }),
+        },
+        h('div', { class: `track ${look.cls}`, style: { ...look.style, '--down': faderDown(i) } }),
+        h('div', { class: 'fader-name' }, faderLabel(p.faders?.[n]) || String(n)));
+      }),
+      footButton('light', 'Fader lighting', { t: 'lighting', m: 'sliders' }));
   }
 
   const parts = [keypad, dialCard, knobsCard, rollerCard, slidersCard].filter(Boolean);
@@ -1775,9 +1848,13 @@ function renderStage() {
       class: orientation() === turn ? 'on' : null, title: tip, 'aria-pressed': String(orientation() === turn),
       onclick: () => pickTurn(turn),
     }, label)));
+  const awayToggle = away.length && S.devices.some((d) => MODULES[d.kind]) ? h('button', {
+    class: 'link-btn', onclick: () => { setShowAway(hideAway); renderStage(); },
+  }, hideAway ? (away.length === 1 ? 'Show the module that isn’t connected' : `Show ${away.length} modules that aren’t connected`)
+    : 'Hide modules that aren’t connected') : null;
   stage.replaceChildren(board, turnButton, pageTabs(), h('div', { class: 'stage-hint' },
     off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.'
-      : 'Drag an action onto a key, knob, wheel or the dial, or click one to change it.'));
+      : 'Drag an action onto a key, knob, wheel or the dial, or click one to change it.', awayToggle ? ' ' : null, awayToggle));
   fitBoard();
   fitLabels(stage);
 }
@@ -2588,6 +2665,7 @@ function renderPanel(reset = false) {
     case 'dial': kids = dialPanel(); break;
     case 'knob': kids = knobPanel(sel.pos); break;
     case 'wheel': kids = wheelPanel(sel.side); break;
+    case 'fader': kids = faderPanel(sel.n); break;
     case 'lighting': kids = lightingPanel(); break;
     case 'general': kids = generalPanel(); break;
     case 'connections': kids = connectionsPanel(); break;
@@ -3258,6 +3336,105 @@ function wheelPanel(side) {
   ];
 }
 
+function faderPanel(n) {
+  const ensure = () => { const p = P(); p.faders ||= {}; p.faders[n] ||= {}; return p.faders[n]; };
+  const get = () => partOf(P(), 'faders')?.[n];
+  const f = get() || {};
+  const edit = (fn, structural = true, tag = null) => commit(() => fn(ensure()), { panel: structural, tag });
+  const setSets = (v, structural = true, tag = null) => edit((o) => setOrDel(o, 'sets', v), structural, tag);
+  const s = f.sets;
+  const kind = faderKind(s);
+  const kids = [field(null, h('select', {
+    'aria-label': 'What this fader sets',
+    onchange: (e) => {
+      const k = e.target.value;
+      setSets(!k ? undefined : k === 'app_volume' ? { app_volume: '' } : k === 'midi' ? { midi: { cc: 7 } }
+        : k === 'obs' ? { obs: '' } : k === 'light' ? { light: '' } : k);
+    },
+  }, FADER_SETS.map(([v, label]) => h('option', { value: v, selected: v === kind }, label))))];
+  const tag = `fader:${n}:sets`;
+  if (kind === 'volume') {
+    kids.push(hint('Sets the master volume: the bottom is silent, the top is full. Moving it up also unmutes.'));
+  } else if (kind === 'app_in_front') {
+    kids.push(hint('Sets the volume of whichever app is in front, as in Windows’ volume mixer.'));
+  } else if (kind === 'app_volume') {
+    kids.push(field(null, h('input', {
+      type: 'text', value: s.app_volume || '', placeholder: 'spotify', spellcheck: 'false', list: 'fader-apps', 'aria-label': 'App',
+      oninput: (e) => setSets({ app_volume: e.target.value.trim() }, false, tag),
+    }), h('datalist', { id: 'fader-apps' }, (S.openApps || []).map((w) => h('option', { value: w.exe }, w.title)))),
+    hint('Sets one app’s volume, as in Windows’ volume mixer, even while another app is in front. Name the program (spotify, discord).'));
+    if (!S.openApps) {
+      S.openApps = [];
+      MH.call('windows').then((list) => { S.openApps = list || []; if (S.sel.t === 'fader') renderPanel(); }).catch(() => {});
+    }
+  } else if (kind === 'mic') {
+    kids.push(hint('Sets the default microphone’s level.'));
+  } else if (kind === 'brightness') {
+    kids.push(field(null, h('select', {
+      'aria-label': 'Which monitor', onchange: (e) => setSets(Number(e.target.value) ? { monitor: Number(e.target.value) } : 'brightness'),
+    }, [[0, 'Every monitor'], [1, 'Monitor 1'], [2, 'Monitor 2'], [3, 'Monitor 3'], [4, 'Monitor 4']]
+      .concat(s.monitor > 4 ? [[s.monitor, `Monitor ${s.monitor}`]] : [])
+      .map(([v, label]) => h('option', { value: v, selected: v === (s.monitor || 0) }, label)))),
+    hint('Sets the monitor’s own brightness, the one its buttons set. Most desktop monitors allow it (DDC/CI); laptop screens usually don’t. Monitors are counted in the order Windows lists them.'));
+  } else if (kind === 'hub_brightness') {
+    kids.push(hint('Sets how bright the keypad and dial screens are, over what the profile sets, until MisterHUB stops.'));
+  } else if (kind === 'midi') {
+    const m = s.midi || {};
+    const store = (patch, structural = false) => {
+      const next = { ...m, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
+      setSets({ midi: next }, structural, tag);
+    };
+    const num = (label, key, min, max, placeholder) => field(label, h('input', {
+      type: 'number', min, max, value: m[key] ?? '', placeholder, 'aria-label': label,
+      onchange: (e) => {
+        const raw = e.target.value.trim();
+        const v = Math.round(Number(raw));
+        if (Number.isNaN(v) || v < min || v > max || (!raw && key === 'cc')) { toast(`Use ${min} to ${max}.`); e.target.value = m[key] ?? ''; return; }
+        store({ [key]: raw ? v : undefined });
+      },
+    }));
+    loadMidiOutputs();
+    kids.push(field('Output', h('select', {
+      'aria-label': 'MIDI output', onchange: (e) => store({ device: e.target.value || undefined }, true),
+    }, [h('option', { value: '', selected: !m.device }, 'The first one'), ...(S.midiOutputs || [])
+      .concat(m.device && !(S.midiOutputs || []).includes(m.device) ? [m.device] : [])
+      .map((o) => h('option', { value: o, selected: o === m.device }, o))])),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, num('Controller', 'cc', 0, 127, '7')), h('div', { class: 'grow' }, num('Channel', 'channel', 1, 16, '1'))),
+    hint('Sends the controller from 0 at the bottom to 127 at the top. To reach a music app, send to a virtual port such as loopMIDI and pick that port in the app.'));
+  } else if (kind === 'obs') {
+    kids.push(field(null, h('input', {
+      type: 'text', value: s.obs || '', list: 'obs-inputs', placeholder: 'Mic/Aux', spellcheck: 'false', 'aria-label': 'Source',
+      oninput: (e) => setSets({ obs: e.target.value }, false, tag),
+    }), h('datalist', { id: 'obs-inputs' }, (S.obsLists?.inputs || []).map((x) => h('option', { value: x })))),
+    hint(S.doc.obs ? 'Sets the source’s volume in OBS’s audio mixer.' : 'Turn OBS on under Settings › Connections first.', !S.doc.obs));
+    loadObsLists();
+  } else if (kind === 'light') {
+    kids.push(field(null, h('input', {
+      type: 'text', class: 'mono', value: s.light || '', list: 'ha-lights', placeholder: 'light.desk', spellcheck: 'false', 'aria-label': 'Light',
+      oninput: (e) => setSets({ light: e.target.value.trim() }, false, tag),
+    }), h('datalist', { id: 'ha-lights' }, (S.haEntities || []).filter((x) => x.id.startsWith('light.')).map((x) => h('option', { value: x.id }, x.name)))),
+    hint(S.doc.home_assistant ? 'Sets the light’s brightness; the bottom turns it off.' : 'Set up Home Assistant under Settings › Connections first.', !S.doc.home_assistant));
+    loadHaEntities();
+  }
+  const at = S.faderAt?.[n - 1];
+  const l = lightFor(P(), 'sliders');
+  return [
+    panelHead(faderTitle(n), `Fader module · profile ${P().name}`),
+    baseNote(),
+    section('Sets', nameField(get, ensure, `fader:${n}:label`), kids,
+      kind ? hint('Sent only when you move the fader, so nothing jumps when MisterHUB starts or the profile changes.') : null,
+      h('div', { class: 'hint', id: 'fader-now' }, at === undefined ? 'Move the fader to see where it stands.' : `Now at ${at} %`)),
+    section('Light',
+      colorField({
+        label: 'This fader’s colour', value: f.color, inherit: l.color || null, tag: `fader:${n}:color`,
+        set: (v, st, t) => edit((o) => setOrDel(o, 'color', v), st, t),
+      }),
+      hint('Over the fader lighting colour. Effect and brightness are under lighting.'),
+      h('button', { class: 'btn small', style: { marginTop: '10px' }, onclick: () => select({ t: 'lighting', m: 'sliders' }) }, icon('light'), ' Fader lighting')),
+  ];
+}
+
 function lightingPanel() {
   const scope = S.lightScope;
   const m = S.lightModule;
@@ -3326,7 +3503,7 @@ function lightingPanel() {
   const holderOf = own(p) ? p : baseOf(p) && own(baseOf(p)) ? baseOf(p) : null;
   const overridden = scope === 'all' && holderOf;
   return [
-    panelHead('Lighting', 'Base, knob and slider LEDs'),
+    panelHead('Lighting', 'Base, knob and fader LEDs'),
     section('Lights',
       field(null, seg(LIGHT_SWITCH, S.lights || 'on', (v) => {
         S.lights = v;
@@ -3803,7 +3980,7 @@ const WHEN = [
   ['obs_recording', 'OBS is recording'], ['obs_streaming', 'OBS is streaming'],
   ['always', 'Always'],
 ];
-const LIGHTS = [['all', 'All LEDs'], ['base', 'The base'], ['knobs', 'The knobs'], ['sliders', 'The sliders']];
+const LIGHTS = [['all', 'All LEDs'], ['base', 'The base'], ['knobs', 'The knobs'], ['sliders', 'The faders']];
 
 /** Status lights: LEDs that show what's going on, over the profiles' lighting. */
 function statusSection() {
@@ -4555,7 +4732,7 @@ async function load() {
   const want = r.startProfile ?? S.doc.profile;
   const i = S.doc.profiles.findIndex((p) => p.name === want);
   S.p = i >= 0 ? i : 0;
-  if (['key', 'dial', 'knob', 'wheel', 'general', 'profile', 'lighting', 'connections', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
+  if (['key', 'dial', 'knob', 'wheel', 'fader', 'general', 'profile', 'lighting', 'connections', 'plugins', 'advanced'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   S.update = r.update || null;

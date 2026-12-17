@@ -58,6 +58,14 @@ from a terminal, it prints its log there too.
 - Keys are numbered 0..14 row by row from the top-left; knobs are `left`, `middle`, `right`;
   wheels are `left`, `right`. Turn bindings follow the direction for `volume` and `scroll`, or take
   separate `clockwise` / `anticlockwise` actions.
+- Faders are `1` to `5` from the left (`[profiles.faders.1]`). Each `sets` a level to where it
+  stands, bottom 0 % to top 100 %: `"volume"`, `"app_in_front"`, `{ app_volume = "spotify" }`,
+  `"mic"`, `"brightness"` (every monitor) or `{ monitor = 2 }`, `"hub_brightness"`,
+  `{ midi = { cc = 7 } }` (0 to 127, with an optional `device` and `channel`),
+  `{ obs = "Mic/Aux" }` (a source's volume) or `{ light = "light.desk" }` (a Home Assistant
+  light; the bottom turns it off). A fader sends only when it moves, so nothing jumps when
+  MisterHUB starts or the profile changes, and no faster than what it sets takes it. A `color`
+  lights that fader's LED over the fader lighting.
 - Actions: key combinations, typed text, media keys, exact master volume steps, scrolling,
   starting programs, switching profiles, and macros: several of those in a row, with pauses
   (`{ macro = [{ keys = "ctrl+a" }, { wait = 100 }, { keys = "ctrl+c" }] }`).
@@ -239,7 +247,8 @@ the right, and what's selected in a panel under the hub.
 - The first time Settings opens, a short tour points out the hub, the action list, the panel,
   the modules' gears, profiles and Settings. **Show the tour again** is under General › Start-up.
 - Click the base strip or a module's light button for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
-MisterHUB starts in. Modules that aren't plugged in are dimmed but can still be set up.
+MisterHUB starts in. Modules that aren't plugged in are hidden; **Show … modules that aren't
+connected** under the hub brings them back, dimmed, to set them up ahead.
 
 The board is laid out the way your modules sit on the base, turned the way they are turned, and
 it follows along when you move one. Each connector on the base is a port of a USB hub inside it,
@@ -275,6 +284,8 @@ where ours came from.
   copy it to another; drag one key onto another to swap them. A profile can copy every key
   from another profile.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
+- Faders: click one on the board to pick what it sets, a name and its LED colour. The board's
+  faders move with the real ones, and the panel says where the selected one stands.
 - Press, hold and press-twice actions for keys, knobs and the dial; **Several steps** builds a
   macro. The hold and double-press times are under General.
 - A key's face, or the dial's screen, can be a **Live reading** instead of a label or picture.

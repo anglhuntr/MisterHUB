@@ -529,6 +529,8 @@ fn event_json(e: &Event) -> Option<Json> {
             "side": if *index == 0 { "right" } else { "left" },
             "turn": if *down { "down" } else { "up" },
         }),
+        // Where each slider stands, 0 (bottom) to 100, left to right.
+        Event::Sliders(at) => json!({ "t": "faders", "at": at }),
         _ => return None,
     })
 }
@@ -572,6 +574,10 @@ mod tests {
             json!({ "t": "wheel", "side": "left", "turn": "down" })
         );
         assert!(event_json(&Event::Orientation { horizontal: true }).is_none());
+        assert_eq!(
+            event_json(&Event::Sliders([0, 25, 50, 75, 100])).unwrap(),
+            json!({ "t": "faders", "at": [0, 25, 50, 75, 100] })
+        );
     }
 
     #[test]

@@ -66,6 +66,14 @@ impl Volume {
         }
     }
 
+    /// Set the default microphone's level, 0..=100.
+    pub fn mic_set(&self, level: u8) -> windows::core::Result<()> {
+        let ep = self.endpoint_of(eCapture)?;
+        unsafe {
+            ep.SetMasterVolumeLevelScalar(f32::from(level.min(100)) / 100.0, std::ptr::null())
+        }
+    }
+
     /// Mute the default microphone if it's on, unmute it if it's muted. Returns whether it's
     /// muted now.
     pub fn mic_toggle_mute(&self) -> windows::core::Result<bool> {
@@ -150,6 +158,18 @@ impl Volume {
         }
     }
 
+    /// Set the level, 0..=100; above 0 also unmutes.
+    pub fn set(&self, level: u8) -> windows::core::Result<()> {
+        let ep = self.endpoint()?;
+        unsafe {
+            ep.SetMasterVolumeLevelScalar(f32::from(level.min(100)) / 100.0, std::ptr::null())?;
+            if level > 0 && ep.GetMute()?.as_bool() {
+                ep.SetMute(false, std::ptr::null())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The audio sessions of program `exe` (e.g. `chrome`) on the default output. Matching by
     /// program rather than process catches apps that play from a helper process.
     fn sessions(&self, exe: &str) -> windows::core::Result<Vec<ISimpleAudioVolume>> {
@@ -212,6 +232,20 @@ impl Volume {
             }
         }
         Ok(Some(new as u8))
+    }
+
+    /// Set program `exe`'s level, 0..=100; above 0 also unmutes. False if it has no sound.
+    pub fn app_set(&self, exe: &str, level: u8) -> windows::core::Result<bool> {
+        let sessions = self.sessions(exe)?;
+        for s in &sessions {
+            unsafe {
+                s.SetMasterVolume(f32::from(level.min(100)) / 100.0, std::ptr::null())?;
+                if level > 0 && s.GetMute()?.as_bool() {
+                    s.SetMute(false, std::ptr::null())?;
+                }
+            }
+        }
+        Ok(!sessions.is_empty())
     }
 }
 

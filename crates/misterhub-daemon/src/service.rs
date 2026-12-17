@@ -22,9 +22,9 @@ use misterhub_proto::{Family, Model};
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
-    Action, Color, Config, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect, LedModule, Level,
-    Light, LightSwitch, Live, Orientation, Profile, SaverShow, Screen, Screensaver, WheelSide,
-    When,
+    Action, Color, Config, FaderNo, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect, LedModule,
+    Level, Light, LightSwitch, Live, Orientation, Profile, SaverShow, Screen, Screensaver,
+    WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -175,6 +175,37 @@ struct Attached {
     drawn: Drawn,
     /// Keypad and dial: asked about its firmware and screen (once, in host mode).
     asked_info: bool,
+    /// Fader module: where its sliders stood at the last report.
+    faders: Option<[u8; 5]>,
+}
+
+/// Fader levels waiting to be sent, so a slider moved fast doesn't flood what it sets.
+#[derive(Default)]
+struct FaderQueue {
+    waiting: [Option<u8>; FaderNo::COUNT as usize],
+    sent: [Option<Instant>; FaderNo::COUNT as usize],
+}
+
+impl FaderQueue {
+    fn moved(&mut self, no: FaderNo, level: u8) {
+        self.waiting[usize::from(no.index())] = Some(level);
+    }
+
+    fn drop(&mut self, no: FaderNo) {
+        self.waiting[usize::from(no.index())] = None;
+    }
+
+    /// The level waiting for `no`, once `gap` has gone by since the last one sent.
+    fn take(&mut self, no: FaderNo, gap: Duration, now: Instant) -> Option<u8> {
+        let i = usize::from(no.index());
+        let level = self.waiting[i]?;
+        if self.sent[i].is_some_and(|t| now.saturating_duration_since(t) < gap) {
+            return None;
+        }
+        self.waiting[i] = None;
+        self.sent[i] = Some(now);
+        Some(level)
+    }
 }
 
 /// What a module was last sent. `None` where it isn't known (after something drew there that
@@ -458,6 +489,7 @@ pub struct Service {
     /// A profile that stays on during calls, while one of its apps is in a call.
     in_call: Option<usize>,
     gestures: Gestures,
+    fader_queue: FaderQueue,
     /// Macro steps still to run, and when the current wait ends.
     steps: VecDeque<Action>,
     steps_wait: Option<Instant>,
@@ -534,6 +566,7 @@ impl Service {
             in_call: None,
             app: None,
             gestures: Gestures::default(),
+            fader_queue: FaderQueue::default(),
             steps: VecDeque::new(),
             steps_wait: None,
             live: Sampler::start(),
@@ -617,6 +650,7 @@ impl Service {
                 self.attach_new(&mut api);
             }
             self.poll_input();
+            self.flush_faders();
             self.tick_saver();
             self.tick_gestures();
             self.run_steps();
@@ -848,6 +882,7 @@ impl Service {
                 keys_anim: None,
                 drawn: Drawn::default(),
                 asked_info: false,
+                faders: None,
             };
             log!("connected: {}", a.label());
             if a.module.model == Model::Keypad15 {
@@ -1000,6 +1035,11 @@ impl Service {
                 .knobs
                 .iter()
                 .filter_map(|(pos, k)| Some((pos.index(), k.color?)))
+                .collect(),
+            LedModule::Sliders => p
+                .faders
+                .iter()
+                .filter_map(|(no, f)| Some((no.index(), f.color?)))
                 .collect(),
             _ => Vec::new(),
         };
@@ -2232,6 +2272,13 @@ impl Service {
         for i in lost.into_iter().rev() {
             self.mods.remove(i);
         }
+        // A slider moved is a touch too, but its level goes out even when it wakes the screens.
+        for input in &todo {
+            if let Input::Fader(no, level) = input {
+                self.fader_queue.moved(*no, *level);
+                touched = true;
+            }
+        }
         let now = Instant::now();
         if touched {
             self.touched = now;
@@ -2254,6 +2301,7 @@ impl Service {
                     self.deck.turn(place, ticks);
                     None
                 }
+                Input::Fader(..) => None,
                 Input::Press(c) => {
                     let b = Binding::of(&self.cfg.profiles[self.active], c);
                     self.gestures.press(c, now, b)
@@ -2326,7 +2374,13 @@ impl Service {
             self.refresh_live(false);
             return Ok(());
         }
-        match self.runner.run(action)? {
+        let effect = self.runner.run(action)?;
+        self.take_effect(effect)
+    }
+
+    /// React to what an action or a fader did.
+    fn take_effect(&mut self, effect: Effect) -> anyhow::Result<()> {
+        match effect {
             Effect::None => {}
             Effect::VolumeChanged => self.refresh_live(false),
             Effect::SwitchProfile(name) => self.switch_profile(&name),
@@ -2348,15 +2402,46 @@ impl Service {
                     .screen_level
                     .unwrap_or_else(|| p.keypad.backlight.or(p.dial.backlight).unwrap_or(100));
                 let level = (i32::from(now) + delta).clamp(0, 100) as u8;
-                self.screen_level = Some(level);
-                for a in &mut self.mods {
-                    if matches!(a.module.model, Model::Keypad15 | Model::DialEncoder) {
-                        a.set_backlight(level)?;
-                    }
-                }
+                self.set_screen_level(level)?;
+            }
+            Effect::HubLevel(level) => self.set_screen_level(level)?,
+        }
+        Ok(())
+    }
+
+    /// The hub's screens at `level`, over what the profile sets, until MisterHUB stops.
+    fn set_screen_level(&mut self, level: u8) -> anyhow::Result<()> {
+        self.screen_level = Some(level);
+        for a in &mut self.mods {
+            if matches!(a.module.model, Model::Keypad15 | Model::DialEncoder) {
+                a.set_backlight(level)?;
             }
         }
         Ok(())
+    }
+
+    /// Send what each fader that moved sets, no faster than its target takes it.
+    fn flush_faders(&mut self) {
+        let now = Instant::now();
+        for i in 0..FaderNo::COUNT {
+            let Some(no) = FaderNo::from_index(i) else {
+                continue;
+            };
+            let Some(sets) = self.profile().faders.get(&no).and_then(|f| f.sets.clone()) else {
+                self.fader_queue.drop(no);
+                continue;
+            };
+            let Some(level) = self.fader_queue.take(no, sets.gap(), now) else {
+                continue;
+            };
+            let done = self
+                .runner
+                .set_level(&sets, level)
+                .and_then(|e| self.take_effect(e));
+            if let Err(e) = done {
+                log!("fader {}: {e:#}", i + 1);
+            }
+        }
     }
 
     /// A toggle key was pressed: run the action of the state it's in, and switch state.
@@ -2824,11 +2909,51 @@ enum Input {
     Plugin(Place, bool),
     /// A dial or knob with a plugin action turned this many notches (positive clockwise).
     PluginTurn(Place, i32),
+    /// A slider moved to here, 0 (bottom) to 100.
+    Fader(FaderNo, u8),
 }
 
 #[cfg(test)]
 mod tilt_tests {
     use super::*;
+
+    #[test]
+    fn a_fast_slider_sends_its_last_level_no_faster_than_the_gap() {
+        let mut q = FaderQueue::default();
+        let no = FaderNo::from_index(2).unwrap();
+        let gap = Duration::from_millis(30);
+        let t0 = Instant::now();
+        assert_eq!(q.take(no, gap, t0), None);
+        q.moved(no, 10);
+        assert_eq!(q.take(no, gap, t0), Some(10));
+        // Two more reports within the gap: only the newer goes, once the gap is over.
+        q.moved(no, 11);
+        q.moved(no, 12);
+        assert_eq!(q.take(no, gap, t0 + Duration::from_millis(10)), None);
+        assert_eq!(q.take(no, gap, t0 + Duration::from_millis(30)), Some(12));
+        assert_eq!(q.take(no, gap, t0 + Duration::from_millis(90)), None);
+        // Another slider waits on its own.
+        let other = FaderNo::from_index(0).unwrap();
+        q.moved(other, 50);
+        q.drop(other);
+        assert_eq!(q.take(other, gap, t0 + Duration::from_millis(90)), None);
+    }
+
+    #[test]
+    fn only_sliders_that_moved_count() {
+        let mut last = None;
+        // The report when the module is attached says where they stand, and does nothing.
+        assert!(moved_sliders(&mut last, [10, 20, 30, 40, 50]).is_empty());
+        let moved = moved_sliders(&mut last, [10, 25, 30, 40, 0]);
+        let got: Vec<(u8, u8)> = moved
+            .iter()
+            .filter_map(|i| match i {
+                Input::Fader(no, level) => Some((no.index(), *level)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, [(1, 25), (4, 0)]);
+    }
 
     #[test]
     fn a_base_that_never_settles_is_noticed() {
@@ -2932,9 +3057,24 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
                     .map(|t| Input::Act(t.action(*down))),
             );
         }
+        Event::Sliders(now) => out.extend(moved_sliders(&mut a.faders, *now)),
         _ => {}
     }
     out
+}
+
+/// The module reports every slider together, and once on its own when attached: only a slider
+/// that moved since the `last` report counts.
+fn moved_sliders(last: &mut Option<[u8; 5]>, now: [u8; 5]) -> Vec<Input> {
+    let Some(was) = last.replace(now) else {
+        return Vec::new();
+    };
+    now.iter()
+        .zip(was.iter())
+        .enumerate()
+        .filter(|(_, (n, w))| n != w)
+        .filter_map(|(i, (&n, _))| FaderNo::from_index(i as u8).map(|no| Input::Fader(no, n)))
+        .collect()
 }
 
 /// The knob at `index`, when a plugin action is on it.

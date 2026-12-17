@@ -220,7 +220,13 @@ M0 LEDs, confirmed by eye on the knob module and the base:
 1. Meaning of payload bytes the UI ignores (mode byte 5, colour byte 7 on the wire).
 2. LCD query reports other than device info (`0x37`-`0x3E`, `0x47`-`0x4E`) return 0 bytes;
    whether they answer in host mode is untested.
-3. Slider module (none to test with): LED indexes and input.
+3. Whether the slider module's `0x33` query answers in every state (MisterHUB doesn't use it:
+   the input report gives every position).
+
+Slider module (`m005s`, tried on MisterHUB by its owner, 2026-12-17): input `buf[2..=6]`
+are the five positions left to right, 0 at the bottom to 100 at the top. It reports all five
+together while one moves, and once on its own when attached; nothing while left alone. LED
+target 1, index 0-4 in the same order (confirmed: a colour on index 0 lights the left slider).
 
 ## 7. Rust stack (implemented in this repo)
 

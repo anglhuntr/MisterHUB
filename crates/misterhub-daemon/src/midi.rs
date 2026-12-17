@@ -1,6 +1,8 @@
 //! Sending MIDI to a MIDI output: a synth, a DAW through a virtual port (loopMIDI), lighting
 //! desks. Through Windows' own MIDI, so it needs no driver of MisterHUB's.
 
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -71,6 +73,43 @@ pub fn send(m: &Midi) {
             log!("MIDI: {e:#}");
         }
     });
+}
+
+/// Send `m` after everything sent this way before it, off the caller's thread: for a fader,
+/// whose last value must arrive last.
+pub fn send_in_order(m: &Midi) {
+    static TX: OnceLock<Mutex<Sender<Midi>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = channel::<Midi>();
+        let _ = std::thread::Builder::new()
+            .name("midi".into())
+            .spawn(move || {
+                let mut said: Option<String> = None;
+                while let Ok(m) = rx.recv() {
+                    // Only the newest for each controller: a slider moved fast sends less.
+                    let mut todo = vec![m];
+                    for n in rx.try_iter() {
+                        todo.retain(|o| {
+                            (&o.device, o.channel, o.cc) != (&n.device, n.channel, n.cc)
+                        });
+                        todo.push(n);
+                    }
+                    for m in todo {
+                        match send_now(&m) {
+                            Ok(()) => said = None,
+                            // Once, not for every step of the slider.
+                            Err(e) if said.as_deref() != Some(&format!("{e:#}")) => {
+                                log!("MIDI: {e:#}");
+                                said = Some(format!("{e:#}"));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+            });
+        Mutex::new(tx)
+    });
+    let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(m.clone());
 }
 
 fn send_now(m: &Midi) -> anyhow::Result<()> {

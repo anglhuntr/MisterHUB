@@ -283,6 +283,22 @@ turn = { scroll = 1 }
 [profiles.wheels.left]
 turn = { volume = 2 }
 
+# The fader module's sliders, 1 to 5 from the left. Each sets a level to where it stands (bottom
+# 0 %, top 100 %), only when moved: "volume", "app_in_front", { app_volume = "spotify" }, "mic",
+# "brightness" (every monitor) or { monitor = 2 }, "hub_brightness", { midi = { cc = 7 } }
+# (0 to 127; also device and channel), { obs = "Mic/Aux" }, { light = "light.desk" } (Home
+# Assistant; the bottom turns it off). color lights that slider's LED.
+[profiles.faders.1]
+label = "Volume"
+sets = "volume"
+
+[profiles.faders.2]
+sets = { app_volume = "spotify" }
+color = "#1DB954"
+
+[profiles.faders.3]
+sets = "mic"
+
 [[profiles]]
 name = "edit"
 # Notepad gets the editing keys on its own.
