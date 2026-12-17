@@ -19,7 +19,7 @@ This is an independent interoperability implementation written from the protocol
 | Hub handed back to its firmware after a crash | tested on hardware |
 | Hub goes dark when Windows sleeps, shuts down or signs out | built; not yet tested on hardware |
 | Settings window: keys, knobs, dial, wheels, lighting, profiles | tested on hardware |
-| Light theme for Settings (or dark, or like Windows) | built; not yet tested |
+| Light theme for Settings (or dark, or like Windows) | tested on Windows 11 |
 | Mic mute and level, switching audio devices, monitor and hub brightness | tested on hardware |
 | Toggle keys, game hotkeys, seeking, album art | tested on hardware |
 | Timer, weather, temperature and time-zone tiles; status lights | tested on hardware |
