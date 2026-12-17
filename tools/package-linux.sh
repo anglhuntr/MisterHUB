@@ -15,7 +15,7 @@ rm -rf "$dir"
 mkdir -p "$dir"
 cp "$bin/MisterHUB" "$bin/misterhub-cli" "$dir/"
 cp "$here/linux/70-misterhub.rules" "$here/linux/INSTALL.txt" "$dir/"
-cp "$here/../README.md" "$here/../LICENSE-MIT" "$here/../LICENSE-APACHE" "$dir/"
+cp "$here/../README.md" "$here/../LICENSE-MIT" "$here/../LICENSE-APACHE" "$bin/THIRD-PARTY-NOTICES.txt" "$dir/"
 chmod 755 "$dir/MisterHUB" "$dir/misterhub-cli"
 
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"

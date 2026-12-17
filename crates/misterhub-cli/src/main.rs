@@ -163,9 +163,13 @@ fn main() -> anyhow::Result<()> {
                             );
                         }
                         println!("  using output length {}", m.out_len());
-                        match m.firmware_version() {
-                            Ok(v) => println!("  firmware {v}"),
-                            Err(e) => println!("  firmware query failed: {e}"),
+                        // Not asked of the keypad or dial: in their own mode a read locks them
+                        // up, and turning host mode on here would take them from MisterHUB.
+                        if m.model.family() == Family::M0 {
+                            match m.firmware_version() {
+                                Ok(v) => println!("  firmware {v}"),
+                                Err(e) => println!("  firmware query failed: {e}"),
+                            }
                         }
                     }
                 }
@@ -287,7 +291,7 @@ fn main() -> anyhow::Result<()> {
                 }
             };
             let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-            show("fresh open");
+            // Nothing is read before host mode: the keypad and dial lock up if it is.
             m.set_host_mode(true)?;
             pause(300);
             show("after host mode 1 + 300 ms");
@@ -305,6 +309,11 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::Dump { kind } => {
             let m = open(kind)?;
+            // The keypad and dial are read only in host mode: they lock up otherwise.
+            if m.model.family() != Family::M0 {
+                m.set_host_mode(true)?;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
             // Report 0x03 is the SET-command channel; reading it means nothing.
             for (&id, r) in m
                 .reports

@@ -203,7 +203,9 @@ fn desktop_entry(args: &[String]) -> String {
                 q.push(c);
             }
             q.push('"');
-            q
+            // Then as the file's own strings are read: a backslash doubled, and `%` (Exec's
+            // field codes) doubled too.
+            q.replace('\\', "\\\\").replace('%', "%%")
         })
         .collect();
     format!(

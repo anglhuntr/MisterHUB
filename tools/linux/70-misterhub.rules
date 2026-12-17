@@ -1,3 +1,5 @@
 # Lets the person signed in at the computer open the MasterHUB modules (Cooler Master, USB
 # vendor 2516) without root. Copy to /etc/udev/rules.d/ (see INSTALL.txt).
-KERNEL=="hidraw*", SUBSYSTEMS=="usb", ATTRS{idVendor}=="2516", MODE="0660", TAG+="uaccess"
+# Only the hub's modules, not every Cooler Master device: base, keypad, dial, knobs, roller and
+# faders, each by both of its product ids.
+KERNEL=="hidraw*", SUBSYSTEMS=="usb", ATTRS{idVendor}=="2516", ATTRS{idProduct}=="01f6|9999|01fe|9997|0206|9994|0202|9996|0204|9995|0200|9991", MODE="0660", TAG+="uaccess"

@@ -14,7 +14,7 @@ pub fn open(target: &str) {
 #[cfg(windows)]
 fn open_now(target: &str) -> anyhow::Result<()> {
     // SAFETY: plain Win32 call with valid, null-terminated strings.
-    unsafe {
+    let done = unsafe {
         windows::Win32::UI::Shell::ShellExecuteW(
             None,
             windows::core::w!("open"),
@@ -22,7 +22,11 @@ fn open_now(target: &str) -> anyhow::Result<()> {
             None,
             None,
             windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
+        )
+    };
+    // Above 32 means it worked; anything else is an error code.
+    if done.0 as usize <= 32 {
+        anyhow::bail!("Windows couldn't open it (error {})", done.0 as usize);
     }
     Ok(())
 }

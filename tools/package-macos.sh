@@ -8,11 +8,14 @@ set -eu
 version="$1"
 bin="$2"
 out="$3"
+here="$(cd "$(dirname "$0")" && pwd)"
 
 app="$out/MisterHUB.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/MisterHUB" "$bin/misterhub-cli" "$app/Contents/MacOS/"
+# The licences of MisterHUB and of everything built into it.
+cp "$bin/THIRD-PARTY-NOTICES.txt" "$here/../LICENSE-MIT" "$here/../LICENSE-APACHE" "$app/Contents/Resources/"
 
 # LSUIElement: MisterHUB lives in the menu bar, with no Dock icon.
 cat > "$app/Contents/Info.plist" <<EOF

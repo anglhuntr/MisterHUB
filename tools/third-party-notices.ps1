@@ -16,7 +16,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$json = cargo metadata --format-version 1 --locked --filter-platform $Target --manifest-path (Join-Path $PSScriptRoot '..\Cargo.toml')
+$json = cargo metadata --format-version 1 --locked --filter-platform $Target --manifest-path (Join-Path (Split-Path $PSScriptRoot -Parent) 'Cargo.toml')
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
 $meta = $json | ConvertFrom-Json
 $packages = @{}

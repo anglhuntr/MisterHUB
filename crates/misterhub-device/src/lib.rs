@@ -32,6 +32,8 @@ pub enum Error {
     ShortWrite { wrote: usize, want: usize },
     #[error("unexpected feature reply")]
     BadReply,
+    #[error("{0}: nothing is read from it until host mode is on (it would lock up)")]
+    NotInHostMode(&'static str),
 }
 
 /// One HID interface belonging to a recognised module.
@@ -109,6 +111,8 @@ pub struct Module {
     dev: HidDevice,
     /// Report ID -> sizes, from the device's report descriptor (empty if unreadable).
     pub reports: BTreeMap<u8, ReportSizes>,
+    /// Whether host mode was turned on through this handle (screen modules only).
+    host: std::sync::atomic::AtomicBool,
 }
 
 impl Module {
@@ -125,6 +129,7 @@ impl Module {
             path: found.path.clone(),
             dev,
             reports,
+            host: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -161,6 +166,13 @@ impl Module {
 
     /// GET_FEATURE `id` (32 bytes). Returns the full reply including the ID byte.
     pub fn get_feature(&self, id: u8) -> Result<Vec<u8>, Error> {
+        // The keypad and dial lock up when read from in their own (hardware) mode: see
+        // [`Self::lcd_info`]. Refused here, so no caller can do it by mistake.
+        if self.model.family() != Family::M0
+            && !self.host.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(Error::NotInHostMode(self.model.name()));
+        }
         let mut buf = vec![0u8; FEATURE_LEN];
         buf[0] = id;
         let n = self.dev.get_feature_report(&mut buf)?;
@@ -207,6 +219,7 @@ impl Module {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         self.dev.send_feature_report(&lcd.host_mode(on))?;
+        self.host.store(on, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 

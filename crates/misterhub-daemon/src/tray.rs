@@ -316,7 +316,8 @@ fn open_settings(ctl: &TrayCtl, active: &str) {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--settings").arg("--config").arg(&ctl.config_path);
     if !active.is_empty() {
-        cmd.arg("--profile").arg(active);
+        // Joined, so a profile named like an option ("-x") is still read as the name.
+        cmd.arg(format!("--profile={active}"));
     }
     if let Err(e) = cmd.spawn() {
         log!("opening settings: {e}");

@@ -4,7 +4,7 @@
 //! The address, headers and body go to curl on its standard input (`--config -`), never on its
 //! command line, where other users of the computer could read a token in them.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -107,6 +107,19 @@ pub fn request(
             .write_all(config(method, url, headers, body).as_bytes())
             .context("talking to curl")?;
     }
+    // Read no more than `max` (and the status line): --max-filesize can't stop an answer that
+    // doesn't say its size.
+    let mut body = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        out.take(max as u64 + 16)
+            .read_to_end(&mut body)
+            .context("reading curl's answer")?;
+    }
+    if body.len() > max + 15 {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("{} sent more than expected", host_of(url));
+    }
     let out = child.wait_with_output().context("waiting for curl")?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
@@ -116,7 +129,6 @@ pub fn request(
             said.trim().trim_start_matches("curl: ")
         );
     }
-    let mut body = out.stdout;
     let at = body
         .iter()
         .rposition(|&b| b == b'\n')

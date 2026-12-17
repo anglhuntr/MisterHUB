@@ -820,9 +820,17 @@ fn kind_name(m: misterhub_proto::Model) -> &'static str {
 }
 
 /// Write beside the file, then swap it in, so the service never reads half a config.
+/// Each writer (Settings, the local API) has its own file to write first, and it's on the disk
+/// before it takes the config's place, so a crash or power cut leaves the old config or the new.
 pub(crate) fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
-    let tmp = path.with_extension("toml.saving");
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    use std::io::Write;
+    let tmp = path.with_extension(format!("toml.{}.saving", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    };
+    write().with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
 }

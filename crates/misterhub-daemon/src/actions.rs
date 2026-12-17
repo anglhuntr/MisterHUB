@@ -51,7 +51,7 @@ impl Runner {
         let volume = match Volume::new() {
             Ok(v) => Some(v),
             Err(e) => {
-                eprintln!("master volume unavailable ({e}); volume actions use media keys");
+                crate::log!("master volume unavailable ({e}); volume actions use media keys");
                 None
             }
         };
@@ -179,10 +179,13 @@ impl Runner {
                     RunSpec::Program(p) => (p, &[]),
                     RunSpec::Argv(v) => (&v[0], &v[1..]),
                 };
-                std::process::Command::new(program)
+                let _child = std::process::Command::new(program)
                     .args(args)
                     .spawn()
                     .with_context(|| format!("starting {program}"))?;
+                // Waited for in the background, so it doesn't linger as a zombie once it ends.
+                #[cfg(unix)]
+                crate::unix::reap(_child);
             }
             Action::Profile(name) => return Ok(Effect::SwitchProfile(name.clone())),
             Action::Macro(steps) => return Ok(Effect::Steps(steps.clone())),
