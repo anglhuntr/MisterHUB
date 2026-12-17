@@ -3,7 +3,7 @@
 //! Runs on its own thread. The tray (or Ctrl+C) talks to it through [`Command`]s and a stop
 //! flag; it reports back through [`Status`] updates.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,6 +72,9 @@ pub struct Status {
     pub warning: Option<&'static str>,
     pub lights: LightSwitch,
 }
+
+/// Scans (one a second) before a module whose serial won't read is opened anyway.
+const UNNAMED_SCANS: u8 = 5;
 
 /// What MisterHUB says while the base keeps the computer awake ([`TiltWatch`]).
 pub const TILT_WARNING: &str = "The hub's base keeps the PC awake. Standing at an angle, it sends \
@@ -390,6 +393,8 @@ pub struct Service {
     asleep: bool,
     /// Whether the base keeps the computer awake.
     tilt: TiltWatch,
+    /// Modules whose serial won't read, by where they're plugged in: how many scans in a row.
+    unnamed: HashMap<std::ffi::CString, u8>,
     /// The keypad's and dial's brightness as set from the hub, over what profiles say.
     screen_level: Option<u8>,
     /// Toggle keys in their second state: profile name and key.
@@ -447,6 +452,7 @@ impl Service {
             watchers: None,
             asleep: false,
             tilt: TiltWatch::default(),
+            unnamed: HashMap::new(),
             screen_level: None,
             toggled: Default::default(),
             looks: [None; 15],
@@ -699,11 +705,26 @@ impl Service {
                 return;
             }
         };
-        for f in found {
+        let mut unnamed = HashMap::new();
+        for mut f in found {
             // A module still being set up has no serial yet, and one busy drawing sometimes
-            // answers with its product name: wait for the next scan.
+            // answers with its product name: wait for the next scan. One whose serial stays
+            // garbled (seen until the hub was replugged) opens anyway after a few scans, known
+            // by where it's plugged in, which can't open it twice.
             if !f.has_serial() {
-                continue;
+                let n = self.unnamed.get(&f.path).map_or(1, |n| n.saturating_add(1));
+                unnamed.insert(f.path.clone(), n);
+                if n < UNNAMED_SCANS {
+                    continue;
+                }
+                if n == UNNAMED_SCANS {
+                    log!(
+                        "the {} reads its serial as {:?}; opening it anyway",
+                        f.model.name(),
+                        f.serial.as_deref().unwrap_or("")
+                    );
+                }
+                f.serial = None;
             }
             // Never open one twice, even if its serial reads differently this time.
             if self.mods.iter().any(|a| {
@@ -740,6 +761,7 @@ impl Service {
             }
             self.mods.push(a);
         }
+        self.unnamed = unnamed;
     }
 
     fn setup_all(&mut self) {
