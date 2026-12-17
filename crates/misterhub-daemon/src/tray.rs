@@ -340,6 +340,39 @@ fn open_text(path: &std::path::Path) {
     }
 }
 
+/// The Mac app's icon as an `.iconset` folder, which `iconutil` turns into an `.icns`: the
+/// tray icon's tile with the margin macOS app icons have around them (824 of 1024 px).
+pub fn write_iconset(dir: &std::path::Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (base, scale) in [
+        (16, 1),
+        (16, 2),
+        (32, 1),
+        (32, 2),
+        (128, 1),
+        (128, 2),
+        (256, 1),
+        (256, 2),
+        (512, 1),
+        (512, 2),
+    ] {
+        let size: u32 = base * scale;
+        let tile = (size * 824).div_ceil(1024);
+        let tile_img = image::RgbaImage::from_raw(tile, tile, icon_rgba(tile))
+            .ok_or_else(|| anyhow::anyhow!("icon buffer"))?;
+        let mut img = image::RgbaImage::new(size, size);
+        let at = i64::from((size - tile) / 2);
+        image::imageops::overlay(&mut img, &tile_img, at, at);
+        let name = if scale == 1 {
+            format!("icon_{base}x{base}.png")
+        } else {
+            format!("icon_{base}x{base}@2x.png")
+        };
+        img.save(dir.join(name))?;
+    }
+    Ok(())
+}
+
 /// The tray icon, drawn here so no image file has to ship: a dark rounded tile with a
 /// 3 × 2 grid of keys, one of them lit.
 pub fn icon_rgba(size: u32) -> Vec<u8> {

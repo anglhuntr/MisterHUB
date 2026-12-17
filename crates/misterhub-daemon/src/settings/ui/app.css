@@ -429,12 +429,15 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 }
 .card-foot .name { flex: 1; }
 /* A module's own settings: a button that reads as one against the dark card. */
-.card-foot .icon-btn {
-  width: 30px; height: 30px; color: #e8e8ee;
-  background: rgba(255, 255, 255, 0.09); border: 1px solid rgba(255, 255, 255, 0.14);
+.card-foot .foot-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; flex: none;
+  border-radius: 7px; cursor: pointer; color: #f0f0f4; font: 600 12.5px/1 var(--font);
+  background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.22);
 }
-.card-foot .icon-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
-.card-foot .icon-btn.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+.card-foot .foot-btn svg { width: 15px; height: 15px; }
+.card-foot .foot-btn:hover { background: rgba(255, 255, 255, 0.2); color: #fff; }
+.card-foot .foot-btn.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+.card-foot .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
 .dot.on { background: var(--good); box-shadow: 0 0 8px rgba(47, 212, 154, 0.7); }
 .away-note { color: var(--text-3); font-weight: 500; }

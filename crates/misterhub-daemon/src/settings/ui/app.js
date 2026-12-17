@@ -1774,7 +1774,9 @@ function card(kind, name, box, body, foot = []) {
 
 function footButton(name, title, sel) {
   const on = S.sel.t === sel.t && (sel.m === undefined || S.sel.m === sel.m);
-  return h('button', { class: `icon-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': sel.m || sel.t, onclick: () => pick(sel) }, icon(name));
+  // Named, not just an icon, so it's seen as the way into the module's own settings.
+  return h('button', { class: `foot-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': sel.m || sel.t, onclick: () => pick(sel) },
+    icon(name), h('span', null, name === 'light' ? 'Lighting' : 'Settings'));
 }
 
 const isSel = (t, k, v) => S.sel.t === t && (k === undefined || S.sel[k] === v);

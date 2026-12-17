@@ -112,6 +112,9 @@ struct Args {
     /// Stop cleanly after this many seconds (for testing).
     #[arg(long, value_name = "SECS")]
     exit_after: Option<u64>,
+    /// Write the app icon as a macOS .iconset folder, then exit (for packaging the Mac app).
+    #[arg(long, value_name = "DIR", hide = true)]
+    write_iconset: Option<PathBuf>,
     /// Open the settings window instead of running the service.
     #[arg(long)]
     settings: bool,
@@ -211,6 +214,9 @@ fn show_error(msg: &str) {
 }
 
 fn run(args: Args) -> anyhow::Result<()> {
+    if let Some(dir) = &args.write_iconset {
+        return tray::write_iconset(dir);
+    }
     if args.quit {
         // The exit code is the answer (for the installer): no message box either way.
         let gone = quit::ask(Duration::from_secs(20));

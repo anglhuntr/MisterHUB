@@ -14,6 +14,10 @@ app="$out/MisterHUB.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/MisterHUB" "$bin/misterhub-cli" "$app/Contents/MacOS/"
+# The app icon, drawn by MisterHUB itself (the tray icon's tile).
+"$bin/MisterHUB" --write-iconset "$out/MisterHUB.iconset"
+iconutil -c icns -o "$app/Contents/Resources/MisterHUB.icns" "$out/MisterHUB.iconset"
+rm -rf "$out/MisterHUB.iconset"
 # The licences of MisterHUB and of everything built into it.
 cp "$bin/THIRD-PARTY-NOTICES.txt" "$here/../LICENSE-MIT" "$here/../LICENSE-APACHE" "$app/Contents/Resources/"
 
@@ -27,6 +31,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleName</key><string>MisterHUB</string>
   <key>CFBundleDisplayName</key><string>MisterHUB</string>
   <key>CFBundleExecutable</key><string>MisterHUB</string>
+  <key>CFBundleIconFile</key><string>MisterHUB</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
