@@ -65,6 +65,8 @@ const ICONS = {
   light: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   press: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
   key: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
 };
@@ -97,7 +99,10 @@ const S = {
   path: '',
   version: '',
   p: 0,                    // profile being edited
-  sel: { t: 'profile' },   // what the panel shows
+  sel: { t: 'none' },      // what the panel shows
+  lib: { q: '', shut: new Set() }, // the action list: what's searched for, which groups are folded
+  dragAction: null,        // the action being dragged from the list
+  moreOpen: false,         // "More options" is open in the panel
   saved: '',               // finalDoc() as last saved or loaded
   undo: [], redo: [], lastTag: null, lastTime: 0,
   devices: null,           // [{kind, name, serial, slot}], null until known
@@ -606,24 +611,211 @@ function turnName(b) {
   return describeAction(t);
 }
 
+/* ------------------------------------------------------------------ the action list */
+
+/**
+ * Ready-made actions, as in Stream Deck's list. Each goes on a key (`action`, or a live reading
+ * as `show`) with a title, icon and colour, and on a knob, wheel or the dial (`turn`, and
+ * `press`, or `action` as the press).
+ */
+const LIBRARY = [
+  ['Media', [
+    { name: 'Play / pause', icon: 'play', label: 'Play', action: { media: 'play_pause' } },
+    { name: 'Next track', icon: 'next', label: 'Next', action: { media: 'next' } },
+    { name: 'Previous track', icon: 'previous', label: 'Back', action: { media: 'previous' } },
+    { name: 'Stop', icon: 'stop', action: { media: 'stop' } },
+    { name: 'Change track', icon: 'music', turn: { clockwise: { media: 'next' }, anticlockwise: { media: 'previous' } }, press: { media: 'play_pause' } },
+    { name: 'Skip ahead', icon: 'forward', label: '+10 s', action: { seek: 10 }, turn: { seek: 5 } },
+    { name: 'Skip back', icon: 'back', label: '−10 s', action: { seek: -10 } },
+  ]],
+  ['Sound', [
+    { name: 'Volume', icon: 'volume', turn: { volume: 2 }, press: { media: 'mute' } },
+    { name: 'Volume up', icon: 'volume', label: 'Vol +', action: { volume: 5 } },
+    { name: 'Volume down', icon: 'volume-low', label: 'Vol −', action: { volume: -5 } },
+    { name: 'Mute', icon: 'mute', action: { media: 'mute' }, looks: [{ when: 'muted', color: '#C62828' }] },
+    { name: 'App volume', icon: 'music', turn: { app_volume: 2 } },
+    { name: 'Microphone on / off', icon: 'mic', label: 'Mic', action: { mic: 'mute' }, looks: [{ when: 'mic_muted', icon: 'mic-off', color: '#C62828' }] },
+    { name: 'Microphone level', icon: 'mic', turn: { mic: 2 }, press: { mic: 'mute' } },
+    { name: 'Next speakers', icon: 'speaker', label: 'Speakers', action: { output: 'next' } },
+    { name: 'Next microphone', icon: 'headphones', label: 'Mic in', action: { input: 'next' } },
+  ]],
+  ['Windows', [
+    { name: 'Copy', icon: 'copy', action: { keys: 'ctrl+c' } },
+    { name: 'Paste', icon: 'paste', action: { keys: 'ctrl+v' } },
+    { name: 'Cut', icon: 'cut', action: { keys: 'ctrl+x' } },
+    { name: 'Undo', icon: 'undo', action: { keys: 'ctrl+z' } },
+    { name: 'Redo', icon: 'redo', action: { keys: 'ctrl+y' } },
+    { name: 'Undo / redo', icon: 'undo', turn: { clockwise: { keys: 'ctrl+y' }, anticlockwise: { keys: 'ctrl+z' } } },
+    { name: 'Screenshot', icon: 'screenshot', label: 'Snip', action: { keys: 'win+shift+s' } },
+    { name: 'Show desktop', icon: 'monitor', label: 'Desktop', action: { keys: 'win+d' } },
+    { name: 'Switch apps', icon: 'window', label: 'Switch', action: { keys: 'alt+tab' } },
+    { name: 'File Explorer', icon: 'folder', label: 'Files', action: { keys: 'win+e' } },
+    { name: 'Task Manager', icon: 'settings', label: 'Tasks', action: { keys: 'ctrl+shift+esc' } },
+    { name: 'Lock the PC', icon: 'lock', label: 'Lock', action: { run: ['rundll32.exe', 'user32.dll,LockWorkStation'] } },
+    { name: 'Scroll', icon: 'down', turn: { scroll: 1 } },
+    { name: 'Browser tabs', icon: 'web', turn: { clockwise: { keys: 'ctrl+tab' }, anticlockwise: { keys: 'ctrl+shift+tab' } } },
+    { name: 'Zoom', icon: 'zoom-in', turn: { clockwise: { keys: 'ctrl+=' }, anticlockwise: { keys: 'ctrl+-' } } },
+    { name: 'Monitor brightness', icon: 'brightness', label: 'Bright +', action: { brightness: 10 }, turn: { brightness: 5 } },
+    { name: 'Hub brightness', icon: 'light', label: 'Hub +', action: { hub_brightness: 10 }, turn: { hub_brightness: 5 } },
+  ]],
+  ['Open and type', [
+    { name: 'Open a program', icon: 'folder', label: 'App', action: { run: '' } },
+    { name: 'Open a website', icon: 'web', label: 'Web', action: { run: ['explorer.exe', 'https://'] } },
+    { name: 'Keyboard shortcut', icon: 'keyboard', label: '', action: { keys: '' } },
+    { name: 'Type text', icon: 'edit', label: 'Text', action: { text: '' } },
+    { name: 'Several steps', icon: 'code', label: 'Macro', action: { macro: [{ keys: '' }] } },
+    { name: 'Game hotkey', icon: 'game', label: 'Game', action: { game_keys: '' } },
+    { name: 'Timer', icon: 'stopwatch', label: '25 min', action: { timer: 25 } },
+    { name: 'Stop the timer', icon: 'stop', label: 'Stop', action: { timer: 'stop' } },
+  ]],
+];
+const LIVE_ICONS = {
+  clock: 'clock', volume: 'volume', app_volume: 'music', cpu: 'bolt', ram: 'bolt', gpu: 'monitor', now_playing: 'music',
+  mic: 'mic', timer: 'stopwatch', weather: 'cloud', cpu_temp: 'bolt', gpu_temp: 'bolt',
+};
+const ON_WHAT = { key: 'a key', dial: 'the dial', knob: 'a knob', wheel: 'a scroll wheel' };
+
+/** The list's groups, with the profiles, live readings and installed plugins of now. */
+function libraryGroups() {
+  const groups = [...LIBRARY];
+  const others = S.doc.profiles.filter((_, i) => i !== S.p);
+  if (others.length) {
+    groups.push(['Profiles', others.map((p) => ({ name: `Go to ${p.name}`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
+  }
+  groups.push(['Live tiles', LIVE.map(([n, name]) => ({ name, icon: LIVE_ICONS[n] || 'info', show: n }))]);
+  const plugins = (S.plugins?.plugins || []).flatMap((p) => p.actions
+    .filter((a) => a.keys || a.dials)
+    .map((a) => ({ name: a.name, plugin: a.uuid, keys: a.keys, dials: a.dials, img: a.icon, from: p.name })));
+  if (plugins.length) groups.push(['Plugins', plugins]);
+  return groups;
+}
+
+/** Whether action `a` from the list can go on a control of kind `t`. */
+function fits(a, t) {
+  if (a.plugin) return t === 'key' ? !!a.keys : (t === 'dial' || t === 'knob') && !!a.dials;
+  if (t === 'key') return !!(a.action || a.show);
+  if (t === 'wheel') return !!a.turn;
+  if (t === 'knob') return !!(a.turn || a.press || a.action);
+  if (t === 'dial') return !!(a.turn || a.press || a.action || a.show);
+  return false;
+}
+
+/** Put action `a` from the list on control `sel`, in place of what it did. */
+function applyAction(a, sel) {
+  if (!fits(a, sel.t)) {
+    toast(sel.t === 'wheel' ? 'Scroll wheels only roll: pick something that turns (↻).' : `“${a.name}” can’t go on ${ON_WHAT[sel.t]}.`);
+    return;
+  }
+  commit(() => {
+    const p = P();
+    if (sel.t === 'key') {
+      p.keys = (p.keys || []).filter((k) => k.key !== sel.i);
+      const k = { key: sel.i };
+      if (a.plugin) k.plugin = { action: a.plugin, id: newId() };
+      else if (a.show) k.show = a.show;
+      else {
+        k.action = clone(a.action);
+        const label = a.label ?? a.name;
+        if (label) k.label = label;
+        if (a.icon) k.icon = a.icon;
+        if (a.looks) k.looks = clone(a.looks);
+      }
+      if (a.color) k.color = a.color;
+      p.keys.push(k);
+      return;
+    }
+    let o;
+    if (sel.t === 'dial') o = (p.dial ||= {});
+    else if (sel.t === 'knob') o = ((p.knobs ||= {})[sel.pos] ||= {});
+    else o = ((p.wheels ||= {})[sel.side] ||= {});
+    if (a.plugin) {
+      for (const f of ['turn', 'press', 'hold', 'double', 'screen', 'zone']) delete o[f];
+      o.plugin = { action: a.plugin, id: newId() };
+      return;
+    }
+    delete o.plugin;
+    if (a.show) { o.screen = a.show; if (a.show !== 'clock') delete o.zone; return; }
+    if (a.turn) o.turn = clone(a.turn);
+    const press = a.press || (a.turn ? null : a.action);
+    if (press && sel.t !== 'wheel') o.press = clone(press);
+  }, { panel: true });
+  select(sel);
+}
+
+/** The list of actions on the right, to drag onto the hub or click. */
+function renderLibrary() {
+  const lib = $('#library');
+  if (!S.doc) { lib.replaceChildren(); return; }
+  if (!lib.querySelector('.lib-head')) {
+    const search = h('input', {
+      type: 'search', class: 'lib-search', placeholder: 'Search actions', 'aria-label': 'Search actions', spellcheck: 'false',
+      oninput: (e) => { S.lib.q = e.target.value; renderLibrary(); },
+    });
+    lib.replaceChildren(
+      h('div', { class: 'lib-head' }, h('h2', null, 'Actions'), h('div', { class: 'lib-find' }, icon('search'), search)),
+      h('div', { class: 'lib-list' }),
+      h('div', { class: 'lib-foot' }));
+    // A key dragged here is cleared.
+    lib.addEventListener('dragover', (e) => {
+      if (S.drag === null) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      lib.classList.add('clear-drop');
+    });
+    lib.addEventListener('dragleave', (e) => { if (!lib.contains(e.relatedTarget)) lib.classList.remove('clear-drop'); });
+    lib.addEventListener('drop', (e) => {
+      lib.classList.remove('clear-drop');
+      const i = S.drag;
+      if (i === null) return;
+      e.preventDefault();
+      S.drag = null;
+      clearKey(i);
+    });
+  }
+  const t = ['key', 'dial', 'knob', 'wheel'].includes(S.sel.t) ? S.sel.t : null;
+  const q = S.lib.q.trim().toLowerCase();
+  const groups = libraryGroups()
+    .map(([g, list]) => [g, q ? list.filter((a) => `${a.name} ${a.from || ''} ${g}`.toLowerCase().includes(q)) : list])
+    .filter(([, list]) => list.length);
+  const item = (a) => h('div', {
+    class: `lib-item${t && !fits(a, t) ? ' nope' : ''}`, draggable: 'true', tabindex: '0', role: 'button',
+    title: `${a.name}${a.from ? ` (${a.from})` : ''}: drag onto the hub${t ? `, or click to put it on the selected ${t === 'key' ? 'key' : t}` : ''}`,
+    ondragstart: (e) => {
+      S.dragAction = a;
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.setData('text/plain', a.name);
+      markTargets(a);
+    },
+    ondragend: () => { S.dragAction = null; markTargets(null); },
+    onclick: () => {
+      if (t) applyAction(a, S.sel);
+      else toast('Click a key, knob, wheel or the dial first, or drag this onto one.');
+    },
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } },
+  },
+  h('span', { class: 'lib-icon' }, a.img ? h('img', { src: a.img, alt: '' }) : (iconEl(a.icon) || a.name[0])),
+  h('span', { class: 'lib-name' }, a.name, a.from ? h('small', null, a.from) : null),
+  a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null);
+  lib.querySelector('.lib-list').replaceChildren(...(groups.length ? groups.map(([g, list]) => h('details', {
+    class: 'lib-group', open: q || !S.lib.shut.has(g),
+    ontoggle: (e) => { if (!q) { if (e.currentTarget.open) S.lib.shut.delete(g); else S.lib.shut.add(g); } },
+  }, h('summary', null, icon('chevron'), g, h('span', { class: 'n' }, list.length)), list.map(item)))
+    : [h('div', { class: 'lib-none' }, 'No action has that name.')]));
+  lib.querySelector('.lib-foot').textContent = t
+    ? `Click an action to put it on the selected ${t === 'key' ? 'key' : t}, or drag it anywhere on the hub. Dimmed ones don’t fit ${ON_WHAT[t]}.`
+    : 'Drag an action onto a key, knob, wheel or the dial. Drag a key here to clear it.';
+}
+
 /* ------------------------------------------------------------------ top bar */
 
 function renderTop() {
   syncTheme();
-  const nav = $('#profiles');
-  nav.replaceChildren(
-    ...S.doc.profiles.map((p, i) => h('button', {
-      class: `tab${i === S.p ? ' on' : ''}`,
-      title: i === S.p ? 'Profile settings' : `Edit ${p.name}`,
-      onclick: () => {
-        S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
-        if (i === S.p) select({ t: 'profile' });
-        else { S.p = i; renderAll(); showPicked(); }
-      },
-      ondblclick: () => { select({ t: 'profile' }); setTimeout(() => $('#profile-name')?.select(), 0); },
-    }, p.name || '(no name)', startProfileName() === p.name ? h('span', { class: 'star', title: 'Start-up profile' }, '★') : null)),
-    h('button', { class: 'tab add', title: 'Add a profile', onclick: (e) => addProfileMenu(e.currentTarget) }, icon('plus')),
-  );
+  const p = P();
+  $('#profiles').replaceChildren(h('button', {
+    class: 'profile-pick', title: 'Profiles', 'aria-haspopup': 'menu',
+    onclick: (e) => profileMenu(e.currentTarget),
+  }, h('span', { class: 'pp-label' }, 'Profile'), h('b', null, p.name || '(no name)'),
+  startProfileName() === p.name ? h('span', { class: 'star', title: 'MisterHUB starts in this profile' }, '★') : null, icon('chevron')));
   const d = dirty();
   const waiting = d && problems().length > 0;
   const st = $('#status');
@@ -634,6 +826,39 @@ function renderTop() {
   $('#redo').disabled = !S.redo.length;
 }
 
+/** Switch profiles, add, rename, delete, import and export them. */
+function profileMenu(anchor) {
+  const p = P();
+  showMenu(anchor, [
+    ...S.doc.profiles.map((q, i) => [`${i === S.p ? '✓' : ' '}  ${q.name || '(no name)'}${startProfileName() === q.name ? '  ★' : ''}`, () => {
+      S.hubProfile = null; // chosen here, so a switch on the hub that waited is stale
+      if (i !== S.p) { S.p = i; renderAll(); showPicked(); }
+    }, i === S.p ? 'current' : '']),
+    '-',
+    ['New profile…', () => newProfile(false)],
+    ['Ready-made profile…', () => readyProfile()],
+    [`Duplicate “${p.name}”`, () => newProfile(true)],
+    [`Rename “${p.name}”…`, () => renameAsk()],
+    ['Profile settings…', () => select({ t: 'profile' })],
+    S.doc.profiles.length > 1 ? [`Delete “${p.name}”…`, () => deleteProfile(), 'danger'] : null,
+    '-',
+    ['Import profiles…', () => importProfiles('importProfiles')],
+    S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
+    [`Export “${p.name}”…`, () => exportProfiles([p], p.name)],
+    S.doc.profiles.length > 1 ? ['Export all profiles…', () => exportProfiles(S.doc.profiles, 'MisterHUB profiles')] : null,
+  ].filter(Boolean));
+}
+
+async function renameAsk() {
+  const typed = await askText('Rename profile', 'Name', P().name);
+  if (typed === null) return;
+  const v = typed.trim();
+  if (v === P().name) return;
+  const problem = nameProblem(v, S.p);
+  if (problem) { toast(problem); return; }
+  renameProfile(P().name, v);
+  renderAll();
+}
 const startProfileName = () => S.doc.profile ?? S.doc.profiles[0]?.name;
 
 /* ------------------------------------------------------------------ the board */
@@ -939,9 +1164,58 @@ function renderStage() {
       onclick: () => pickTurn(turn),
     }, label)));
   stage.replaceChildren(board, turnButton, h('div', { class: 'stage-hint' },
-    off ? 'Modules below the base aren’t plugged into it. Click a key, knob, wheel or the dial to choose what it does.'
-      : 'Click a key, knob, wheel or the dial to choose what it does.'));
+    off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.'
+      : 'Drag an action onto a key, knob, wheel or the dial, or click one to change it.'));
   fitBoard();
+}
+
+/** The control a board element stands for, or null. */
+function targetOf(el) {
+  const k = el?.closest?.('[data-key]');
+  if (k) return { t: 'key', i: Number(k.dataset.key) };
+  const c = el?.closest?.('[data-ctl]');
+  if (!c) return null;
+  const [t, x] = c.dataset.ctl.split(':');
+  if (t === 'dial') return { t };
+  return t === 'knob' ? { t, pos: x } : { t: 'wheel', side: x };
+}
+const targetEl = (el) => el?.closest?.('[data-key], [data-ctl]');
+
+/** Light up where the action being dragged can go. */
+function markTargets(a) {
+  document.querySelectorAll('#stage [data-key], #stage [data-ctl]').forEach((el) => {
+    const tg = targetOf(el);
+    el.classList.toggle('can-drop', !!a && !!tg && fits(a, tg.t));
+    if (!a) el.classList.remove('drop');
+  });
+}
+
+{
+  // Actions dragged from the list onto the hub.
+  const stage = $('#stage');
+  stage.addEventListener('dragover', (e) => {
+    const a = S.dragAction;
+    const tg = targetOf(e.target);
+    if (!a || !tg || !fits(a, tg.t)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    const el = targetEl(e.target);
+    document.querySelectorAll('#stage .drop').forEach((x) => { if (x !== el) x.classList.remove('drop'); });
+    el.classList.add('drop');
+  });
+  stage.addEventListener('dragleave', (e) => {
+    const el = targetEl(e.target);
+    if (el && !el.contains(e.relatedTarget)) el.classList.remove('drop');
+  });
+  stage.addEventListener('drop', (e) => {
+    const a = S.dragAction;
+    const tg = targetOf(e.target);
+    if (!a || !tg) return;
+    e.preventDefault();
+    S.dragAction = null;
+    markTargets(null);
+    applyAction(a, tg);
+  });
 }
 
 function fitBoard() {
@@ -961,6 +1235,7 @@ function select(sel) {
   stopRecording();
   renderStage();
   renderPanel(true);
+  renderLibrary();
 }
 
 /* ------------------------------------------------------------------ panel widgets */
@@ -980,40 +1255,23 @@ const HEX = /^#?([0-9a-f]{6})$/i;
 
 /** A colour that may be left unset, in which case `inherit` shows what applies instead. */
 function colorField({ label, value, inherit, set, tag, clearable = true }) {
-  const shown = value || inherit || '#000000';
-  const fill = h('span', { class: 'fill', style: { background: shown } });
-  const text = h('input', {
-    type: 'text', class: 'mono', value: value || '', maxlength: 7, spellcheck: 'false',
-    placeholder: value ? '' : (inherit ? `${inherit.toUpperCase()} (default)` : 'Not set'),
-    onchange: (e) => {
-      const v = e.target.value.trim();
-      if (!v) { if (clearable) set(undefined, true); return; }
-      const m = HEX.exec(v);
-      if (!m) { e.target.classList.add('invalid'); return; }
-      set(`#${m[1].toUpperCase()}`, true);
-    },
-    oninput: (e) => e.target.classList.remove('invalid'),
-  });
+  const now = value?.toUpperCase();
+  const custom = !!now && !PRESETS.includes(now);
+  const dot = h('span', { class: 'fill', style: { background: custom ? now : null } });
   const picker = h('input', {
-    type: 'color', value: shown.length === 7 ? shown : '#000000', 'aria-label': `${label} colour`,
-    oninput: (e) => {
-      const v = e.target.value.toUpperCase();
-      fill.style.background = v;
-      text.value = v;
-      swatch.classList.remove('inherit');
-      set(v, false, tag);
-    },
+    type: 'color', value: (now || inherit || '#000000').slice(0, 7).toLowerCase(), 'aria-label': `${label}: any colour`,
+    oninput: (e) => { const v = e.target.value.toUpperCase(); dot.style.background = v; set(v, false, tag); },
     onchange: () => renderPanel(),
   });
-  const swatch = h('label', { class: `swatch${value ? '' : ' inherit'}`, title: 'Pick a colour' }, fill, picker);
-  return field(label,
-    h('div', { class: 'color' }, swatch, text,
-      clearable && value ? h('button', { class: 'icon-btn', title: 'Use the default', 'aria-label': 'Use the default', onclick: () => set(undefined, true) }, icon('x')) : null),
-    h('div', { class: 'presets' }, PRESETS.map((c) => h('button', {
-      style: { background: c }, title: c, 'aria-label': c, onclick: () => set(c, true),
-    }))));
+  const pick = (on, c) => ({ role: 'radio', 'aria-checked': String(on), class: `sw${on ? ' on' : ''}`, title: c, 'aria-label': c });
+  return field(label, h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': label },
+    clearable ? h('button', {
+      ...pick(!now, inherit ? `Default (${inherit.toUpperCase()})` : 'None'),
+      class: `sw none${now ? '' : ' on'}`, style: { '--c': inherit || 'transparent' }, onclick: () => set(undefined, true),
+    }) : null,
+    PRESETS.map((c) => h('button', { ...pick(now === c, c), style: { background: c }, onclick: () => set(c, true) })),
+    h('label', { class: `sw custom${custom ? ' on' : ''}`, title: custom ? `${now}: pick another` : 'Any colour…' }, dot, picker)));
 }
-
 /** 0..100, optionally unset (then `def` applies). */
 function levelField({ label, value, def, set, tag, clearable = true }) {
   const shown = value ?? def;
@@ -1307,31 +1565,6 @@ function macroEditor({ get, set, tag }) {
     hint('The steps run one after another. A wait pauses before the next step.'));
 }
 
-/** Press, hold and double-press editors for something that can be pressed. */
-function pressEditors({ id, get, set, press = 'action' }) {
-  const b = get() || {};
-  const fancy = b.hold || b.double;
-  return [
-    actionEditor({
-      caption: fancy ? 'Short press' : 'When pressed', captionIcon: 'press', tag: `${id}:${press}`,
-      get: () => get()?.[press], set: (a, s, t) => set(press, a, s, t),
-    }),
-    actionEditor({
-      caption: 'When held', captionIcon: 'press', tag: `${id}:hold`,
-      get: () => get()?.hold, set: (a, s, t) => set('hold', a, s, t),
-    }),
-    actionEditor({
-      caption: 'When pressed twice', captionIcon: 'press', tag: `${id}:double`,
-      get: () => get()?.double, set: (a, s, t) => set('double', a, s, t),
-    }),
-    hint(fancy
-      ? (b.double
-        ? 'A short press now waits a moment to see if a second one follows. The times are under General.'
-        : 'A short press now acts when you let go. The hold time is under General.')
-      : 'With nothing held or pressed twice, a press acts the moment it goes down.'),
-  ];
-}
-
 function isSplit(turn) { return !!turn && (turn.clockwise !== undefined || turn.anticlockwise !== undefined); }
 
 function flip(a) {
@@ -1405,6 +1638,9 @@ function panelHead(title, sub, extra) {
 
 /* ------------------------------------------------------------------ panels */
 
+/** What opens as a sheet over the hub, like a settings window, rather than under it. */
+const SHEETS = [['profile', 'This profile'], ['lighting', 'Lighting'], ['general', 'General'], ['plugins', 'Plugins']];
+
 function renderPanel(reset = false) {
   const panel = $('#panel');
   if (!S.doc) return;
@@ -1420,10 +1656,38 @@ function renderPanel(reset = false) {
     case 'lighting': kids = lightingPanel(); break;
     case 'general': kids = generalPanel(); break;
     case 'plugins': kids = pluginsPanel(); break;
-    default: kids = profilePanel();
+    case 'profile': kids = profilePanel(); break;
+    default: kids = emptyPanel();
+  }
+  const sheet = SHEETS.some(([t]) => t === sel.t);
+  if (document.body.classList.contains('sheet') !== sheet) {
+    document.body.classList.toggle('sheet', sheet);
+    fitBoard();
+  }
+  if (sheet) {
+    kids = [h('div', { class: 'sheet-tabs', role: 'tablist' },
+      SHEETS.map(([t, label]) => h('button', {
+        role: 'tab', 'aria-selected': String(t === sel.t), class: t === sel.t ? 'on' : '',
+        onclick: () => { select({ t }); if (t === 'plugins') loadPlugins(); },
+      }, label)),
+      h('button', { class: 'btn small sheet-done', onclick: () => select({ t: 'none' }) }, 'Done')), kids];
   }
   panel.replaceChildren(...[kids].flat(Infinity).filter(Boolean));
   panel.scrollTop = reset ? 0 : top;
+}
+
+function emptyPanel() {
+  return h('div', { class: 'empty-panel' },
+    h('div', { class: 'big' }, 'Drag an action from the list on the right onto a key, knob, wheel or the dial.'),
+    h('div', null, 'Or click one on the hub to change it. Drag a key onto another to swap them, or onto the list to clear it.'));
+}
+
+/** Settings most people never need, folded away. */
+function moreOptions(kids) {
+  const list = [kids].flat(Infinity).filter(Boolean);
+  if (!list.length) return null;
+  return h('details', { class: 'more-opts', open: S.moreOpen, ontoggle: (e) => { S.moreOpen = e.currentTarget.open; } },
+    h('summary', null, 'More options'), h('div', { class: 'more-grid' }, list));
 }
 
 /** A key with a plugin action on the picture of the hub: the action's picture and title. */
@@ -1443,73 +1707,104 @@ function keyPanel(i) {
   const bg = k.color || pad.key_color || '#000000';
   const fg = k.text_color || pad.text_color || '#FFFFFF';
   const pf = faceParts(k);
+  const live = liveOf(k.show);
   const preview = h('div', {
     class: `key key-preview${k.show ? '' : pf.cls}`,
     style: { backgroundColor: bg, color: fg, backgroundImage: k.image ? cssUrl(k.image) : null, ...(k.show ? {} : pf.style || {}) },
-  }, k.show ? null : pf.kids);
-  const row = Math.floor(i / 5) + 1;
-  const col = (i % 5) + 1;
-  return [
-    panelHead(`Key ${i + 1}`, `Row ${row}, column ${col}`, k.plugin ? h('div', { class: 'key key-preview' }, pluginKeyFace(k.plugin)) : preview),
-    section('What it does',
-      pluginChooser({
-        obj: () => keyOf(P(), i), ensure: () => keyEnsure(P(), i), forKeys: true,
-        clear: (x) => { delete x.action; delete x.hold; delete x.double; delete x.show; },
-      }),
-      k.plugin ? null : pressEditors({
-        id: `key${i}`, get: () => keyOf(P(), i),
-        set: (field, a, structural, tag) => edit((kk) => setOrDel(kk, field, a), structural, tag),
-      })),
-    k.plugin ? null : section('Face',
-      field('Shows', seg([['label', 'Label and picture'], ['live', 'Live reading']], k.show ? 'live' : 'label',
-        (m) => edit((kk) => setOrDel(kk, 'show', m === 'live' ? (kk.show || 'clock') : undefined)))),
-      k.show ? liveField(liveOf(k.show)?.[0] ?? 'clock', (v) => edit((kk) => { kk.show = v; if (v !== 'clock') delete kk.zone; }),
-        k.zone, (z) => edit((kk) => setOrDel(kk, 'zone', z))) : null,
-      k.show && k.zone ? field('Place name', h('input', {
+  }, k.show ? h('span', { class: 'label live' }, liveKeyKids(live?.[0] ?? 'clock', k.zone, k.label)) : pf.kids);
+  const what = k.plugin ? (pluginAction(k.plugin.action)?.action.name || 'A plugin action')
+    : live ? `Shows ${live[1].toLowerCase()}`
+      : k.action ? describeAction(k.action) : 'Nothing yet: drag an action here from the list';
+  const head = h('div', { class: 'p-head' },
+    k.plugin ? h('div', { class: 'key key-preview' }, pluginKeyFace(k.plugin)) : preview,
+    h('div', { class: 't' }, h('h2', { class: 'p-title' }, `Key ${i + 1}`), h('div', { class: 'p-sub' }, what)),
+    keyOf(p, i) ? h('button', { class: 'btn small', title: 'Clear this key', onclick: () => clearKey(i) }, 'Clear') : null);
+  const plugin = section('Plugin', pluginChooser({
+    obj: () => keyOf(P(), i), ensure: () => keyEnsure(P(), i), forKeys: true,
+    clear: (x) => { delete x.action; delete x.hold; delete x.double; delete x.show; },
+  }));
+  const look = k.plugin ? null : live
+    ? section('Live tile',
+      liveField(live[0], (v) => edit((kk) => { kk.show = v; if (v !== 'clock') delete kk.zone; }),
+        k.zone, (z) => edit((kk) => setOrDel(kk, 'zone', z))),
+      k.zone ? field('Place name', h('input', {
         type: 'text', value: k.label || '', placeholder: k.zone.replace(/ Standard Time$/, ''), 'aria-label': 'Place name',
         oninput: (e) => edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`),
       })) : null,
-      k.show ? null : field('Label', h('textarea', {
-        rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Label',
-        oninput: (e) => {
-          edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`);
-          preview.replaceChildren(...faceParts({ ...k, label: e.target.value }).kids.filter(Boolean));
-        },
-      }), hint('Press Enter for a second line.')),
-      k.show ? null : field('Label position', seg([['auto', 'Auto'], ['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']],
-        k.label_position || 'auto', (v) => edit((kk) => setOrDel(kk, 'label_position', v === 'auto' ? undefined : v))),
-      k.label_position ? null : hint(k.icon ? 'Auto puts it under the icon.' : 'Auto puts it in the middle.')),
-      k.show ? null : field('Label size', h('select', {
-        'aria-label': 'Label size',
-        onchange: (e) => edit((kk) => setOrDel(kk, 'label_size', e.target.value ? Number(e.target.value) : undefined)),
-      }, [['', 'As large as fits'], ...LABEL_SIZES.map((n) => [String(n), `${n} px`])].map(([v, l]) => h('option', { value: v, selected: String(k.label_size ?? '') === v }, l))),
-      hint('The key is 72 px across. A label too long for its size is drawn smaller.')),
-      k.show ? null : iconField({ value: k.icon, set: (v) => edit((kk) => setOrDel(kk, 'icon', v)) }),
-      k.show || !k.icon ? null : colorField({
-        label: 'Icon colour', value: k.icon_color, inherit: fg, tag: `key${i}:icon`,
-        set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'icon_color', v), structural, tag),
-      }),
       colorField({
         label: 'Background', value: k.color, inherit: pad.key_color || '#000000', tag: `key${i}:color`,
         set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'color', v), structural, tag),
       }),
+      h('button', { class: 'btn small', onclick: () => edit((kk) => { delete kk.show; delete kk.zone; }) }, 'Show a title instead'))
+    : section('Look',
+      field('Title', h('textarea', {
+        rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Title',
+        oninput: (e) => {
+          edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`);
+          preview.replaceChildren(...faceParts({ ...k, label: e.target.value }).kids.filter(Boolean));
+        },
+      })),
+      iconField({ value: k.icon, set: (v) => edit((kk) => setOrDel(kk, 'icon', v)) }),
       colorField({
-        label: 'Text colour', value: k.text_color, inherit: pad.text_color || '#FFFFFF', tag: `key${i}:text`,
-        set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'text_color', v), structural, tag),
-      }),
-      k.show ? null : imageField({ label: 'Picture', value: k.image, set: (v) => edit((kk) => setOrDel(kk, 'image', v)) }),
-      k.show || !k.image ? null : field(null, seg([['fill', 'Fill the key'], ['fit', 'Whole picture']], k.image_fit || 'fill',
-        (v) => edit((kk) => setOrDel(kk, 'image_fit', v === 'fill' ? undefined : v)))),
-      k.show ? null : hint('A GIF plays on the key.'),
-    ),
-    k.plugin || k.show ? null : toggleSection(i, k, bg, fg, edit),
-    k.plugin || k.show ? null : looksSection(i, k, bg, fg, edit),
-    keyOf(p, i) ? h('button', {
-      class: 'btn danger', onclick: () => commit(() => { const pp = P(); pp.keys = (pp.keys || []).filter((x) => x.key !== i); }, { panel: true }),
-    }, 'Clear this key') : null,
+        label: 'Background', value: k.color, inherit: pad.key_color || '#000000', tag: `key${i}:color`,
+        set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'color', v), structural, tag),
+      }));
+  const action = k.plugin ? plugin : section('When pressed', actionEditor({
+    caption: null, tag: `key${i}:action`,
+    get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => setOrDel(kk, 'action', a), s, t),
+  }));
+  return [
+    head, look, action,
+    moreOptions([
+      k.plugin ? null : section('Hold and press twice', holdEditors({
+        id: `key${i}`, get: () => keyOf(P(), i),
+        set: (f, a, s, t) => edit((kk) => setOrDel(kk, f, a), s, t),
+      })),
+      k.plugin || k.show ? null : section('Title and picture',
+        field('Title position', seg([['auto', 'Auto'], ['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']],
+          k.label_position || 'auto', (v) => edit((kk) => setOrDel(kk, 'label_position', v === 'auto' ? undefined : v)))),
+        field('Title size', h('select', {
+          'aria-label': 'Title size',
+          onchange: (e) => edit((kk) => setOrDel(kk, 'label_size', e.target.value ? Number(e.target.value) : undefined)),
+        }, [['', 'As large as fits'], ...LABEL_SIZES.map((n) => [String(n), `${n} px`])].map(([v, l]) => h('option', { value: v, selected: String(k.label_size ?? '') === v }, l))),
+        hint('Press Enter in the title for a second line. The key is 72 px across.')),
+        colorField({
+          label: 'Text colour', value: k.text_color, inherit: pad.text_color || '#FFFFFF', tag: `key${i}:text`,
+          set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'text_color', v), structural, tag),
+        }),
+        k.icon ? colorField({
+          label: 'Icon colour', value: k.icon_color, inherit: fg, tag: `key${i}:icon`,
+          set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'icon_color', v), structural, tag),
+        }) : null,
+        imageField({ label: 'Picture', value: k.image, set: (v) => edit((kk) => setOrDel(kk, 'image', v)) }),
+        k.image ? field(null, seg([['fill', 'Fill the key'], ['fit', 'Whole picture']], k.image_fit || 'fill',
+          (v) => edit((kk) => setOrDel(kk, 'image_fit', v === 'fill' ? undefined : v)))) : null,
+        hint('A GIF plays on the key.')),
+      k.plugin || k.show ? null : toggleSection(i, k, bg, fg, edit),
+      k.plugin || k.show ? null : looksSection(i, k, bg, fg, edit),
+      k.plugin ? null : plugin,
+    ]),
   ];
 }
 
+/** Hold and press-twice editors for something that can be pressed. */
+function holdEditors({ id, get, set }) {
+  const b = get() || {};
+  return [
+    actionEditor({
+      caption: 'When held', captionIcon: 'press', tag: `${id}:hold`,
+      get: () => get()?.hold, set: (a, s, t) => set('hold', a, s, t),
+    }),
+    actionEditor({
+      caption: 'When pressed twice', captionIcon: 'press', tag: `${id}:double`,
+      get: () => get()?.double, set: (a, s, t) => set('double', a, s, t),
+    }),
+    hint(b.double
+      ? 'A short press now waits a moment to see if a second one follows. The times are under Settings › General.'
+      : b.hold ? 'A short press now acts when you let go. The hold time is under Settings › General.'
+        : 'With nothing held or pressed twice, a press acts the moment it goes down.'),
+  ];
+}
 /** A key's second state, which makes it a toggle key. */
 function toggleSection(i, k, bg, fg, edit) {
   const t = k.toggle;
@@ -1845,19 +2140,19 @@ function dialPanel() {
   const dial = P().dial || {};
   const edit = (fn, structural = true, tag = null) => commit(() => { const p = P(); p.dial ||= {}; fn(p.dial); }, { panel: structural, tag });
   const screenKind = !dial.screen ? 'own' : (liveOf(dial.screen) ? 'live' : 'image');
+  const plugin = section('Plugin', pluginChooser({
+    obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; }, forKeys: false,
+    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; },
+  }), dial.plugin ? hint('The plugin gets the turns and presses, and draws the screen.') : null);
   return [
     panelHead('Dial', `Round screen, turn and press · profile ${P().name}`),
-    section('What it does', pluginChooser({
-      obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; }, forKeys: false,
-      clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; },
-    }), dial.plugin ? hint('The plugin gets the turns and presses, and draws the screen.') : null),
+    dial.plugin ? plugin : null,
     dial.plugin ? null : section('Turn', turnEditor({
       id: 'dial', obj: () => P().dial, ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
       labels: ['Clockwise', 'Anticlockwise'],
     })),
-    dial.plugin ? null : section('Press', pressEditors({
-      id: 'dial', press: 'press', get: () => P().dial,
-      set: (field, a, s, t) => edit((o) => setOrDel(o, field, a), s, t),
+    dial.plugin ? null : section('Press', actionEditor({
+      caption: null, tag: 'dial:press', get: () => P().dial?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Screen',
       dial.plugin ? null : field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
@@ -1870,6 +2165,10 @@ function dialPanel() {
         dial.zone, (z) => edit((o) => setOrDel(o, 'zone', z))) : null,
       screenKind === 'image' && !dial.plugin ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
       levelField({ label: 'Brightness', value: dial.backlight, def: 'unchanged', tag: 'dial:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) })),
+    moreOptions([
+      dial.plugin ? null : section('Hold and press twice', holdEditors({ id: 'dial', get: () => P().dial, set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
+      dial.plugin ? null : plugin,
+    ]),
   ];
 }
 
@@ -1878,16 +2177,16 @@ function knobPanel(pos) {
   const knob = P().knobs?.[pos] || {};
   const edit = (fn, structural = true, tag = null) => commit(() => fn(ensure()), { panel: structural, tag });
   const l = lightFor(P(), 'knobs');
+  const plugin = section('Plugin', pluginChooser({
+    obj: () => P().knobs?.[pos], ensure, forKeys: false,
+    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; },
+  }), knob.plugin ? hint('The plugin gets the turns and presses. Knobs have no screen, so it can’t show anything here.') : null);
   return [
     panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
-    section('What it does', pluginChooser({
-      obj: () => P().knobs?.[pos], ensure, forKeys: false,
-      clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; },
-    }), knob.plugin ? hint('The plugin gets the turns and presses. Knobs have no screen, so it can’t show anything here.') : null),
+    knob.plugin ? plugin : null,
     knob.plugin ? null : section('Turn', turnEditor({ id: `knob:${pos}`, obj: () => P().knobs?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
-    knob.plugin ? null : section('Press', pressEditors({
-      id: `knob:${pos}`, press: 'press', get: () => P().knobs?.[pos],
-      set: (field, a, s, t) => edit((o) => setOrDel(o, field, a), s, t),
+    knob.plugin ? null : section('Press', actionEditor({
+      caption: null, tag: `knob:${pos}:press`, get: () => P().knobs?.[pos]?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Light',
       colorField({
@@ -1896,6 +2195,10 @@ function knobPanel(pos) {
       }),
       hint('Over the knob lighting colour. Effect and brightness are under lighting.'),
       h('button', { class: 'btn small', style: { marginTop: '10px' }, onclick: () => select({ t: 'lighting', m: 'knobs' }) }, icon('light'), ' Knob lighting')),
+    moreOptions([
+      knob.plugin ? null : section('Hold and press twice', holdEditors({ id: `knob:${pos}`, get: () => P().knobs?.[pos], set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
+      knob.plugin ? null : plugin,
+    ]),
   ];
 }
 
@@ -2459,7 +2762,7 @@ async function readyProfile() {
     d.profiles.push(made);
     S.p = d.profiles.length - 1;
   }, { panel: true });
-  S.sel = { t: 'profile' };
+  S.sel = { t: 'none' };
   renderAll();
   showPicked();
   toast(`Added “${P().name}”. Change any key by clicking it.`);
@@ -2495,22 +2798,9 @@ async function deleteProfile() {
     });
     S.p = Math.max(0, S.p - 1);
   }, { panel: true });
-  S.sel = { t: 'profile' };
+  S.sel = { t: 'none' };
   renderAll();
   showPicked();
-}
-
-function addProfileMenu(anchor) {
-  showMenu(anchor, [
-    ['New profile', () => newProfile(false)],
-    ['Ready-made profile…', () => readyProfile()],
-    [`Duplicate “${P().name}”`, () => newProfile(true)],
-    '-',
-    ['Import profiles…', () => importProfiles('importProfiles')],
-    S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
-    [`Export “${P().name}”…`, () => exportProfiles([P()], P().name)],
-    S.doc.profiles.length > 1 ? ['Export all profiles…', () => exportProfiles(S.doc.profiles, 'MisterHUB profiles')] : null,
-  ].filter(Boolean));
 }
 
 /**
@@ -2532,7 +2822,7 @@ async function importProfiles(call) {
       d.profiles.push(...added);
       S.p = d.profiles.length - added.length;
     }, { panel: true });
-    S.sel = { t: 'profile' };
+    S.sel = { t: 'none' };
     renderAll();
     showPicked();
   }
@@ -2784,6 +3074,7 @@ function renderAll() {
   renderTop();
   renderStage();
   renderPanel(true);
+  renderLibrary();
 }
 
 function renderFatal(message) {
@@ -2796,6 +3087,7 @@ function renderFatal(message) {
       h('button', { class: 'btn', onclick: () => MH.call('openConfig') }, 'Open in Notepad'),
       h('button', { class: 'btn primary', onclick: () => load() }, 'Try again'))));
   $('#panel').replaceChildren();
+  $('#library').replaceChildren();
 }
 
 async function load() {
@@ -2822,7 +3114,7 @@ async function load() {
   const want = r.startProfile ?? S.doc.profile;
   const i = S.doc.profiles.findIndex((p) => p.name === want);
   S.p = i >= 0 ? i : 0;
-  if (S.sel.t === 'key' || S.sel.t === 'general' || S.sel.t === 'lighting') { /* keep */ } else S.sel = { t: 'profile' };
+  if (['key', 'dial', 'knob', 'wheel', 'general', 'lighting'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   if (!r.problem) MH.call('notice').then((t) => { if (t) banner(t, 'info'); }).catch(() => {});
@@ -2844,13 +3136,37 @@ async function pollDevices() {
 $('#undo').append(icon('undo'));
 $('#redo').append(icon('redo'));
 $('#more').append(icon('more'));
+$('#prefs').append(icon('gear'));
+$('#prefs').addEventListener('click', () => select({ t: S.sel.t === 'general' ? 'none' : 'general' }));
+{
+  // The panel under the hub is as tall as it was last dragged to.
+  const body = document.body;
+  try { const saved = Number(localStorage.getItem('mh.panel')); if (saved) body.style.setProperty('--panel-h', `${saved}px`); } catch { /* no storage */ }
+  $('#grip').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const y0 = e.clientY;
+    const h0 = $('#panel').offsetHeight;
+    const move = (ev) => {
+      body.style.setProperty('--panel-h', `${Math.max(150, Math.min(window.innerHeight - 250, h0 + y0 - ev.clientY))}px`);
+      fitBoard();
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      try { localStorage.setItem('mh.panel', String($('#panel').offsetHeight)); } catch { /* no storage */ }
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  });
+}
 $('#undo').addEventListener('click', () => undo(true));
 $('#redo').addEventListener('click', () => undo(false));
 $('#save').addEventListener('click', () => save());
 $('#more').addEventListener('click', (e) => showMenu(e.currentTarget, [
-  ['General settings', () => select({ t: 'general' })],
+  ['Settings', () => select({ t: 'general' })],
   ['Lighting', () => select({ t: 'lighting' })],
   ['Plugins', () => { select({ t: 'plugins' }); loadPlugins(); }],
+  ['This profile', () => select({ t: 'profile' })],
   '-',
   ['Open config.toml in Notepad', () => MH.call('openConfig')],
   ['Reload from file', () => reloadFromFile()],

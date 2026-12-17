@@ -192,18 +192,104 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .banner.info { background: rgba(245, 176, 49, 0.1); border-color: rgba(245, 176, 49, 0.35); color: var(--warn-text); }
 
 /* ---------- layout ---------- */
+/* The hub, with what's selected on it in a panel underneath; the list of actions on the right.
+   Settings (General, Lighting, Plugins, the profile) cover the hub, as a sheet, while open. */
 .main { flex: 1; display: flex; min-height: 0; }
+.work { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .stage {
-  flex: 1; position: relative; overflow: hidden;
+  flex: 1; min-height: 150px; position: relative; overflow: hidden;
   background:
     radial-gradient(1000px 600px at 50% 45%, var(--stage-glow) 0%, transparent 70%),
     var(--bg);
 }
 .panel {
-  width: 380px; flex: none; overflow-y: auto;
-  border-left: 1px solid var(--line); background: var(--bg-2);
-  padding: 20px 20px 40px;
+  height: var(--panel-h, min(310px, 40vh)); flex: none; overflow-y: auto; position: relative;
+  border-top: 1px solid var(--line); background: var(--bg-2);
+  padding: 16px 22px 32px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 30px; align-content: start;
 }
+.panel > .p-head, .panel > .more-opts, .panel > .sheet-tabs, .panel > .empty-panel, .panel > .row, .panel > .btn { grid-column: 1 / -1; }
+.grip { height: 7px; margin-bottom: -4px; flex: none; position: relative; z-index: 4; cursor: ns-resize; }
+.grip:hover { background: var(--accent-soft); }
+body.sheet .stage, body.sheet .grip { display: none; }
+body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
+.sheet-tabs {
+  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 4px;
+  margin: 0 -22px 18px; padding: 12px 22px; background: var(--bg-2); border-bottom: 1px solid var(--line);
+}
+.sheet-tabs button:not(.btn) { height: 30px; padding: 0 14px; border: 0; border-radius: 15px; background: none; color: var(--text-2); cursor: pointer; }
+.sheet-tabs button:not(.btn):hover { color: var(--text); background: var(--hover-soft); }
+.sheet-tabs button.on { background: var(--accent-soft); color: var(--text); }
+.sheet-tabs .sheet-done { margin-left: auto; }
+.empty-panel { text-align: center; color: var(--text-3); padding: 34px 20px; }
+.empty-panel .big { color: var(--text-2); font-size: 15px; margin-bottom: 6px; }
+.more-opts { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 2px; }
+.more-opts > summary { cursor: pointer; padding: 6px 0 12px; color: var(--text-2); font-weight: 600; font-size: 12.5px; width: max-content; }
+.more-opts > summary:hover { color: var(--text); }
+.more-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 30px; }
+
+/* ---------- the profile dropdown ---------- */
+.profile-pick {
+  display: flex; align-items: center; gap: 8px; height: 34px; max-width: 340px; padding: 0 10px 0 12px;
+  border: 1px solid var(--line-2); border-radius: 8px; background: var(--card); cursor: pointer;
+}
+.profile-pick:hover { border-color: var(--hover-line); background: var(--hover-bg); }
+.profile-pick .pp-label { color: var(--text-3); font-size: 12px; }
+.profile-pick b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.profile-pick .star { color: var(--accent); font-size: 11px; }
+.profile-pick svg { width: 16px; height: 16px; color: var(--text-2); flex: none; }
+#menu button.current { font-weight: 600; }
+#menu button.danger { color: var(--bad); }
+
+/* ---------- the list of actions ---------- */
+.library { width: clamp(240px, 24vw, 300px); flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg-2); }
+.lib-head { padding: 14px 14px 10px; border-bottom: 1px solid var(--line); }
+.lib-head h2 { margin: 0 0 10px; font-size: 12px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); }
+.lib-find { position: relative; }
+.lib-find svg { position: absolute; left: 9px; top: 8px; width: 16px; height: 16px; color: var(--text-3); pointer-events: none; }
+.lib-search {
+  width: 100%; height: 32px; padding: 0 10px 0 32px; border-radius: 8px;
+  border: 1px solid var(--line-2); background: var(--field); outline: none;
+}
+.lib-search:focus { border-color: var(--accent); }
+.lib-list { flex: 1; overflow-y: auto; padding: 4px 8px 14px; }
+.lib-group > summary {
+  display: flex; align-items: center; gap: 6px; padding: 10px 6px 6px; list-style: none; cursor: pointer;
+  font-size: 12px; font-weight: 650; color: var(--text-2);
+}
+.lib-group > summary::-webkit-details-marker { display: none; }
+.lib-group > summary svg { width: 14px; height: 14px; transition: transform 0.15s; }
+.lib-group:not([open]) > summary svg { transform: rotate(-90deg); }
+.lib-group > summary .n { margin-left: auto; font-weight: 500; color: var(--text-3); }
+.lib-item { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 8px; cursor: grab; }
+.lib-item:hover, .lib-item:focus-visible { background: var(--hover-soft); outline: none; }
+.lib-item:active { cursor: grabbing; }
+.lib-item.nope { opacity: 0.35; }
+.lib-icon {
+  width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 8px;
+  background: linear-gradient(160deg, #2a2a31, #17171b); color: #fff; font-size: 15px; font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.lib-icon .icon-glyph { font-size: 17px; line-height: 1; }
+.lib-icon img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.lib-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-name small { display: block; font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.lib-turn { color: var(--text-3); font-size: 14px; }
+.lib-none { padding: 20px 8px; color: var(--text-3); text-align: center; }
+.lib-foot { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 11.5px; line-height: 1.4; color: var(--text-3); }
+.library.clear-drop { box-shadow: inset 0 0 0 2px var(--bad); }
+.library.clear-drop .lib-foot { color: var(--bad); }
+
+/* ---------- colours: one click ---------- */
+.swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.sw { position: relative; width: 24px; height: 24px; flex: none; padding: 0; border-radius: 50%; border: 1px solid var(--swatch-line); cursor: pointer; overflow: hidden; }
+.sw:hover { transform: scale(1.12); }
+.sw.on { overflow: visible; box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--accent); }
+.sw.none { background: var(--c); overflow: hidden; }
+.sw.none::after { content: ""; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--bad); transform: rotate(45deg); }
+.sw.custom { background: conic-gradient(#ff3b30, #ffcc00, #34c759, #00c7be, #1e88e5, #b05cf0, #ff2d96, #ff3b30); }
+.sw.custom .fill { position: absolute; inset: 5px; border-radius: 50%; }
+.sw.custom input { position: absolute; inset: -10px; width: 44px; height: 44px; padding: 0; border: 0; opacity: 0; cursor: pointer; }
 
 /* ---------- the board of modules ---------- */
 .board { position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
@@ -554,3 +640,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .key.mini { width: auto; height: auto; aspect-ratio: 1; border-radius: 4px; font-size: 7px; }
 .key.mini .label.live { color: var(--text-2); }
 .ready-text p { margin: 4px 0 0; color: var(--text-2); font-size: 12.5px; }
+
+/* Where an action being dragged from the list can go, and where it would land. */
+.key.can-drop, .dial-ring.can-drop, .knob.can-drop, .wheel.can-drop { outline: 1px solid rgba(176, 92, 240, 0.7); outline-offset: 2px; }
+.key.drop, .dial-ring.drop, .knob.drop, .wheel.drop { outline: 2px dashed var(--accent); outline-offset: 3px; }

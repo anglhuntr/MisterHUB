@@ -8,19 +8,24 @@
 <body>
 <header class="top">
   <div class="brand"><span class="logo" aria-hidden="true"></span><span>MisterHUB</span></div>
-  <nav id="profiles" class="profiles" aria-label="Profiles"></nav>
+  <nav id="profiles" class="profiles" aria-label="Profile"></nav>
   <div class="top-actions">
     <span id="status" class="status" role="status"></span>
     <button id="undo" class="icon-btn" title="Undo (Ctrl+Z)" aria-label="Undo"></button>
     <button id="redo" class="icon-btn" title="Redo (Ctrl+Y)" aria-label="Redo"></button>
+    <button id="prefs" class="icon-btn" title="Settings" aria-label="Settings"></button>
     <button id="more" class="icon-btn" title="More" aria-label="More" aria-haspopup="menu"></button>
     <button id="save" class="btn primary" title="Save (Ctrl+S)">Save</button>
   </div>
 </header>
 <div id="banner" class="banner" hidden></div>
 <main class="main">
-  <section id="stage" class="stage" aria-label="Your MasterHUB"></section>
-  <aside id="panel" class="panel" aria-label="Settings for the selected control"></aside>
+  <div class="work">
+    <section id="stage" class="stage" aria-label="Your MasterHUB"></section>
+    <div id="grip" class="grip" title="Drag to resize" aria-hidden="true"></div>
+    <section id="panel" class="panel" aria-label="Settings for the selected control"></section>
+  </div>
+  <aside id="library" class="library" aria-label="Actions"></aside>
 </main>
 <div id="menu" class="menu" role="menu" hidden></div>
 <div id="modal" class="modal-back" hidden></div>
