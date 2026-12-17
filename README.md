@@ -25,7 +25,7 @@ This is an independent interoperability implementation written from the protocol
 | Import from MasterHUB (`.mhz` and its own profiles), export, backups | tested on hardware |
 | Key looks: icons (system and Tabler), label position and size, GIFs, looks that follow what's going on | tested on hardware |
 | Ready-made profiles (media, video calls, gaming, desktop) | tested on hardware |
-| Screensaver (dim, off, clock, picture) | built; not yet tested on hardware |
+| Screensaver (dim, off, clock, picture) | tested on hardware |
 | Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
 | Firmware update | will not be implemented |
