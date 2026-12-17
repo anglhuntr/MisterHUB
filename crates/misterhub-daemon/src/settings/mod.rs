@@ -13,6 +13,7 @@ pub(crate) mod doc;
 pub(crate) mod live;
 pub(crate) mod page;
 mod plugins;
+mod ready;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -222,6 +223,7 @@ impl State {
         let result = match cmd {
             "load" => self.load(),
             "icons" => Ok(icon_list(&self.config_dir())),
+            "readyProfiles" => ready::list(),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
             "windows" => Ok(open_apps()),

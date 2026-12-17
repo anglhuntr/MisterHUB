@@ -1,0 +1,131 @@
+# Ready-made profile: music and video in any app that shows in Windows' media controls.
+[[profiles]]
+name = "Media"
+apps = ["Spotify"]
+
+[profiles.keypad]
+key_color = "#1B1B22"
+
+[profiles.lighting]
+color = "#1E88E5"
+
+[[profiles.keys]]
+key = 0
+icon = "previous"
+label = "Previous"
+action = { media = "previous" }
+
+[[profiles.keys]]
+key = 1
+icon = "play"
+label = "Play"
+color = "#1E88E5"
+action = { media = "play_pause" }
+
+[[profiles.keys.looks]]
+when = "playing"
+icon = "pause"
+label = "Pause"
+
+[[profiles.keys]]
+key = 2
+icon = "next"
+label = "Next"
+action = { media = "next" }
+
+[[profiles.keys]]
+key = 3
+icon = "volume"
+label = "Mute"
+action = { media = "mute" }
+
+[[profiles.keys.looks]]
+when = "muted"
+icon = "mute"
+label = "Muted"
+color = "#C62828"
+
+[[profiles.keys]]
+key = 4
+icon = "headphones"
+label = "Output"
+action = { output = "next" }
+
+[[profiles.keys]]
+key = 5
+icon = "back"
+label = "−10 s"
+action = { seek = -10 }
+
+[[profiles.keys]]
+key = 6
+show = "now_playing"
+action = { media = "play_pause" }
+
+[[profiles.keys]]
+key = 7
+icon = "forward"
+label = "+10 s"
+action = { seek = 10 }
+
+[[profiles.keys]]
+key = 8
+icon = "stop"
+label = "Stop"
+action = { media = "stop" }
+
+[[profiles.keys]]
+key = 9
+show = "clock"
+
+[[profiles.keys]]
+key = 10
+icon = "volume-low"
+label = "Quieter"
+action = { volume = -5 }
+
+[[profiles.keys]]
+key = 11
+show = "volume"
+action = { media = "mute" }
+
+[[profiles.keys]]
+key = 12
+icon = "volume"
+label = "Louder"
+action = { volume = 5 }
+
+[[profiles.keys]]
+key = 13
+show = "app_volume"
+action = { app_volume = -5 }
+hold = { app_volume = 5 }
+
+[[profiles.keys]]
+key = 14
+icon = "music"
+label = "Spotify"
+action = { run = ["explorer.exe", "spotify:"] }
+
+[profiles.dial]
+screen = "now_playing"
+turn = { volume = 2 }
+press = { media = "play_pause" }
+double = { media = "next" }
+
+[profiles.knobs.left]
+turn = { volume = 1 }
+press = { media = "mute" }
+
+[profiles.knobs.middle]
+turn = { seek = 5 }
+press = { media = "play_pause" }
+
+[profiles.knobs.right]
+turn = { app_volume = { app = "spotify", step = 2 } }
+
+[profiles.wheels.left]
+turn = { volume = 2 }
+
+[profiles.wheels.right]
+turn = { scroll = 1 }

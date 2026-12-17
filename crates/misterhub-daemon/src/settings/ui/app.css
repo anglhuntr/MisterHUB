@@ -458,3 +458,12 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .look { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
 .look-head { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .look-head select { flex: 1; }
+
+/* Ready-made profiles */
+.ready-list { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.ready { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--card-2); border: 1px solid transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.ready:hover { border-color: var(--accent); }
+.ready-keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 6px; border-radius: 8px; background: #0b0b0d; }
+.key.mini { width: auto; height: auto; aspect-ratio: 1; border-radius: 4px; font-size: 7px; }
+.key.mini .label.live { color: var(--text-2); }
+.ready-text p { margin: 4px 0 0; color: var(--text-2); font-size: 12.5px; }

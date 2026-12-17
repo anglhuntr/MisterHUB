@@ -1,0 +1,135 @@
+# Ready-made profile: video calls. The top row works in any app (it mutes the microphone
+# itself); the other rows use Teams' and Zoom's own shortcuts.
+[[profiles]]
+name = "Video calls"
+apps = ["ms-teams", "Zoom"]
+
+[profiles.keypad]
+key_color = "#1B1B22"
+
+[profiles.lighting]
+color = "#2FD49A"
+
+[[profiles.keys]]
+key = 0
+icon = "mic"
+label = "Mic on"
+color = "#2E7D32"
+action = { mic = "mute" }
+
+[[profiles.keys.looks]]
+when = "mic_muted"
+icon = "mic-off"
+label = "Muted"
+color = "#C62828"
+
+[[profiles.keys]]
+key = 1
+show = "mic"
+action = { mic = "mute" }
+
+[[profiles.keys]]
+key = 2
+icon = "headphones"
+label = "Speaker"
+action = { output = "next" }
+
+[[profiles.keys]]
+key = 3
+icon = "mic"
+label = "Mic"
+action = { input = "next" }
+
+[[profiles.keys]]
+key = 4
+icon = "camera"
+label = "Camera"
+text_color = "#8A8A94"
+
+[[profiles.keys.looks]]
+when = "camera_in_use"
+label = "On air"
+color = "#C62828"
+text_color = "#FFFFFF"
+
+[[profiles.keys]]
+key = 5
+label = "Teams\nmute"
+action = { keys = "ctrl+shift+m" }
+
+[[profiles.keys]]
+key = 6
+icon = "video"
+label = "Camera"
+action = { keys = "ctrl+shift+o" }
+
+[[profiles.keys]]
+key = 7
+icon = "fullscreen"
+label = "Share"
+action = { keys = "ctrl+shift+e" }
+
+[[profiles.keys]]
+key = 8
+icon = "person"
+label = "Hand"
+action = { keys = "ctrl+shift+k" }
+
+[[profiles.keys]]
+key = 9
+icon = "phone"
+label = "Leave"
+color = "#C62828"
+action = { keys = "ctrl+shift+h" }
+
+[[profiles.keys]]
+key = 10
+label = "Zoom\nmute"
+action = { keys = "alt+a" }
+
+[[profiles.keys]]
+key = 11
+icon = "video"
+label = "Camera"
+action = { keys = "alt+v" }
+
+[[profiles.keys]]
+key = 12
+icon = "fullscreen"
+label = "Share"
+action = { keys = "alt+s" }
+
+[[profiles.keys]]
+key = 13
+icon = "person"
+label = "Hand"
+action = { keys = "alt+y" }
+
+[[profiles.keys]]
+key = 14
+icon = "phone"
+label = "Leave"
+color = "#C62828"
+action = { keys = "alt+q" }
+
+[profiles.dial]
+screen = "mic"
+turn = { mic = 2 }
+press = { mic = "mute" }
+
+[profiles.knobs.left]
+turn = { mic = 2 }
+press = { mic = "mute" }
+
+[profiles.knobs.middle]
+turn = { app_volume = 2 }
+
+[profiles.knobs.right]
+turn = { volume = 2 }
+press = { media = "mute" }
+
+[profiles.wheels.left]
+turn = { volume = 2 }
+
+[profiles.wheels.right]
+turn = { scroll = 1 }

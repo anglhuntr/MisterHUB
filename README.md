@@ -24,6 +24,7 @@ This is an independent interoperability implementation written from the protocol
 | Timer, weather, temperature and time-zone tiles; status lights | tested on hardware |
 | Import from MasterHUB (`.mhz` and its own profiles), export, backups | tested on hardware |
 | Key looks: icons (system and Tabler), label position and size, GIFs, looks that follow what's going on | tested on hardware |
+| Ready-made profiles (media, video calls, gaming, desktop) | built; not yet tested on hardware |
 | Stream Deck plugins: keys, dial, knobs, settings pages | tested on hardware with the test plugin and On Air Clock (Node.js) |
 | Installer | not started |
 | Firmware update | will not be implemented |
@@ -146,6 +147,10 @@ from a terminal, it prints its log there too.
   follows that level, so the base can dim with the volume. For each module the first that
   applies wins; when none does, the profile's lighting comes back. `mic_in_use` and
   `camera_in_use` are what Windows' own "in use" icon shows.
+- Ready-made profiles, from the **+** menu in Settings (**Ready-made profile…**): Media, Video
+  calls (a mute key that turns red while the mic is off, Teams' and Zoom's shortcuts), Gaming
+  (Game Bar, temperatures, the game's and Discord's volume) and Desktop and editing. Each is
+  an ordinary profile once added, to change as you like.
 - Profiles from Cooler Master's MasterHUB come over from the **+** menu in Settings: **Import
   profiles…** takes its exported `.mhz` files, and **Import from MasterHUB on this PC** takes
   the ones it keeps in `%APPDATA%\MasterHub`. Key pictures, shortcuts, links, apps, text,

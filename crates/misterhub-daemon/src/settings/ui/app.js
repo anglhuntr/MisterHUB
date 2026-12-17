@@ -2326,6 +2326,58 @@ async function newProfile(copy) {
 }
 const duplicateProfile = () => newProfile(true);
 
+/** Add one of MisterHUB's ready-made profiles: media, calls, gaming, desktop. */
+async function readyProfile() {
+  let list;
+  try {
+    list = await MH.call('readyProfiles');
+  } catch (e) {
+    toast(`Couldn’t list the ready-made profiles: ${e.message || e}`);
+    return;
+  }
+  await iconList();
+  const picked = await modal({
+    title: 'Add a ready-made profile',
+    wide: true,
+    buttons: [{ label: 'Cancel', value: null }],
+    body: (done) => h('div', { class: 'ready-list' }, list.map((r) => h('button', {
+      class: 'ready', onclick: () => done(r),
+    },
+    h('div', { class: 'ready-keys' }, Array.from({ length: 15 }, (_, i) => {
+      const k = (r.profile.keys || []).find((x) => x.key === i);
+      const f = k && !k.show ? faceParts(k) : null;
+      return h('div', {
+        class: `key mini${f ? f.cls : ''}`,
+        style: { backgroundColor: k?.color || r.profile.keypad?.key_color || '#202124', color: k?.text_color || '#fff' },
+      }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
+    })),
+    h('div', { class: 'ready-text' }, h('strong', null, r.title), h('p', null, r.about))))),
+  });
+  if (!picked) return;
+  const taken = new Set(S.doc.profiles.flatMap((p) => (p.apps || []).map((a) => a.toLowerCase())));
+  commit((d) => {
+    const made = clone(picked.profile);
+    made.name = uniqueName(made.name);
+    // Each app can follow only one profile: leave out the ones another already follows.
+    if (made.apps) {
+      made.apps = made.apps.filter((a) => !taken.has(a.toLowerCase()));
+      if (!made.apps.length) delete made.apps;
+    }
+    d.profiles.push(made);
+    S.p = d.profiles.length - 1;
+  }, { panel: true });
+  S.sel = { t: 'profile' };
+  renderAll();
+  showPicked();
+  toast(`Added “${P().name}”. Change any key by clicking it.`);
+}
+
+/** Short names for live readings on the small key pictures. */
+const SHOW_SHORT = {
+  clock: '12:00', volume: 'Vol', app_volume: 'App', mic: 'Mic', timer: 'Timer', weather: 'Sky',
+  cpu_temp: 'CPU °', gpu_temp: 'GPU °', cpu: 'CPU', ram: 'RAM', gpu: 'GPU', now_playing: '♫',
+};
+
 async function deleteProfile() {
   const p = P();
   const ok = await modal({
@@ -2358,6 +2410,7 @@ async function deleteProfile() {
 function addProfileMenu(anchor) {
   showMenu(anchor, [
     ['New profile', () => newProfile(false)],
+    ['Ready-made profile…', () => readyProfile()],
     [`Duplicate “${P().name}”`, () => newProfile(true)],
     '-',
     ['Import profiles…', () => importProfiles('importProfiles')],
