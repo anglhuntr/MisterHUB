@@ -797,6 +797,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Run with MISTERHUB_TEST_GIF=<path> to write a GIF for trying animations on the hub: a
+    /// dot going round over changing colours, 16 frames of 80 ms.
+    #[test]
+    fn write_a_test_gif() {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, Rgba, RgbaImage};
+        let Some(path) = std::env::var_os("MISTERHUB_TEST_GIF") else {
+            return;
+        };
+        let mut enc = GifEncoder::new(std::fs::File::create(path).unwrap());
+        enc.set_repeat(Repeat::Infinite).unwrap();
+        for i in 0..16 {
+            let a = i as f32 / 16.0 * std::f32::consts::TAU;
+            let shade = (i * 12) as u8;
+            let (cx, cy) = (120.0 + 70.0 * a.sin(), 120.0 - 70.0 * a.cos());
+            let img = RgbaImage::from_fn(240, 240, |x, y| {
+                let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+                if dx * dx + dy * dy < 30.0 * 30.0 {
+                    Rgba([255, 255, 255, 255])
+                } else {
+                    Rgba([40 + shade, 20, 160 - shade / 2, 255])
+                }
+            });
+            enc.encode_frame(Frame::from_parts(
+                img,
+                0,
+                0,
+                Delay::from_numer_denom_ms(80, 1),
+            ))
+            .unwrap();
+        }
+    }
+
     #[test]
     fn a_fitted_picture_keeps_the_background_round_it() {
         let Some(r) = renderer() else { return };
