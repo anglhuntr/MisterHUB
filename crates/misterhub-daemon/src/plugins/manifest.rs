@@ -231,6 +231,9 @@ impl Plugin {
 
 /// `rel` within `dir`, refusing anything that climbs out of it.
 pub fn inside(dir: &Path, rel: &str) -> Option<PathBuf> {
+    // Plugins made on Windows may write paths with backslashes.
+    #[cfg(unix)]
+    let rel = &rel.replace('\\', "/");
     let rel = Path::new(rel.trim());
     let mut out = dir.to_path_buf();
     for c in rel.components() {
@@ -316,19 +319,19 @@ mod tests {
             uuid: "com.example.counter".into(),
             manifest: m,
         };
+        // Made for Windows only: Macs pass, other systems try it.
+        #[cfg(target_os = "macos")]
+        assert_eq!(p.launch(), Launch::No("made for windows only".into()));
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             p.launch(),
-            Launch::Node(PathBuf::from(
-                r"C:\p\com.example.counter.sdPlugin\bin\plugin.js"
-            ))
+            Launch::Node(p.dir.join("bin").join("plugin.js"))
         );
         let mut page = p.clone();
         page.manifest.code_path = Some("app.html".into());
         page.manifest.nodejs = None;
-        assert_eq!(
-            page.launch(),
-            Launch::Page(PathBuf::from(r"C:\p\com.example.counter.sdPlugin\app.html"))
-        );
+        page.manifest.os.clear();
+        assert_eq!(page.launch(), Launch::Page(p.dir.join("app.html")));
         assert!(parse(b"ELGATO\x01....").is_err());
     }
 
@@ -338,7 +341,14 @@ mod tests {
         assert_eq!(inside(d, "a/b.png"), Some(d.join("a").join("b.png")));
         assert_eq!(inside(d, "./a.html"), Some(d.join("a.html")));
         assert!(inside(d, "../y/a.png").is_none());
+        #[cfg(windows)]
         assert!(inside(d, r"C:\Windows\x.exe").is_none());
+        #[cfg(unix)]
+        {
+            assert!(inside(d, "/etc/x").is_none());
+            assert!(inside(d, r"..\y\a.png").is_none());
+            assert_eq!(inside(d, r"a\b.png"), Some(d.join("a").join("b.png")));
+        }
         assert!(inside(d, "").is_none());
     }
 }

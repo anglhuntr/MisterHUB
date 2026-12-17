@@ -61,7 +61,7 @@ Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module, scroll wh
 |---|---|
 | Keys, dial, knobs, wheels, faders, LEDs, hot-plug | |
 | Settings, profiles, import and export | Code signing |
-| Live tiles, GIFs, icons, screensaver | macOS and Linux (planned) |
+| Live tiles, GIFs, icons, screensaver | macOS and Linux: built, not yet tried on a hub |
 | Sleep, shutdown and monitors-off handling | Native checks of the translations |
 | Installer, portable zip, update check | |
 | Stream Deck plugins (Node.js and native) | Firmware updates: won't be done (bricking risk) |
@@ -70,6 +70,17 @@ Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module, scroll wh
 MisterHUB running. Windows counts each report as you using the PC, so the monitors won't turn
 off and the PC won't sleep. Laying the hub flat stops it. MisterHUB notices and says so in
 Settings and the tray.
+
+### macOS and Linux (preview)
+
+Each change is also built for Apple silicon Macs and 64-bit Linux, but nobody has tried these
+builds on a hub yet. The keys, dial, knobs, wheels, faders, lights, profiles, Settings and tray
+work the same way, with **Start at sign-in** in place of Start with Windows. Not there yet:
+what's playing, GPU load, monitor brightness, MIDI, other time zones, the installed-apps list,
+and plugins that come as Windows programs; on Macs also CPU and memory load and picking the
+audio device. The Mac app isn't notarized, so open it the first
+time with right-click › Open. On Linux, install the udev rule that comes with it (see its
+`INSTALL.txt`).
 
 ## For developers
 

@@ -509,16 +509,21 @@ fn special_key(name: &str) -> Option<Option<Key>> {
     Some(Some(Key::Other(vk)))
 }
 
-/// Keys with no character, by name: `Some(None)` for one this system has no code for.
+/// Keys with no character, by name: `Some(None)` for one this system has no code for. A Mac
+/// has the keys a PC keyboard's turn into there: Help for Insert, F13 to F15 for Print Screen,
+/// Scroll Lock and Pause, and the number pad's Clear for Num Lock.
 #[cfg(target_os = "macos")]
 fn special_key(name: &str) -> Option<Option<Key>> {
-    match name {
-        "capslock" => Some(Some(Key::CapsLock)),
-        "insert" | "ins" | "printscreen" | "prtsc" | "pause" | "numlock" | "scrolllock" => {
-            Some(None)
-        }
-        _ => None,
-    }
+    Some(Some(match name {
+        "capslock" => Key::CapsLock,
+        "insert" | "ins" => Key::Help,
+        "printscreen" | "prtsc" => Key::F13,
+        "scrolllock" => Key::F14,
+        "pause" => Key::F15,
+        // kVK_ANSI_KeypadClear.
+        "numlock" => Key::Other(0x47),
+        _ => return None,
+    }))
 }
 
 /// Keys with no character, by name: `Some(None)` for one this system has no code for.

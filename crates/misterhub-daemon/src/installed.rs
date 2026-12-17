@@ -449,6 +449,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_apps_are_kept() {
         let ff = keep(
@@ -493,6 +494,7 @@ mod tests {
         assert_eq!(game.program, None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_program_paths_give_a_file_icon() {
         assert!(is_program_path(r"C:\Tools\thing.exe"));

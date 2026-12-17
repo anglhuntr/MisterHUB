@@ -2158,6 +2158,8 @@ mod tests {
             "#,
         )
         .unwrap();
+        // Windows knows a Store app by its package.
+        #[cfg(windows)]
         assert_eq!(
             cfg.profile_for_call(&["msteams_8wekyb3d8bbwe".into()]),
             Some(1)
