@@ -134,6 +134,11 @@ nothing that writes firmware or the modules' flash.
 was the source of several ideas: per-app profiles, hold and double press, macros, live keys,
 per-app volume, the local API and the MCP server.
 
+## Security
+
+Please report security problems privately, as [SECURITY.md](SECURITY.md) explains, not in an
+issue.
+
 ## Licence
 
 Either [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

@@ -1,0 +1,28 @@
+# Pull requests for newer versions of what MisterHUB builds with. Security fixes come
+# separately and straight away (Settings › Advanced Security › Dependabot security updates).
+version: 2
+updates:
+  # The GitHub actions in .github/workflows, which are pinned to full commit SHAs.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # a new version waits a week, in case it is pulled
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # Pinned to a commit of its default branch, not a tag; bumped by hand.
+      - dependency-name: dtolnay/rust-toolchain
+
+  # Rust crates (Cargo.toml and Cargo.lock).
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      crates:
+        update-types: [minor, patch]
