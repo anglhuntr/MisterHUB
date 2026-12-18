@@ -85,7 +85,12 @@ from a terminal, it prints its log there too.
   changes, and the GPU counters and media session are only read while something shows them.
 - Per-app volume: `{ app_volume = 2 }` changes the volume of the app in front, and
   `{ app_volume = { app = "spotify", step = 2 } }` a named one, as Windows' volume mixer does.
-  On a turn it follows the direction.
+  On a turn it follows the direction. `"mute"` in place of the step mutes the app, or unmutes
+  it: `{ app_volume = "mute" }`, `{ app_volume = { app = "spotify", step = "mute" } }`.
+- A knob or the dial that turns the volume, an app's volume or the microphone's level mutes
+  what it turns when pressed: Settings sets that up when you pick such a turn (**Press** ›
+  **Mute**), unless the press already does something else. **Something else** gives the
+  press its own action.
 - Microphone and devices: `{ mic = "mute" }` turns the default microphone off or back on, and
   `{ mic = 5 }` changes its level (on a turn, following the direction). `{ output = "next" }`
   makes the next playback device the default, and `{ output = "Headphones" }` the first one

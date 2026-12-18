@@ -191,17 +191,25 @@ impl Runner {
             Action::Macro(steps) => return Ok(Effect::Steps(steps.clone())),
             Action::Wait(ms) => return Ok(Effect::Wait(*ms)),
             Action::AppVolume(spec) => {
+                let front = || {
+                    foreground::current()
+                        .filter(|w| !w.exe.is_empty())
+                        .map(|w| w.exe)
+                        .context("can't tell which app is in front")
+                };
+                // A step to change it by, or None to mute it or unmute it.
                 let (exe, step) = match spec {
-                    AppVolume::Front(step) => {
-                        let front = foreground::current()
-                            .filter(|w| !w.exe.is_empty())
-                            .context("can't tell which app is in front")?;
-                        (front.exe, *step)
-                    }
-                    AppVolume::App { app, step } => (app.clone(), *step),
+                    AppVolume::Front(step) => (front()?, Some(*step)),
+                    AppVolume::App { app, step } => (app.clone(), Some(*step)),
+                    AppVolume::FrontDo(_) => (front()?, None),
+                    AppVolume::AppDo { app, .. } => (app.clone(), None),
                 };
                 let volume = self.volume.as_ref().context("app volume is unavailable")?;
-                if volume.app_change(&exe, step)?.is_none() {
+                let had_sound = match step {
+                    Some(step) => volume.app_change(&exe, step)?.is_some(),
+                    None => volume.app_toggle_mute(&exe)?.is_some(),
+                };
+                if !had_sound {
                     log!("app volume: {exe} isn't playing any sound");
                 }
                 return Ok(Effect::VolumeChanged);

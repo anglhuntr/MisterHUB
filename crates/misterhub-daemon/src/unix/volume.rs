@@ -123,6 +123,18 @@ impl Volume {
         Ok(Some(new))
     }
 
+    /// Mute program `exe` if any of its sound is on, unmute it if it's all muted. Returns
+    /// whether it's muted now; `None` if it has no sound.
+    pub fn app_toggle_mute(&self, exe: &str) -> anyhow::Result<Option<bool>> {
+        let Some((_, muted)) = self.app_get(exe)? else {
+            return Ok(None);
+        };
+        for s in imp::app_streams(exe)? {
+            imp::app_mute(&s, !muted)?;
+        }
+        Ok(Some(!muted))
+    }
+
     /// Set program `exe`'s level, 0..=100; above 0 also unmutes. False if it has no sound.
     pub fn app_set(&self, exe: &str, level: u8) -> anyhow::Result<bool> {
         let streams = imp::app_streams(exe)?;
@@ -244,6 +256,10 @@ mod imp {
     }
 
     pub fn app_set(_s: &Stream, _level: u8, _unmute: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    pub fn app_mute(_s: &Stream, _mute: bool) -> anyhow::Result<()> {
         Ok(())
     }
 }
@@ -384,6 +400,14 @@ mod imp {
         if unmute && s.muted {
             output("pactl", &["set-sink-input-mute", &s.id, "0"])?;
         }
+        Ok(())
+    }
+
+    pub fn app_mute(s: &Stream, mute: bool) -> anyhow::Result<()> {
+        output(
+            "pactl",
+            &["set-sink-input-mute", &s.id, if mute { "1" } else { "0" }],
+        )?;
         Ok(())
     }
 }

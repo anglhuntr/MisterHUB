@@ -21,7 +21,8 @@ actions; one profile is active at a time and can follow the app in front. Use ge
 first. Actions are written as in the config, e.g. {\"keys\": \"ctrl+shift+m\"}, {\"text\": \
 \"hello\"}, {\"media\": \"play_pause\"} (play_pause, next, previous, stop, mute, volume_up, \
 volume_down), {\"volume\": 5}, {\"app_volume\": -5}, {\"app_volume\": {\"app\": \"spotify\", \
-\"step\": 5}}, {\"mic\": 5}, {\"mic\": \"mute\"} (turns the microphone off or on), \
+\"step\": 5}}, {\"app_volume\": \"mute\"} (mutes or unmutes the app in front; a named one with \
+\"step\": \"mute\"), {\"mic\": 5}, {\"mic\": \"mute\"} (turns the microphone off or on), \
 {\"output\": \"headphones\"} or {\"output\": \"next\"} (the default playback device; \"input\" \
 for recording), {\"brightness\": 10} or {\"brightness\": {\"monitor\": 2, \"step\": 10}} \
 (monitor brightness over DDC/CI), {\"hub_brightness\": -10} (the hub's screens), {\"game_keys\": \"shift+f5\"} (scan codes, for \

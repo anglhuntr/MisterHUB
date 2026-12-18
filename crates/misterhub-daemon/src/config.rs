@@ -1080,6 +1080,7 @@ pub enum Action {
     Wait(u32),
     /// Change one app's volume by this many percent: the app in front (`app_volume = 2`) or a
     /// named one (`app_volume = { app = "spotify", step = 2 }`). Negated anticlockwise.
+    /// `"mute"` in place of the percent mutes the app, or unmutes it: `app_volume = "mute"`.
     AppVolume(AppVolume),
     /// The default microphone: change its level by this many percent (`mic = 5`, negated
     /// anticlockwise), or `mic = "mute"` to mute it or unmute it.
@@ -1399,7 +1400,17 @@ pub enum MicDo {
 #[serde(untagged)]
 pub enum AppVolume {
     Front(i32),
-    App { app: String, step: i32 },
+    App {
+        app: String,
+        step: i32,
+    },
+    /// Mute the app in front if it's playing, unmute it if it's muted.
+    FrontDo(MicDo),
+    /// The same for a named app.
+    AppDo {
+        app: String,
+        step: MicDo,
+    },
 }
 
 impl AppVolume {
@@ -1410,6 +1421,7 @@ impl AppVolume {
                 app: app.clone(),
                 step: -step,
             },
+            AppVolume::FrontDo(_) | AppVolume::AppDo { .. } => self.clone(),
         }
     }
 }
@@ -1805,7 +1817,7 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
                 check_action(s, profiles, true)?;
             }
         }
-        Action::AppVolume(AppVolume::App { app, .. }) => {
+        Action::AppVolume(AppVolume::App { app, .. } | AppVolume::AppDo { app, .. }) => {
             AppRule::parse(app)?;
         }
         Action::Output(name) | Action::Input(name) if name.trim().is_empty() => {
@@ -2424,6 +2436,34 @@ mod tests {
             Turn::Same(Action::AppVolume(AppVolume::Front(3))).action(false),
             Action::AppVolume(AppVolume::Front(-3))
         );
+        // A press that mutes the app the turn sets: the one in front, or a named one.
+        let muting = Config::parse(
+            r#"
+            [[profiles]]
+            name = "a"
+            [profiles.dial]
+            turn = { app_volume = 2 }
+            press = { app_volume = "mute" }
+            [profiles.knobs.left]
+            turn = { app_volume = { app = "spotify", step = 2 } }
+            press = { app_volume = { app = "spotify", step = "mute" } }
+            "#,
+        )
+        .unwrap();
+        let m = &muting.profiles[0];
+        assert_eq!(
+            m.dial.press,
+            Some(Action::AppVolume(AppVolume::FrontDo(MicDo::Mute)))
+        );
+        assert_eq!(
+            m.knobs[&KnobPos::Left].press,
+            Some(Action::AppVolume(AppVolume::AppDo {
+                app: "spotify".into(),
+                step: MicDo::Mute
+            }))
+        );
+        let bad_app = "[[profiles]]\nname='a'\n[profiles.dial]\npress={ app_volume = { app = 'C:/x/spotify.exe', step = 'mute' } }";
+        assert!(Config::parse(bad_app).is_err());
         let bad = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=0\nshow='rainfall'";
         let e = format!("{:#}", Config::parse(bad).unwrap_err());
         assert!(e.contains("now_playing"), "{e}");

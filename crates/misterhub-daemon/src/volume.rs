@@ -237,6 +237,18 @@ impl Volume {
         Ok(Some(new as u8))
     }
 
+    /// Mute program `exe` if any of its sound is on, unmute it if it's all muted. Returns
+    /// whether it's muted now; `None` if it has no sound.
+    pub fn app_toggle_mute(&self, exe: &str) -> windows::core::Result<Option<bool>> {
+        let Some((_, muted)) = self.app_get(exe)? else {
+            return Ok(None);
+        };
+        for s in self.sessions(exe)? {
+            unsafe { s.SetMute(!muted, std::ptr::null())? };
+        }
+        Ok(Some(!muted))
+    }
+
     /// Set program `exe`'s level, 0..=100; above 0 also unmutes. False if it has no sound.
     pub fn app_set(&self, exe: &str, level: u8) -> windows::core::Result<bool> {
         let sessions = self.sessions(exe)?;

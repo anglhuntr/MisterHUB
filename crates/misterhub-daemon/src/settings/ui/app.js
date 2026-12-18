@@ -1041,6 +1041,7 @@ function describeAction(a) {
   if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
   if (a.app_volume !== undefined) {
     const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
+    if (v.step === 'mute') return v.app ? `Mute ${v.app}` : 'Mute the app in front';
     return `${v.app || 'App in front'} ${v.step > 0 ? '+' : ''}${v.step} %`;
   }
   if (a.mic !== undefined) return a.mic === 'mute' ? 'Mic on / off' : `Mic ${a.mic > 0 ? '+' : ''}${a.mic} %`;
@@ -1133,7 +1134,7 @@ const LIBRARY = [
     { name: 'Volume up', icon: 'volume', label: 'Vol +', action: { volume: 5 } },
     { name: 'Volume down', icon: 'volume-low', label: 'Vol −', action: { volume: -5 } },
     { name: 'Mute', icon: 'mute', action: { media: 'mute' }, looks: [{ when: 'muted', color: '#C62828' }] },
-    { name: 'App volume', icon: 'music', turn: { app_volume: 2 } },
+    { name: 'App volume', icon: 'music', turn: { app_volume: 2 }, press: { app_volume: 'mute' } },
     { name: 'Microphone on / off', icon: 'mic', label: 'Mic', action: { mic: 'mute' }, looks: [{ when: 'mic_muted', icon: 'mic-off', color: '#C62828' }] },
     { name: 'Microphone level', icon: 'mic', turn: { mic: 2 }, press: { mic: 'mute' } },
     { name: 'Next speakers', icon: 'speaker', label: 'Speakers', action: { output: 'next' } },
@@ -2487,16 +2488,25 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     hint(pageCount(P()) > 1 ? 'Next and previous go round from the last page to the first.' : 'This profile has one page: add one with + above the hub.'));
   } else if (t === 'app_volume') {
     const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
+    const muting = v.step === 'mute';
     const store = (step, app) => set({ app_volume: app ? { app, step } : step }, false, tag);
     const appInput = h('input', {
       type: 'text', value: v.app || '', placeholder: 'The app in front', spellcheck: 'false', 'aria-label': 'App',
-      oninput: (e) => store(Number(stepInput.value) || 0, e.target.value.trim()),
+      oninput: (e) => store(muting ? 'mute' : Number(stepInput.value) || 0, e.target.value.trim()),
     });
+    if (!turning) {
+      kids.push(h('div', { class: 'field' }, seg([['level', 'Change volume'], ['mute', 'Mute / unmute']], muting ? 'mute' : 'level',
+        (m) => set({ app_volume: v.app ? { app: v.app, step: m === 'mute' ? 'mute' : 5 } : (m === 'mute' ? 'mute' : 5) }, true))));
+    }
+    if (muting) {
+      kids.push(h('div', { class: 'field' }, appInput),
+        hint('Mutes one app, as in Windows’ volume mixer, or unmutes it. Name a program (spotify) or leave it empty for the app in front.'));
+    }
     const stepInput = h('input', {
       type: 'number', step: 1, value: v.step, 'aria-label': 'Volume change',
       oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) store(n, appInput.value.trim()); },
     });
-    kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, stepInput),
+    if (!muting) kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, stepInput),
       h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
     h('div', { class: 'field' }, appInput),
     hint(`${turning ? 'Each notch changes' : 'Changes'} one app's volume, as in Windows' volume mixer. Name a program (spotify) or leave it empty for the app in front.`));
@@ -2629,7 +2639,7 @@ function flip(a) {
   if (a.brightness !== undefined) {
     return typeof a.brightness === 'object' ? { brightness: { ...a.brightness, step: -a.brightness.step } } : { brightness: -a.brightness };
   }
-  if (a.app_volume !== undefined) {
+  if (a.app_volume !== undefined && a.app_volume !== 'mute' && a.app_volume.step !== 'mute') {
     return typeof a.app_volume === 'object' ? { app_volume: { ...a.app_volume, step: -a.app_volume.step } } : { app_volume: -a.app_volume };
   }
   if (a.by_app) return { by_app: Object.fromEntries(Object.entries(a.by_app).map(([app, x]) => [app, flip(x)])) };
@@ -2681,7 +2691,7 @@ function byAppEditor({ get, set, tag, turning }) {
 }
 
 /** Edits `obj().turn` (the object is looked up fresh on every change). */
-function turnEditor({ id, obj, ensure, labels }) {
+function turnEditor({ id, obj, ensure, labels, pressMute = false }) {
   const turn = obj()?.turn;
   // A turn that is set decides the mode; the remembered choice only covers an empty one.
   const modeKey = `${S.p}:${id}`;
@@ -2708,7 +2718,14 @@ function turnEditor({ id, obj, ensure, labels }) {
     out.push(h('div', { style: { height: '10px' } }), actionEditor({
       caption: null, turning: true, tag: `${id}:same`,
       get: () => obj()?.turn,
-      set: (a, structural, tag) => store((o) => setOrDel(o, 'turn', a), structural, tag),
+      set: (a, structural, tag) => store((o) => {
+        const was = muteFor(o.turn);
+        setOrDel(o, 'turn', a);
+        if (!pressMute) return;
+        // A turn that sets a volume mutes it on a press, unless the press does something else.
+        const now = muteFor(o.turn);
+        if (!sameJson(was, now) && (o.press === undefined || sameJson(o.press, was))) setOrDel(o, 'press', now ? clone(now) : undefined);
+      }, structural, tag),
     }));
     out.push(hint('Volume, app volume and scroll follow the direction you turn. Anything else happens on every notch.'));
   } else {
@@ -2727,6 +2744,41 @@ function turnEditor({ id, obj, ensure, labels }) {
     if (!t || !t.clockwise || !t.anticlockwise) out.push(hint('Set both directions, or choose “Same action both ways”.', true));
   }
   return out;
+}
+
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** What a press mutes under `turn`: the sound, an app or the mic, when the turn sets its
+ * volume (the same action both ways); null for anything else. */
+function muteFor(turn) {
+  if (!turn || typeof turn !== 'object') return null;
+  if (typeof turn.volume === 'number') return { media: 'mute' };
+  if (typeof turn.mic === 'number') return { mic: 'mute' };
+  const v = turn.app_volume;
+  if (typeof v === 'number') return { app_volume: 'mute' };
+  if (v && typeof v === 'object' && typeof v.step === 'number') return { app_volume: v.app ? { app: v.app, step: 'mute' } : 'mute' };
+  return null;
+}
+
+/** What pressing a knob or the dial does. Under a turn that sets a volume it can simply mute
+ * what the turn sets, or do something else. */
+function pressEditor({ get, set, tag }) {
+  const b = get() || {};
+  const mute = muteFor(b.turn);
+  const editor = actionEditor({ caption: null, tag, get: () => get()?.press, set });
+  if (!mute) return [editor];
+  // "Something else" stays picked while the mute still comes from the profile this is built on.
+  const key = `${S.p}:${tag}`;
+  S.pressOther ||= {};
+  const on = sameJson(b.press, mute) && !S.pressOther[key];
+  const what = mute.media ? 'the sound' : mute.mic ? 'the microphone' : 'the app whose volume it turns';
+  return [
+    h('div', { class: 'field' }, seg([['mute', 'Mute'], ['other', 'Something else']], on ? 'mute' : 'other', (v) => {
+      S.pressOther[key] = v === 'other';
+      set(v === 'mute' ? clone(mute) : undefined, true);
+    })),
+    on ? hint(`A press mutes ${what}, or unmutes it.`) : editor,
+  ];
 }
 
 /** For a profile built on another: where what it leaves empty comes from. */
@@ -3373,10 +3425,10 @@ function dialPanel() {
     dial.plugin ? plugin : null,
     dial.plugin ? null : section('Turn', nameField(() => partOf(P(), 'dial'), () => { const p = P(); p.dial ||= {}; return p.dial; }, 'dial:label'), turnEditor({
       id: 'dial', obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
-      labels: ['Clockwise', 'Anticlockwise'],
+      labels: ['Clockwise', 'Anticlockwise'], pressMute: true,
     })),
-    dial.plugin ? null : section('Press', actionEditor({
-      caption: null, tag: 'dial:press', get: () => partOf(P(), 'dial')?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
+    dial.plugin ? null : section('Press', pressEditor({
+      tag: 'dial:press', get: () => partOf(P(), 'dial'), set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Screen',
       dial.plugin ? null : field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
@@ -3409,9 +3461,9 @@ function knobPanel(pos) {
     panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
     baseNote(),
     knob.plugin ? plugin : null,
-    knob.plugin ? null : section('Turn', nameField(() => partOf(P(), 'knobs')?.[pos], ensure, `knob:${pos}:label`), turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'] })),
-    knob.plugin ? null : section('Press', actionEditor({
-      caption: null, tag: `knob:${pos}:press`, get: () => partOf(P(), 'knobs')?.[pos]?.press, set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
+    knob.plugin ? null : section('Turn', nameField(() => partOf(P(), 'knobs')?.[pos], ensure, `knob:${pos}:label`), turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'], pressMute: true })),
+    knob.plugin ? null : section('Press', pressEditor({
+      tag: `knob:${pos}:press`, get: () => partOf(P(), 'knobs')?.[pos], set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Light',
       colorField({
