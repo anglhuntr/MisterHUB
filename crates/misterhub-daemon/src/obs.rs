@@ -222,6 +222,16 @@ fn set_flags(recording: bool, streaming: bool) {
     STREAMING.store(streaming, Ordering::Relaxed);
 }
 
+/// The answer to the `authentication` part of a Hello. Without OBS's own salt and challenge
+/// there is nothing safe to answer, so that is an error rather than an empty salt.
+fn answer(asks: &Json, password: &str) -> anyhow::Result<String> {
+    let part = |k| asks.get(k).and_then(Json::as_str).filter(|s| !s.is_empty());
+    match (part("salt"), part("challenge")) {
+        (Some(salt), Some(challenge)) => Ok(auth(password, salt, challenge)),
+        _ => bail!("OBS asked for a password without sending its salt and challenge"),
+    }
+}
+
 /// The answer to a Hello's challenge: base64(sha256(base64(sha256(password + salt)) +
 /// challenge)).
 fn auth(password: &str, salt: &str, challenge: &str) -> String {
@@ -289,14 +299,11 @@ fn connect(address: &str) -> anyhow::Result<Conn> {
         bail!("that isn't an OBS WebSocket server (version 5)");
     }
     let mut identify = json!({ "rpcVersion": 1, "eventSubscriptions": 1 << 6 });
-    if let Some(a) = hello["d"]["authentication"].as_object() {
+    let asks = &hello["d"]["authentication"];
+    if !asks.is_null() {
         let password = secrets::get(secrets::OBS)
             .context("OBS wants a password: add it in Settings › Connections")?;
-        identify["authentication"] = json!(auth(
-            &password,
-            a["salt"].as_str().unwrap_or(""),
-            a["challenge"].as_str().unwrap_or("")
-        ));
+        identify["authentication"] = json!(answer(asks, &password)?);
     }
     ws.send(Message::Text(
         json!({ "op": 1, "d": identify }).to_string().into(),
@@ -437,6 +444,25 @@ mod tests {
         assert_ne!(a, auth("password", "salu", "challenge"));
         assert_ne!(a, auth("password", "salt", "challengf"));
         assert_eq!(a, auth("password", "salt", "challenge"));
+    }
+
+    #[test]
+    fn no_answer_without_obs_salt_and_challenge() {
+        let full = json!({ "salt": "salt", "challenge": "challenge" });
+        assert_eq!(
+            answer(&full, "password").unwrap(),
+            auth("password", "salt", "challenge")
+        );
+        for asks in [
+            json!({ "challenge": "challenge" }),
+            json!({ "salt": "salt" }),
+            json!({ "salt": "", "challenge": "challenge" }),
+            json!({ "salt": 1, "challenge": "challenge" }),
+            json!({}),
+            json!(true),
+        ] {
+            assert!(answer(&asks, "password").is_err(), "{asks}");
+        }
     }
 
     #[test]
