@@ -2466,7 +2466,7 @@ dependencies = [
 
 [[package]]
 name = "misterhub-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "misterhub-device"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hidapi",
  "image",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "misterhub-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "misterhubd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
