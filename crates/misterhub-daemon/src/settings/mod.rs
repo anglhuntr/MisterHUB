@@ -145,7 +145,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
     #[cfg(unix)]
     watch_for_focus(event_loop.create_proxy());
 
-    let data_dir = crate::dirs::local().map(|d| d.join("WebView2"));
+    let data_dir = crate::dirs::browser(Path::new("WebView2"));
     let mut context = WebContext::new(data_dir);
     let config_dir = opts
         .config

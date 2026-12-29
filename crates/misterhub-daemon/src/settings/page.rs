@@ -7,7 +7,7 @@
 //! MisterHUB but the plugin socket every plugin gets.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use serde_json::{Value as Json, json};
@@ -69,7 +69,7 @@ pub fn run(args: &[OsString]) -> anyhow::Result<()> {
         .with_visible(false)
         .build(&event_loop)
         .context("creating the page's window")?;
-    let data_dir = crate::dirs::local().map(|d| d.join("PluginPages").join(&folder));
+    let data_dir = crate::dirs::browser(&Path::new("PluginPages").join(&folder));
     let mut context = WebContext::new(data_dir);
     let dir = s.dir.clone();
     let builder = WebViewBuilder::new_with_web_context(&mut context);

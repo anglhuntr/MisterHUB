@@ -46,10 +46,12 @@ Updates, or with `update_check = false` in the config. The last answer is kept i
 
 **Portable.** The portable zip has a `portable.txt` beside `MisterHUB.exe`. While that
 file is there, everything MisterHUB keeps (config, profiles, pictures, log, plugins) goes in a
-`data` folder beside the exe instead of `%APPDATA%` and `%LOCALAPPDATA%`. Saved passwords
-and tokens are encrypted for one Windows account, so on another PC enter them again. To update
-a portable copy, quit it and unpack the new zip over its folder; **Update now** opens the
-release page instead of running a setup.
+`data` folder beside the exe instead of `%APPDATA%` and `%LOCALAPPDATA%`. The one exception: in
+a folder so deep that its paths get too long for Windows, the browser data of the settings
+window and of plugins' pages goes in `%LOCALAPPDATA%\MisterHUB`. Saved passwords and tokens are
+encrypted for one Windows account, so on another PC enter them again. To update a portable copy,
+quit it and unpack the new zip over its folder; **Update now** opens the release page instead of
+running a setup.
 
 ## The config file
 

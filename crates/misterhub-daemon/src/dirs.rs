@@ -10,8 +10,10 @@
 //! encrypted for one Windows account (see [`crate::secrets`]), so they have to be entered
 //! again on another PC.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+use sha2::{Digest, Sha256};
 
 /// The file that makes a copy portable.
 pub const MARKER: &str = "portable.txt";
@@ -43,6 +45,37 @@ pub fn local() -> Option<PathBuf> {
         Some(data) => Some(data.join("local")),
         None => system_local(),
     }
+}
+
+/// The folder for the browser data of a window that shows a page: `name` in [`local`].
+///
+/// WebView2 can't keep files whose paths are over Windows' usual 260 characters: its storage
+/// then hangs for seconds each time it's opened, and nothing the page stores is kept. So a
+/// portable copy in a very deep folder keeps this, and only this, in the Windows user's own
+/// folder.
+pub fn browser(name: &Path) -> Option<PathBuf> {
+    let beside = local()?.join(name);
+    let Some(data) = portable().filter(|_| cfg!(windows) && !has_room(&beside)) else {
+        return Some(beside);
+    };
+    let own = system_local()?.join(copy_name(data)).join(name);
+    // No better there: then at least it stays with the copy.
+    Some(if has_room(&own) { own } else { beside })
+}
+
+/// Whether the browser's own files fit under `dir`. The longest it was seen to make are 93
+/// characters past it.
+fn has_room(dir: &Path) -> bool {
+    const MAX_PATH: usize = 260;
+    const INSIDE: usize = 110;
+    dir.to_string_lossy().encode_utf16().count() + INSIDE < MAX_PATH
+}
+
+/// A name for the portable copy whose data is in `data`, so that two copies don't share.
+fn copy_name(data: &Path) -> String {
+    let hash = Sha256::digest(data.to_string_lossy().to_lowercase().as_bytes());
+    let short: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("portable-{short}")
 }
 
 #[cfg(windows)]
@@ -89,4 +122,33 @@ fn system_roaming() -> Option<PathBuf> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn system_local() -> Option<PathBuf> {
     xdg("XDG_STATE_HOME", ".local/state").map(|d| d.join("misterhub"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_data_fits_in_usual_folders_but_not_in_very_deep_ones() {
+        assert!(has_room(Path::new(
+            r"C:\Users\Someone\AppData\Local\MisterHUB\WebView2"
+        )));
+        assert!(has_room(Path::new(
+            r"E:\Tools\MisterHUB-0.1.1-portable\data\local\WebView2"
+        )));
+        // As long as the folder where Settings hung and forgot what it stored.
+        let deep = format!(r"C:\{}\data\local\WebView2", "x".repeat(190));
+        assert!(!has_room(Path::new(&deep)));
+        // Counted as Windows does, not in bytes.
+        let japanese = format!(r"C:\{}\data\local\WebView2", "あ".repeat(60));
+        assert!(has_room(Path::new(&japanese)));
+    }
+
+    #[test]
+    fn each_portable_copy_has_a_name_of_its_own() {
+        let a = copy_name(Path::new(r"C:\one\data"));
+        assert_eq!(a, copy_name(Path::new(r"c:\One\data")));
+        assert_ne!(a, copy_name(Path::new(r"C:\two\data")));
+        assert_eq!(a.len(), "portable-".len() + 8);
+    }
 }
