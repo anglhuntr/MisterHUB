@@ -6,7 +6,7 @@
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
@@ -301,29 +301,29 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 /// Closes a connection that isn't set up in time, whatever step it's stuck at (TLS included),
 /// so that the step fails. Dropping it calls it off.
 struct Limit {
-    hit: Arc<AtomicBool>,
+    ends: Instant,
     _call_off: Sender<()>,
 }
 
 impl Limit {
     fn on(socket: &TcpStream, within: Duration) -> std::io::Result<Self> {
         let socket = socket.try_clone()?;
-        let hit = Arc::new(AtomicBool::new(false));
+        let ends = Instant::now() + within;
         let (_call_off, called_off) = channel::<()>();
-        let told = hit.clone();
         std::thread::Builder::new()
             .name("obs limit".into())
             .spawn(move || {
                 if called_off.recv_timeout(within) == Err(RecvTimeoutError::Timeout) {
-                    told.store(true, Ordering::SeqCst);
                     let _ = socket.shutdown(Shutdown::Both);
                 }
             })?;
-        Ok(Self { hit, _call_off })
+        Ok(Self { ends, _call_off })
     }
 
+    /// Whether the time is up. By the clock, not by what the thread above has done: a read that
+    /// ran out of time by itself can get here before it.
     fn hit(&self) -> bool {
-        self.hit.load(Ordering::SeqCst)
+        Instant::now() >= self.ends
     }
 }
 
@@ -365,9 +365,10 @@ fn connect_within(address: &str, within: Duration) -> anyhow::Result<Conn> {
     // A frozen OBS stops reading: don't wait on it for good when sending, either.
     tcp.set_write_timeout(Some(within))?;
     // On Windows closing a socket doesn't wake a read that's already waiting, so reads end by
-    // themselves too. Elsewhere it does, and a read ending early would trip up TLS's handshake.
+    // themselves too, just after the limit. Elsewhere it does, and a read ending early would trip
+    // up TLS's handshake.
     #[cfg(windows)]
-    tcp.set_read_timeout(Some(within))?;
+    tcp.set_read_timeout(Some(within + Duration::from_millis(50)))?;
     let limit = Limit::on(&tcp, within)?;
     let (mut ws, _) = tungstenite::client_tls(address, tcp).map_err(|e| match e {
         _ if limit.hit() => silent(),
