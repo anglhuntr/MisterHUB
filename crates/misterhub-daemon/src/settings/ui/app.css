@@ -12,6 +12,10 @@
   --text-3: #8e8e99;
   --accent: #b05cf0;
   --accent-2: #8c3fd0;
+  /* Behind white text, and as small text on the dark: the accent itself is too light for the
+     one and too dark for the other. */
+  --accent-fill: #9c47df;
+  --accent-text: #bd74f5;
   --accent-soft: rgba(176, 92, 240, 0.16);
   --good: #2fd49a;
   --warn: #f5b031;
@@ -60,6 +64,8 @@
     --text-3: #62626c;
     --accent: #8a3dd0;
     --accent-2: #7330b4;
+    --accent-fill: #8a3dd0;
+    --accent-text: #8a3dd0;
     --accent-soft: rgba(138, 61, 208, 0.12);
     --good: #0f8f62;
     --warn: #9a6200;
@@ -167,8 +173,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .btn:hover { border-color: var(--hover-line); background: var(--hover-bg); }
 .btn:disabled { opacity: 0.45; cursor: default; }
-.btn.primary { background: linear-gradient(180deg, var(--accent), var(--accent-2)); border-color: transparent; color: #fff; font-weight: 600; }
-.btn.primary:hover { filter: brightness(1.08); }
+.btn.primary { background: linear-gradient(180deg, var(--accent-fill), var(--accent-2)); border-color: transparent; color: #fff; font-weight: 600; }
+.btn.primary:hover { background: var(--accent-2); }
 .btn.danger { color: var(--bad); }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13.5px; }
 .icon-btn {
@@ -178,9 +184,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .icon-btn:hover { background: var(--card); color: var(--text); }
 .icon-btn:disabled { opacity: 0.35; cursor: default; background: transparent; }
 .icon-btn svg, .btn svg { width: 18px; height: 18px; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .key:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, [tabindex="0"]:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
+/* On the hub, black around it keeps the ring apart from a lit key or the one that's selected. */
+#stage [data-key]:focus-visible, #stage [data-ctl]:focus-visible, #stage [data-fader]:focus-visible, #stage [data-strip]:focus-visible {
+  outline: 3px solid #fff; outline-offset: 2px;
+}
+/* A whole part of the page the keyboard waits in, when the control it was on is gone. */
+[tabindex="-1"]:not(button):focus { outline: none; }
 
 .banner {
   flex: none; margin: 12px 20px 0; padding: 10px 8px 10px 14px; font-size: 14px; line-height: 1.45;
@@ -224,8 +236,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .panel > .row { margin-bottom: 20px; }
 .grip { height: 7px; margin-bottom: -4px; flex: none; position: relative; z-index: 4; cursor: ns-resize; }
 .grip:hover { background: var(--accent-soft); }
+.grip:focus-visible { background: var(--accent); outline: none; }
 body.sheet .stage, body.sheet .grip, body.sheet .library { display: none; }
 body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
+/* Nothing selected: a line or two on how to start, and the rest is the hub's. */
+body.idle .grip { display: none; }
+body.idle .panel { height: auto; padding: 12px 22px 14px; }
+body.idle .empty-panel { padding: 0; }
+body.idle .empty-panel .big { font-size: 14.5px; margin-bottom: 2px; }
 .sheet-tabs {
   position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 4px;
   margin: 0 -22px 18px; padding: 12px 22px; background: var(--bg-2); border-bottom: 1px solid var(--line);
@@ -253,7 +271,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .profile-pick:hover { border-color: var(--hover-line); background: var(--hover-bg); }
 .profile-pick .pp-label { color: var(--text-3); font-size: 13px; }
 .profile-pick b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.profile-pick .star { color: var(--accent); font-size: 11px; }
+.profile-pick .star { color: var(--accent-text); font-size: 11px; }
 .profile-pick svg { width: 16px; height: 16px; color: var(--text-2); flex: none; }
 .profile-pick.profile-more { width: 34px; padding: 0; justify-content: center; }
 .profile-pick.profile-add { gap: 6px; padding-left: 9px; }
@@ -271,7 +289,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 }
 .lib-edit svg { width: 16px; height: 16px; }
 .lib-edit:hover { color: var(--text); border-color: var(--hover-line); }
-.lib-edit.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.lib-edit.on { background: var(--accent-fill); border-color: var(--accent-fill); color: #fff; }
 .lib-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 8px; }
 .lib-tools .btn svg { width: 14px; height: 14px; }
 .lib-ctls { display: flex; gap: 2px; margin-left: auto; }
@@ -346,7 +364,8 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .lib-group:not([open]) > summary svg { transform: rotate(-90deg); }
 .lib-group > summary .n { margin-left: auto; font-weight: 500; color: var(--text-3); }
 .lib-item { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 8px; cursor: grab; }
-.lib-item:hover, .lib-item:focus-visible { background: var(--hover-soft); outline: none; }
+.lib-item:hover, .lib-item:focus-visible { background: var(--hover-soft); }
+.lib-item:focus-visible { outline-offset: -2px; }
 .lib-item:active { cursor: grabbing; }
 .lib-item.nope { opacity: 0.35; }
 .lib-icon {
@@ -376,7 +395,9 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .sw.custom input { position: absolute; inset: -10px; width: 44px; height: 44px; padding: 0; border: 0; opacity: 0; cursor: pointer; }
 
 /* ---------- the board of modules ---------- */
-.board { position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
+/* The board is drawn at --s of its size. What's written on it gets bigger as that gets smaller,
+   as far as there's room, so it can still be read. (What's on the keys is the hub's own.) */
+.board { --name-size: clamp(12.5px, 10.5px / var(--s, 1), 18px); --small-size: clamp(11px, 10px / var(--s, 1), 17px); position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
 /* The base plate and its empty spots; modules sit on top of it. */
 .card.plate { background: linear-gradient(160deg, #1d1d21 0%, #141417 70%, #121214 100%); }
 .socket { position: absolute; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); }
@@ -390,7 +411,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
   color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer;
 }
 .board-turn button:hover { color: var(--text); }
-.board-turn button.on { background: var(--accent); color: #fff; }
+.board-turn button.on { background: var(--accent-fill); color: #fff; }
 /* Pages of keys, at the top middle of the picture of the hub. */
 .page-tabs {
   position: absolute; left: 50%; top: 12px; transform: translateX(-50%); display: flex; padding: 2px; gap: 2px;
@@ -402,7 +423,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 }
 .page-tabs button b { font-weight: 700; }
 .page-tabs button:hover { color: var(--text); }
-.page-tabs button.on { background: var(--accent); color: #fff; }
+.page-tabs button.on { background: var(--accent-fill); color: #fff; }
 .page-tabs button.add { color: var(--text-3); }
 .page-tabs button.add:hover { color: var(--text); }
 .notice { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--hover-bg); border: 1px solid var(--hover-line); border-left: 3px solid var(--accent); font-size: 14px; line-height: 1.45; color: var(--text-2); }
@@ -430,18 +451,19 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .card-foot {
   height: 38px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 16px;
   background: rgba(0, 0, 0, 0.22); border-top: 1px solid rgba(255, 255, 255, 0.04);
-  color: var(--text-2); font-size: 12.5px; font-weight: 600;
+  color: var(--text-2); font-size: var(--name-size); font-weight: 600;
 }
 .card-foot .name { flex: 1; }
 /* A module's own settings: a button that reads as one against the dark card. */
 .card-foot .foot-btn {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; flex: none;
-  border-radius: 7px; cursor: pointer; color: #f0f0f4; font: 600 12.5px/1 var(--font);
+  border-radius: 7px; cursor: pointer; color: #f0f0f4; font: 600 var(--name-size)/1 var(--font);
   background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.22);
 }
 .card-foot .foot-btn svg { width: 15px; height: 15px; }
+.card-foot.tight .foot-btn span { display: none; }
 .card-foot .foot-btn:hover { background: rgba(255, 255, 255, 0.2); color: #fff; }
-.card-foot .foot-btn.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+.card-foot .foot-btn.on { color: #fff; background: var(--accent-fill); border-color: var(--accent-fill); }
 .card-foot .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
 .dot.on { background: var(--good); box-shadow: 0 0 8px rgba(47, 212, 154, 0.7); }
@@ -507,7 +529,8 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
   background: conic-gradient(from 0deg, #3a3a40, #101012, #45454c, #121214, #3a3a40);
   box-shadow: inset 0 0 0 2px #0b0b0d;
 }
-.knob-name { position: absolute; width: 90px; text-align: center; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Placed by its middle, so it can be turned back upright in place. */
+.knob-name { position: absolute; width: 90px; height: 20px; margin: -10px 0 0 -45px; line-height: 20px; text-align: center; font-size: var(--small-size); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* roller */
 .wheel {
@@ -515,7 +538,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
   background: repeating-linear-gradient(180deg, #2b2b31 0 6px, #141417 6px 12px);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05), inset 0 6px 10px rgba(0, 0, 0, 0.6), inset 0 -6px 10px rgba(0, 0, 0, 0.6);
 }
-.wheel span { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 90%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 8px; border-radius: 8px; background: rgba(10, 10, 12, 0.8); font-size: 11px; color: var(--text-2); }
+.wheel span { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 90%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 8px; border-radius: 8px; background: rgba(10, 10, 12, 0.8); font-size: var(--small-size); color: var(--text-2); }
 
 /* base and sliders: the LED strips */
 .strip {
@@ -528,7 +551,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .fader { position: absolute; top: 8px; bottom: 6px; width: 80px; border-radius: 10px; cursor: pointer; }
 .fader:hover { background: rgba(255, 255, 255, 0.03); }
 .fader .track { left: 36px; top: 12px; bottom: 30px; }
-.fader-name { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fader-name { position: absolute; left: 0; right: 0; bottom: 4px; text-align: center; font-size: var(--small-size); color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-turn .fader-name { transform: rotate(var(--unturn, 0deg)); }
 .fader.moved .track::after { box-shadow: 0 0 0 2px var(--accent), 0 0 14px var(--accent); }
 
@@ -562,6 +585,7 @@ body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 .row { display: flex; gap: 8px; align-items: center; }
 .row > .grow { flex: 1; min-width: 0; }
 .hint { color: var(--text-3); font-size: 13px; margin-top: 6px; }
+.section > .hint + :not(.hint) { margin-top: 14px; }
 .hint.bad { color: var(--bad); }
 
 input[type=text], input[type=password], input[type=number], select, textarea {
@@ -649,9 +673,12 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .menu {
   position: fixed; z-index: 50; min-width: 220px; padding: 6px; border-radius: 10px;
   background: var(--menu); border: 1px solid var(--line-2); box-shadow: 0 16px 40px var(--shadow);
+  max-height: calc(100vh - 16px); overflow-y: auto;
 }
 .menu button { display: flex; width: 100%; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; }
-.menu button:hover { background: var(--card-2); }
+.menu button { flex: none; }
+.menu button:hover, .menu button:focus-visible { background: var(--card-2); }
+.menu button:focus-visible { outline-offset: -2px; }
 .menu button.danger { color: var(--bad); }
 .menu .shortcut { margin-left: auto; padding-left: 18px; color: var(--text-2); font-size: 13px; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 2px; }
