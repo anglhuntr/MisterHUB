@@ -5186,7 +5186,6 @@ function startTour() {
     refocus();
     window.removeEventListener('resize', place);
     document.removeEventListener('keydown', keys, true);
-    try { localStorage.setItem('mh.tour', 'seen'); } catch { /* no storage */ }
   };
   const go = (n) => { i = n; show(); };
   function place() {
@@ -5236,6 +5235,8 @@ function startTour() {
   window.addEventListener('resize', place);
   document.addEventListener('keydown', keys, true);
   show();
+  // Seen once it's up: closing the window during it is a way of saying no, too.
+  try { localStorage.setItem('mh.tour', 'seen'); } catch { /* no storage */ }
 }
 
 /** The tour, the first time the window opens with a config it can show. */
