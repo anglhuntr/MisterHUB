@@ -342,16 +342,19 @@ where ours came from.
 - The **Profile** menu picks the profile to edit, which the hub shows too. The **⋯** button next
   to it renames, copies, exports or deletes that profile; **Add** makes a new one, picks an
   app's or a game's from the gallery, or imports them from a file or from MasterHUB.
+- The keyboard reaches everything: Tab goes to the keys, knobs, wheels and the dial on the
+  picture of the hub, Enter or Space picks one, the arrow keys move within menus, tabs and
+  choices, and Esc lets go of what's selected or closes the settings pages.
 - General: start-up profile, appearance and font, screensaver, press timing, weather.
 - Lighting also has the status lights.
 - Advanced: the switch for scripts and AI assistants, backups and the config file,
   with the line to paste for Claude Code or Claude Desktop.
 - About: the version, where to report a problem, the licence and thanks.
 - Changes save themselves a moment after you make them, and the service applies them within a
-  second, so the hub follows along as you edit (**Save** or Ctrl+S saves at once). A change
-  that isn't valid yet waits, marked, until it is. Comments and layout in the file are kept, and
-  the version before the first save is kept as `config.toml.bak`. Undo and redo with Ctrl+Z /
-  Ctrl+Y; they save too.
+  second, so the hub follows along as you edit (Ctrl+S saves at once). A change that isn't valid
+  yet, or couldn't be saved, waits; a **Save** button at the top then tries again. Comments and
+  layout in the file are kept, and the version before the first save is kept as `config.toml.bak`.
+  Undo and redo with Ctrl+Z / Ctrl+Y; they save too.
 
 It is the same exe (`MisterHUB --settings`) in a window of its own, so the hub keeps working
 while it is open. It uses the WebView2 runtime that comes with Windows 10 and 11.

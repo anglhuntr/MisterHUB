@@ -242,6 +242,112 @@ function icon(name) {
   return t.content.firstChild;
 }
 
+/* ------------------------------------------------------------------ keyboard */
+
+/*
+ * Parts of the page are drawn again after most changes, which takes away the very control the
+ * keyboard was on. keepFocus() puts it back on the same control in the new drawing.
+ */
+const FOCUSABLE = 'button, input, select, textarea, summary, [tabindex]';
+const reachable = (root) => [...root.querySelectorAll(FOCUSABLE)].filter((el) => !el.disabled && el.getClientRects().length);
+
+/** What tells a control from the others: its place on the hub, or its name and where it is. */
+function controlId(el) {
+  for (const k of ['key', 'ctl', 'fader', 'strip', 'foot']) if (el.dataset[k] !== undefined) return `${k} ${el.dataset[k]}`;
+  if (el.closest('#profiles')) return el.className; // its text is the profile's name
+  const named = el.matches('button, summary, [role=button]') ? el.textContent : '';
+  return [el.tagName, el.type || '', el.getAttribute('aria-label') || named,
+    el.closest('.field')?.querySelector('label')?.textContent || '', el.closest('.section')?.querySelector('h3')?.textContent || ''].join('|');
+}
+
+/** The control the keyboard was put back on, until the person does something with it. */
+let putBack = null;
+/** 1 or -1 while Tab or Shift+Tab is leaving a control: a change may be saved on the way out. */
+let tabbing = 0;
+/** The field Tab is leaving with a change to save: nothing has the keyboard while that happens. */
+let leaving = null;
+window.addEventListener('change', (e) => { if (tabbing) leaving = e.target; }, true);
+window.addEventListener('keydown', (e) => {
+  putBack = null;
+  tabbing = e.key === 'Tab' ? (e.shiftKey ? -1 : 1) : 0;
+  if (tabbing) setTimeout(() => { tabbing = 0; leaving = null; });
+}, true);
+window.addEventListener('pointerdown', () => { putBack = null; }, true);
+
+/** Draw `root` again with `draw`, keeping the keyboard on the control it's on. */
+function keepFocus(root, draw) {
+  const el = leaving || document.activeElement;
+  if (!el || el === root || !root.contains(el)) { draw(); return; }
+  const id = controlId(el);
+  const before = reachable(root);
+  const at = before.indexOf(el);
+  const nth = before.filter((x) => controlId(x) === id).indexOf(el);
+  const look = `${el.tagName} ${el.classList[0]}`;
+  draw();
+  if (el.isConnected) return;
+  const after = reachable(root);
+  const same = after.filter((x) => controlId(x) === id);
+  let to = same[Math.min(nth, same.length - 1)];
+  // Its name changed (Hide became Show), or it's gone: then stay close by.
+  if (!to && after[at] && `${after[at].tagName} ${after[at].classList[0]}` === look) to = after[at];
+  if (to && tabbing && el.matches('input, textarea')) {
+    const all = reachable(document).filter((x) => x.tabIndex >= 0);
+    const next = all[all.indexOf(to) + tabbing];
+    if (next) { leaving = null; next.focus(); return; }
+  }
+  if (!to) { root.tabIndex = -1; to = root; }
+  to.focus({ preventScroll: true });
+  putBack = to;
+}
+
+/** Remember where the keyboard is; what's returned puts it back there, even if that part of
+ * the page has been drawn again since. */
+function focusBack() {
+  const el = document.activeElement;
+  if (!el || el === document.body) return () => {};
+  const root = el.closest('#profiles, #stage, #panel, #library');
+  const id = root && controlId(el);
+  return () => {
+    const to = el.isConnected ? el : root && (reachable(root).find((x) => controlId(x) === id) || root);
+    if (to === root && root) root.tabIndex = -1;
+    to?.focus({ preventScroll: true });
+  };
+}
+
+/** While a dialog or the tour is up, the page behind it is out of reach. */
+function behind(inert) { document.querySelectorAll('.top, #banner, .main').forEach((el) => { el.inert = inert; }); }
+
+/** Tab goes to a set of choices or tabs as one stop, on the one that's picked. */
+function oneStop(group) {
+  const items = [...group.querySelectorAll('[role=radio], [role=tab]')];
+  const on = items.find((el) => el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true') || items[0];
+  items.forEach((el) => { el.tabIndex = el === on ? 0 : -1; });
+  return group;
+}
+// The arrow keys, Home and End move within a menu, a set of choices or a row of tabs.
+document.addEventListener('keydown', (e) => {
+  if (S.recording || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+  const item = e.target.closest?.('[role=radio], [role=tab], [role=menuitem]');
+  const group = item?.closest('[role=radiogroup], [role=tablist], [role=menu]');
+  if (!group) return;
+  const items = [...group.querySelectorAll(`[role=${item.getAttribute('role')}]`)];
+  const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+  const to = step ? items[(items.indexOf(item) + step + items.length) % items.length]
+    : e.key === 'Home' ? items[0] : e.key === 'End' ? items[items.length - 1] : null;
+  if (!to) return;
+  e.preventDefault();
+  if (item.getAttribute('role') !== 'menuitem') items.forEach((el) => { el.tabIndex = el === to ? 0 : -1; });
+  to.focus();
+  // Colours are only moved between: Space or Enter picks one.
+  if (to !== item && group.matches('.seg, [role=tablist]')) to.click();
+});
+
+/** For a part of the picture of the hub that isn't a button: the keyboard works it like one. */
+const asButton = (name, on) => ({
+  role: 'button', tabindex: '0', title: name, 'aria-label': name, 'aria-pressed': String(!!on),
+  onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } },
+});
+
 /* ------------------------------------------------------------------ state */
 
 /** How the hub sits, from the config: 'horizontal' (lying flat) or 'vertical' (standing up).
@@ -514,8 +620,9 @@ function liveDialKids(name, zone) {
 /** Something is half-done here (typing, a question, a shortcut being recorded): don't redraw. */
 function busy() {
   const f = document.activeElement;
+  // A control the keyboard was only put back on isn't being used yet.
   return !$('#modal').hidden || S.recording
-    || (f && f !== document.body && f.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]'));
+    || (f && f !== document.body && f !== putBack && f.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]'));
 }
 
 /** Show the profile the hub went over to, when the person isn't in the middle of something. */
@@ -583,7 +690,7 @@ function showInput(e) {
   if (e.t === 'notice') {
     // Something to know about the hub, such as the base keeping the computer awake.
     if (e.text) tiltBanner(e.text);
-    else if ($('#banner').classList.contains('info')) banner(null);
+    else setNotice('tilt', null);
     return;
   }
   const flash = (el) => {
@@ -1428,7 +1535,9 @@ function renderLibrary() {
     onclick: () => { S.lib.tab = id; if (id === 'apps') loadApps(); renderLibrary(); },
   }, label);
   const editing = S.lib.edit;
-  lib.querySelector('.lib-tabs').replaceChildren(tabBtn('actions', 'Actions'), tabBtn('apps', 'Apps'));
+  const tabs = lib.querySelector('.lib-tabs');
+  keepFocus(tabs, () => tabs.replaceChildren(tabBtn('actions', 'Actions'), tabBtn('apps', 'Apps')));
+  oneStop(tabs);
   const edit = lib.querySelector('.lib-edit');
   edit.classList.toggle('on', editing);
   edit.setAttribute('aria-pressed', String(editing));
@@ -1486,14 +1595,15 @@ function renderLibrary() {
   a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null,
   editing ? h('span', { class: 'lib-ctls' }, ctls(a)) : null);
   const none = (text) => [h('div', { class: 'lib-none' }, text)];
-  lib.querySelector('.lib-list').replaceChildren(tools || '', ...(appsTab
+  const list = lib.querySelector('.lib-list');
+  keepFocus(list, () => list.replaceChildren(tools || '', ...(appsTab
     ? (groups[0][1].length ? [h('div', { class: 'lib-apps' }, groups[0][1].map(item))]
       : none(!S.apps ? 'Looking for apps…' : q ? 'No app has that name.' : hiddenHere ? 'Every app is hidden. Click Edit to show them again.' : 'No apps found.'))
     : groups.length ? groups.map(([g, list]) => h('details', {
       class: 'lib-group', open: q || !S.lib.shut.has(g),
       ontoggle: (e) => { if (!q) { if (e.currentTarget.open) S.lib.shut.delete(g); else S.lib.shut.add(g); } },
     }, h('summary', null, icon('chevron'), g, h('span', { class: 'n' }, list.length)), list.map(item)))
-      : none(q ? 'No action has that name.' : 'Every action is hidden. Click Edit to show them again.')));
+      : none(q ? 'No action has that name.' : 'Every action is hidden. Click Edit to show them again.'))));
   lib.querySelector('.lib-foot').textContent = tr(editing
     ? (appsTab
       ? 'The eye hides an app from this list; Show all brings them back. Nothing else changes: keys that open it still do.'
@@ -1509,7 +1619,8 @@ function renderTop() {
   syncTheme();
   syncLanguage().then((changed) => { if (changed) renderAll(); });
   const p = P();
-  $('#profiles').replaceChildren(h('button', {
+  const anew = (...kids) => keepFocus($('#profiles'), () => $('#profiles').replaceChildren(...kids));
+  anew(h('button', {
     class: 'profile-pick', title: 'Pick the profile to edit (the hub shows it too)', 'aria-haspopup': 'menu',
     onclick: (e) => pickProfileMenu(e.currentTarget),
   }, h('span', { class: 'pp-label' }, 'Profile'), profileIcon(p), h('b', null, p.name ? raw(p.name) : '(no name)'),
@@ -1525,9 +1636,13 @@ function renderTop() {
   const d = dirty();
   const waiting = d && problems().length > 0;
   const st = $('#status');
-  st.textContent = tr(!d ? (S.savedNote || '') : waiting ? 'Not saved: fix what’s marked' : 'Saving…');
-  st.className = `status${waiting ? ' dirty' : ''}`;
-  $('#save').disabled = !d;
+  const stuck = d && (waiting || S.saveFailed);
+  st.textContent = tr(!d ? (S.savedNote || '') : waiting ? 'Not saved: fix what’s marked' : stuck ? 'Not saved' : 'Saving…');
+  st.className = `status${stuck ? ' dirty' : ''}`;
+  // Changes save themselves; the button is there when one couldn't be.
+  const had = document.activeElement === $('#save');
+  $('#save').hidden = !stuck;
+  if (had && !stuck) $('#prefs').focus();
   $('#undo').disabled = !S.undo.length;
   $('#redo').disabled = !S.redo.length;
 }
@@ -1801,12 +1916,13 @@ function renderStage() {
     const scene = pad.scene && face && !k?.image && !k?.color
       ? { backgroundImage: cssUrl(pad.scene), backgroundSize: '500% 300%', backgroundPosition: `${(i % 5) * 25}% ${Math.floor(i / 5) * 50}%` }
       : {};
+    const name = `Key ${i + 1}: ${k?.plugin ? describeAction(k) : !k?.action && liveOf(k?.show) ? `Shows ${liveOf(k.show)[1].toLowerCase()}` : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`;
     keys.push(h('button', {
       class: `key${face ? face.cls : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}${keyHas(k) && inheritedFrom(k) ? ' inherited' : ''}`,
       'data-key': i,
       'data-from': keyHas(k) ? inheritedFrom(k) || null : null,
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null, ...(face?.style || {}), ...scene },
-      title: `Key ${i + 1}: ${k?.plugin ? describeAction(k) : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`,
+      title: name, 'aria-label': name, 'aria-pressed': String(isSel('key', 'i', i)),
       onclick: () => pick({ t: 'key', i }),
       oncontextmenu: (e) => { e.preventDefault(); select({ t: 'key', i }); keyMenu(i, { left: e.clientX, bottom: e.clientY }); },
       draggable: 'true',
@@ -1850,7 +1966,7 @@ function renderStage() {
   const dialCard = at.dial && card('dial', 'Dial', at.dial,
     h('div', {
       class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}${S.down.has('dial') ? ' pressed' : ''}`, 'data-ctl': 'dial',
-      title: 'Dial', onclick: () => pick({ t: 'dial' }),
+      ...asButton('Dial', isSel('dial')), onclick: () => pick({ t: 'dial' }),
     }, h('div', {
       class: 'dial-screen',
       style: { backgroundImage: dial.screen && !dialLive && !dial.plugin ? cssUrl(dial.screen) : null },
@@ -1859,6 +1975,9 @@ function renderStage() {
 
   const knobLight = lightFor(p, 'knobs');
   const knobPos = { middle: [87, 12], left: [34, 110], right: [140, 110] };
+  // A knob's name goes under it as the board shows it: on a module turned on its side, that's
+  // beside it. (Upside down it stays on its own side, above, where there's room.)
+  const nameAt = { 90: [50, 0], 270: [-50, 0] }[at.knobs?.rot] || [0, 50];
   const knobs = Object.entries(knobPos).map(([pos, [x, y]]) => {
     const look = ledLook(knobLight, p.knobs?.[pos]?.color);
     return [
@@ -1866,9 +1985,9 @@ function renderStage() {
         class: `knob ${look.cls}${isSel('knob', 'pos', pos) ? ' sel-ring' : ''}${S.down.has(`knob:${pos}`) ? ' pressed' : ''}`,
         'data-ctl': `knob:${pos}`,
         style: { left: `${x}px`, top: `${y}px`, background: 'var(--led)', ...look.style },
-        title: KNOBS[pos], onclick: () => pick({ t: 'knob', pos }),
+        ...asButton(KNOBS[pos], isSel('knob', 'pos', pos)), onclick: () => pick({ t: 'knob', pos }),
       }),
-      h('div', { class: 'knob-name', title: KNOBS[pos], style: { left: `${x - 6}px`, top: `${y + 80}px` } },
+      h('div', { class: 'knob-name', title: KNOBS[pos], style: { left: `${x + 39 + nameAt[0]}px`, top: `${y + 39 + nameAt[1]}px` } },
         turnLabel(p.knobs?.[pos]) || pos[0].toUpperCase() + pos.slice(1)),
     ];
   });
@@ -1878,7 +1997,7 @@ function renderStage() {
   const wheels = [['left', 22, 246], ['right', 270, 494]].map(([side, a, b]) => h('div', {
     class: `wheel${isSel('wheel', 'side', side) ? ' sel-ring' : ''}`, 'data-ctl': `wheel:${side}`,
     style: { left: `${a}px`, width: `${b - a}px` },
-    title: WHEELS[side], onclick: () => pick({ t: 'wheel', side }),
+    ...asButton(WHEELS[side], isSel('wheel', 'side', side)), onclick: () => pick({ t: 'wheel', side }),
   }, h('span', null, turnLabel(p.wheels?.[side]) || (side === 'left' ? 'Left' : 'Right'))));
   const rollerCard = at.roller && card('roller', 'Scroll wheels', at.roller, wheels);
 
@@ -1897,7 +2016,7 @@ function renderStage() {
   const baseCard = card('base', 'Base', plate,
     [sockets, h('div', {
       class: `strip base-strip hit ${baseLook.cls}${isSel('lighting', 'm', 'base') ? ' sel-ring' : ''}`,
-      style: baseLook.style, title: 'Base lighting', onclick: () => pick({ t: 'lighting', m: 'base' }),
+      'data-strip': 'base', style: baseLook.style, ...asButton('Base lighting', isSel('lighting', 'm', 'base')), onclick: () => pick({ t: 'lighting', m: 'base' }),
     })],
     footButton('light', 'Base lighting', { t: 'lighting', m: 'base' }));
   baseCard.classList.add('plate');
@@ -1912,7 +2031,7 @@ function renderStage() {
           // Not a data-ctl: actions aren't dropped on a fader, it sets a level.
           class: `fader${isSel('fader', 'n', n) ? ' sel-ring' : ''}`, 'data-fader': n,
           style: { left: `${sw / 2 - 40 + (i - 2) * 88}px` },
-          title: faderTitle(n), onclick: () => pick({ t: 'fader', n }),
+          ...asButton(faderTitle(n), isSel('fader', 'n', n)), onclick: () => pick({ t: 'fader', n }),
         },
         h('div', { class: `track ${look.cls}`, style: { ...look.style, '--down': faderDown(i) } }),
         h('div', { class: 'fader-name' }, faderLabel(p.faders?.[n]) || String(n)));
@@ -1940,9 +2059,10 @@ function renderStage() {
     class: 'link-btn', onclick: () => { setShowAway(hideAway); renderStage(); },
   }, hideAway ? (away.length === 1 ? 'Show the module that isn’t connected' : `Show ${away.length} modules that aren’t connected`)
     : 'Hide modules that aren’t connected') : null;
-  stage.replaceChildren(board, turnButton, pageTabs(), h('div', { class: 'stage-hint' },
-    off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.'
-      : 'Drag an action onto a key, knob, wheel or the dial, or click one to change it.', awayToggle ? ' ' : null, awayToggle));
+  // How to use it is said under the hub and under the list, so here only what's special.
+  keepFocus(stage, () => stage.replaceChildren(board, turnButton, pageTabs(), ...(off || awayToggle ? [h('div', { class: 'stage-hint' },
+    off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.' : null,
+    off && awayToggle ? ' ' : null, awayToggle)] : [])));
   fitBoard();
   fitLabels(stage);
 }
@@ -1963,9 +2083,9 @@ function pageTabs() {
     // Dragging a key onto a tab opens that page, to drop it there.
     ondragover: () => { if (typeof S.drag === 'number' && n !== curPage()) openPage(n); },
   }, h('b', null, n + 1), pg.name ? raw(` ${pg.name}`) : '')) : [];
-  return h('div', { class: 'page-tabs', role: 'tablist', 'aria-label': 'Pages of keys' }, tabs,
+  return oneStop(h('div', { class: 'page-tabs', role: 'tablist', 'aria-label': 'Pages of keys' }, tabs,
     h('button', { class: 'add', title: 'Add a page of keys to this profile', onclick: () => addPage() },
-      count > 1 ? '+' : '+ Page'));
+      count > 1 ? '+' : '+ Page')));
 }
 
 function openPage(n) {
@@ -2144,6 +2264,14 @@ function fitBoard() {
   const s = Math.min((stage.clientWidth - 48) / bw, room / bh, 1.35);
   board.style.top = `${top + room / 2}px`;
   board.style.transform = `translate(-50%, -50%) scale(${Math.max(s, 0.15)})`;
+  // Names and buttons on it grow as it shrinks, to stay readable (app.css).
+  board.style.setProperty('--s', Math.max(s, 0.15).toFixed(3));
+  // Where a module’s name and its button don’t both fit, the button is only its icon.
+  board.querySelectorAll('.card-foot').forEach((foot) => {
+    foot.classList.remove('tight');
+    const name = foot.querySelector('.name');
+    foot.classList.toggle('tight', name.scrollWidth > name.clientWidth);
+  });
 }
 window.addEventListener('resize', fitBoard);
 // The stage also changes size when a message appears or goes, or the panel is dragged.
@@ -2157,24 +2285,36 @@ function pick(sel) {
 
 function select(sel) {
   if (sel.t === 'lighting' && sel.m) S.lightModule = sel.m;
+  const was = S.sel;
+  const inPanel = $('#panel').contains(document.activeElement);
+  if (isSheet(sel) && !isSheet(was)) S.sheetFrom = focusBack();
   S.sel = sel;
   stopRecording();
   renderStage();
   renderPanel(true);
   renderLibrary();
+  // Into Settings and back out, the keyboard comes along.
+  if (isSheet(sel) && !isSheet(was)) $('#panel .sheet-tabs .on').focus({ preventScroll: true });
+  else if (sel.t === 'none' && isSheet(was)) { S.sheetFrom?.(); S.sheetFrom = null; }
+  else if (sel.t === 'none' && inPanel) $(`#stage [data-${was.t === 'key' ? `key="${was.i}"` : was.t === 'fader' ? `fader="${was.n}"` : was.t === 'keypad' ? 'foot="keypad"' : `ctl="${was.t}${was.pos || was.side ? `:${was.pos || was.side}` : ''}"`}]`)?.focus({ preventScroll: true });
 }
 
 /* ------------------------------------------------------------------ panel widgets */
 
-function section(title, ...kids) { return h('div', { class: 'section' }, h('h3', null, title), kids); }
-function field(label, ...kids) { return h('div', { class: 'field' }, label ? h('label', null, label) : null, kids); }
+/** Choices take the name of the field or section they're in. */
+function nameChoices(el, name) {
+  if (name) el.querySelectorAll('[role=radiogroup]:not([aria-label])').forEach((g) => g.setAttribute('aria-label', tr(name)));
+  return el;
+}
+function section(title, ...kids) { return nameChoices(h('div', { class: 'section' }, h('h3', null, title), kids), title); }
+function field(label, ...kids) { return nameChoices(h('div', { class: 'field' }, label ? h('label', null, label) : null, kids), label); }
 function hint(text, bad = false) { return h('div', { class: `hint${bad ? ' bad' : ''}` }, text); }
 
 function seg(options, value, onpick) {
-  return h('div', { class: 'seg', role: 'radiogroup' }, options.map(([v, label]) => h('button', {
+  return oneStop(h('div', { class: 'seg', role: 'radiogroup' }, options.map(([v, label]) => h('button', {
     class: v === value ? 'on' : '', role: 'radio', 'aria-checked': String(v === value),
     onclick: () => { if (v !== value) onpick(v); },
-  }, label)));
+  }, label))));
 }
 
 const HEX = /^#?([0-9a-f]{6})$/i;
@@ -2190,13 +2330,13 @@ function colorField({ label, value, inherit, set, tag, clearable = true }) {
     onchange: () => renderPanel(),
   });
   const pick = (on, c) => ({ role: 'radio', 'aria-checked': String(on), class: `sw${on ? ' on' : ''}`, title: c, 'aria-label': c });
-  return field(label, h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': label },
+  return field(label, oneStop(h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': label },
     clearable ? h('button', {
       ...pick(!now, inherit ? `Default (${inherit.toUpperCase()})` : 'None'),
       class: `sw none${now ? '' : ' on'}`, style: { '--c': inherit || 'transparent' }, onclick: () => set(undefined, true),
     }) : null,
     PRESETS.map((c) => h('button', { ...pick(now === c, c), style: { background: c }, onclick: () => set(c, true) })),
-    h('label', { class: `sw custom${custom ? ' on' : ''}`, title: custom ? `${now}: pick another` : 'Any colour…' }, dot, picker)));
+    h('label', { class: `sw custom${custom ? ' on' : ''}`, title: custom ? `${now}: pick another` : 'Any colour…' }, dot, picker))));
 }
 /** 0..100, optionally unset (then `def` applies). */
 function levelField({ label, value, def, set, tag, clearable = true }) {
@@ -2804,6 +2944,8 @@ function panelHead(title, sub, extra) {
 /** What opens as a sheet over the hub, like a settings window, rather than under it. */
 const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['connections', 'Connections'], ['plugins', 'Plugins'], ['advanced', 'Advanced'], ['about', 'About']];
 
+const isSheet = (sel) => SHEETS.some(([t]) => t === sel.t);
+
 function renderPanel(reset = false) {
   const panel = $('#panel');
   if (!S.doc) return;
@@ -2826,21 +2968,24 @@ function renderPanel(reset = false) {
     case 'profile': kids = profilePanel(); break;
     default: kids = emptyPanel();
   }
-  const sheet = SHEETS.some(([t]) => t === sel.t);
-  if (document.body.classList.contains('sheet') !== sheet) {
-    document.body.classList.toggle('sheet', sheet);
-    fitBoard();
-  }
+  const sheet = isSheet(sel);
+  // With nothing selected the panel only says how to start, and the hub gets the room.
+  const idle = sel.t === 'none';
+  const cls = document.body.classList;
+  const resized = cls.contains('sheet') !== sheet || cls.contains('idle') !== idle;
+  cls.toggle('sheet', sheet);
+  cls.toggle('idle', idle);
   if (sheet) {
-    kids = [h('div', { class: 'sheet-tabs', role: 'tablist' },
+    kids = [oneStop(h('div', { class: 'sheet-tabs', role: 'tablist' },
       SHEETS.map(([t, label]) => h('button', {
         role: 'tab', 'aria-selected': String(t === sel.t), class: t === sel.t ? 'on' : '',
         onclick: () => { select({ t }); if (t === 'plugins') loadPlugins(); },
       }, label)),
-      h('button', { class: 'btn small sheet-done', onclick: () => select({ t: 'none' }) }, 'Done')), kids];
+      h('button', { class: 'btn small sheet-done', onclick: () => select({ t: 'none' }) }, 'Done'))), kids];
   }
-  panel.replaceChildren(...[kids].flat(Infinity).filter(Boolean));
+  keepFocus(panel, () => panel.replaceChildren(...[kids].flat(Infinity).filter(Boolean)));
   panel.scrollTop = reset ? 0 : top;
+  if (resized) fitBoard();
 }
 
 function emptyPanel() {
@@ -3221,7 +3366,7 @@ async function pickIcon(current) {
         }
       };
       const draw = () => {
-        tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled'], ['apps', 'Apps']], tab, (v) => { tab = v; draw(); }));
+        keepFocus(tabs, () => tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled'], ['apps', 'Apps']], tab, (v) => { tab = v; draw(); })));
         if (tab === 'apps') {
           const hits = (S.apps || []).filter((a) => !q || a.name.toLowerCase().includes(q));
           grid.replaceChildren(...(hits.length ? hits.map((a) => h('button', {
@@ -3629,14 +3774,14 @@ function lightingPanel() {
 
   const effects = h('div', { class: 'effects' },
     h('button', {
-      class: here.effect === undefined ? 'on' : '', title: 'Leave it to the level below',
+      class: here.effect === undefined ? 'on' : '', 'aria-pressed': String(here.effect === undefined), title: 'Leave it to the level below',
       onclick: () => edit((o) => delete o.effect),
     }, h('span', { class: 'sw', style: { background: 'repeating-linear-gradient(90deg,#555 0 4px,transparent 4px 7px)' } }), 'Default'),
     EFFECTS.map(([v, label]) => {
       const look = ledLook({ effect: v, color: here.color ?? inherited.color ?? '#B05CF0' }, null);
       return h('button', {
         class: `${here.effect === v ? 'on' : ''}${here.effect === undefined && effEffect === v ? ' inherit' : ''}`,
-        onclick: () => edit((o) => { o.effect = v; }),
+        'aria-pressed': String(here.effect === v), onclick: () => edit((o) => { o.effect = v; }),
       }, h('span', { class: `sw ${look.cls}`, style: look.style }), label);
     }));
 
@@ -3866,7 +4011,7 @@ async function installUpdate() {
   if (!v) return;
   try {
     await MH.call('updateInstall');
-    banner(null);
+    setNotice('update', null);
     toast(`Downloading MisterHUB ${v}… Settings closes when the setup starts.`);
   } catch (e) {
     toast(e.message);
@@ -3876,7 +4021,7 @@ async function installUpdate() {
 /** The banner saying a newer MisterHUB is out. */
 function updateBanner() {
   if (!S.update) return;
-  banner(`MisterHUB ${S.update.version} is out.`, 'info', S.portable
+  setNotice('update', `MisterHUB ${S.update.version} is out.`, S.portable
     ? [{ label: tr('Download'), onclick: () => MH.call('updatePage') }]
     : [
       { label: tr('Update now'), onclick: () => installUpdate() },
@@ -4469,10 +4614,11 @@ async function browseGallery(kind = 'app') {
           e.tested ? null : h('span', { class: 'badge', title: 'Made from the app’s documentation; nobody has tried it with the app yet' }, 'Untested')),
         h('p', null, e.about));
       const draw = () => {
-        tabs.replaceChildren(...[['app', 'Apps'], ['game', 'Games']].map(([k, label]) => h('button', {
+        keepFocus(tabs, () => tabs.replaceChildren(...[['app', 'Apps'], ['game', 'Games']].map(([k, label]) => h('button', {
           class: k === kind ? 'on' : '', role: 'tab', 'aria-selected': String(k === kind),
           onclick: () => { if (k !== kind) { kind = k; box.scrollTop = 0; draw(); } },
-        }, label, h('span', { class: 'n' }, count(k)))));
+        }, label, h('span', { class: 'n' }, count(k))))));
+        oneStop(tabs);
         search.placeholder = tr(kind === 'game' ? `Search ${count(kind)} games` : `Search ${count(kind)} apps`);
         const words = q.trim().toLowerCase();
         const matches = (e) => !words || `${e.title} ${e.about} ${(e.apps || []).join(' ')} ${e.group || ''}`.toLowerCase().includes(words);
@@ -4643,30 +4789,48 @@ async function exportProfiles(profiles, name) {
 
 /* ------------------------------------------------------------------ menus, dialogs */
 
+let menuBack = null; // puts the keyboard back where it was before the menu
 function showMenu(anchor, items) {
   const menu = $('#menu');
+  if (menu.hidden) menuBack = focusBack();
   menu.replaceChildren(...items.map((it) => (it === '-' ? h('hr')
     : h('button', { role: 'menuitem', class: it[2] || '', onclick: () => { hideMenu(); it[1](); } },
       it[3] || null, it[4] || it[0].split('\t')[0], it[0].includes('\t') ? h('span', { class: 'shortcut' }, it[0].split('\t')[1]) : null))));
   menu.hidden = false;
+  menu.scrollTop = 0;
+  if (anchor.setAttribute) anchor.setAttribute('aria-expanded', 'true');
   // An element, or a point such as where the mouse was right-clicked.
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor;
   const w = menu.offsetWidth;
   menu.style.left = `${Math.min(Math.max(8, r.left), window.innerWidth - w - 8)}px`;
-  menu.style.top = `${Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8)}px`;
+  menu.style.top = `${Math.max(8, Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 8))}px`;
   menu.querySelector('button')?.focus();
 }
-function hideMenu() { $('#menu').hidden = true; }
-document.addEventListener('mousedown', (e) => { if (!$('#menu').hidden && !$('#menu').contains(e.target)) hideMenu(); });
+function hideMenu(back = true) {
+  if ($('#menu').hidden) return;
+  $('#menu').hidden = true;
+  document.querySelectorAll('[aria-expanded]').forEach((el) => el.removeAttribute('aria-expanded'));
+  if (back) menuBack?.();
+  menuBack = null;
+}
+document.addEventListener('mousedown', (e) => { if (!$('#menu').contains(e.target)) hideMenu(false); });
 
 function modal({ title, text, list, buttons, input, body, wide }) {
   return new Promise((resolve) => {
     const back = $('#modal');
     let field = null;
-    const done = (v) => { back.hidden = true; back.replaceChildren(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+    const refocus = focusBack();
+    const done = (v) => {
+      back.hidden = true;
+      back.replaceChildren();
+      document.removeEventListener('keydown', onKey, true);
+      behind(false);
+      refocus();
+      resolve(v);
+    };
     const onKey = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(buttons[0].value); }
-      if (e.key === 'Enter' && field) { e.preventDefault(); e.stopPropagation(); done(field.value); }
+      if (e.key === 'Enter' && field && e.target === field) { e.preventDefault(); e.stopPropagation(); done(field.value); }
     };
     if (input) field = h('input', { type: 'text', value: input.value, 'aria-label': input.label });
     back.replaceChildren(h('div', { class: `modal${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
@@ -4680,6 +4844,7 @@ function modal({ title, text, list, buttons, input, body, wide }) {
         onclick: () => done(b.value === '$input' ? field.value : b.value),
       }, b.label)))));
     back.hidden = false;
+    behind(true);
     document.addEventListener('keydown', onKey, true);
     (field || back.querySelector('.btn.primary') || back.querySelector('.btn'))?.focus();
     field?.select();
@@ -4692,32 +4857,54 @@ const askText = (title, label, value) => modal({
 });
 
 let toastTimer = 0;
+/** How long a message stays: long enough to read, going by its length (Chinese and Japanese
+ * say more in fewer characters). */
+const readingTime = (text) => Math.min(12000, Math.max(3200, 1500 + 60 * [...text].reduce((n, c) => n + (c > '\u2e7f' ? 3 : 1), 0)));
 function toast(text) {
   const t = $('#toast');
   t.textContent = tr(text);
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+  toastTimer = setTimeout(() => t.classList.remove('show'), readingTime(t.textContent));
 }
 
-/** A message across the top: a warning (`info`) or an error. Its first sentence (or line) is
- * the headline; the rest says what to do. */
 /** The base keeping the PC awake (the only thing the service warns about), with a way to stop
  * being told for a hub that stays on a stand. */
 function tiltBanner(text) {
-  banner(text, 'info', [{
+  setNotice('tilt', text, [{
     label: 'Don’t warn me again',
     onclick: () => {
       commit((d) => { d.tilt_warning = false; }, { panel: true });
-      banner(null);
+      setNotice('tilt', null);
       toast('Turned off. Settings ▸ General ▸ Hub turns it back on.');
     },
   }]);
 }
 
-function banner(text, kind = 'error', actions = null) {
+/* The banner has two uses: something wrong with the config, gone once that's saved, and notices,
+   which stay until they're dismissed or no longer true. A problem comes first. */
+const NOTICES = { tilt: null, update: null };
+let bannerShows = null; // 'problem', or the notice's name
+
+/** Set the notice called `name`, or take it away (null). */
+function setNotice(name, text, actions = null) {
+  NOTICES[name] = text ? { text, actions } : null;
+  if (bannerShows === name) bannerShows = null;
+  if (bannerShows !== 'problem') banner(null);
+}
+
+/** A message across the top: a warning (`info`) or an error. Its first sentence (or line) is
+ * the headline; the rest says what to do. Without one, the banner goes back to a notice. */
+function banner(text, kind = 'error', actions = null, name = 'problem') {
   const b = $('#banner');
-  if (!text) { b.hidden = true; return; }
+  if (!text) {
+    const next = Object.keys(NOTICES).find((k) => NOTICES[k]);
+    if (!next) { bannerShows = null; b.hidden = true; }
+    else if (bannerShows !== next) banner(NOTICES[next].text, 'info', NOTICES[next].actions, next);
+    return;
+  }
+  bannerShows = name;
+  b.setAttribute('role', kind === 'info' ? 'status' : 'alert');
   text = tr(text);
   b.className = `banner${kind === 'info' ? ' info' : ''}`;
   const m = /^(.+?[.:!?])(?:\s+|\n)([\s\S]+)$/.exec(text);
@@ -4726,7 +4913,7 @@ function banner(text, kind = 'error', actions = null) {
     h('span', { class: 'banner-icon' }, icon(kind === 'info' ? 'warn' : 'error')),
     h('div', { class: 'msg' }, h('div', { class: 'text' }, h('b', null, lead), rest ? h('span', { class: 'rest' }, rest) : null)),
     ...(actions || []).map((a) => h('button', { class: 'btn small banner-btn', onclick: a.onclick }, a.label)),
-    h('button', { class: 'icon-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => { b.hidden = true; } }, icon('x')));
+    h('button', { class: 'icon-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => { if (name in NOTICES) NOTICES[name] = null; banner(null); } }, icon('x')));
   b.hidden = false;
 }
 
@@ -4768,20 +4955,25 @@ window.addEventListener('keydown', (e) => {
     stopRecording(parts.join('+'));
     return;
   }
-  if (!$('#modal').hidden) return;
-  const inText = e.target.matches?.('input[type=text], input[type=number], textarea');
+  if (!$('#modal').hidden || $('.tour')) return;
+  // Anything typed in, a search or a password too: Ctrl+Z there is about the typing.
+  const inText = e.target.matches?.('textarea, input:not([type=range], [type=color], [type=checkbox], [type=radio])');
   const k = e.key.toLowerCase();
   if (e.ctrlKey && k === 's') { e.preventDefault(); save(); }
   else if (e.ctrlKey && !inText && (k === 'z' || k === 'y')) { e.preventDefault(); undo(k === 'z' && !e.shiftKey); }
   else if (e.key === 'Escape' && !$('#menu').hidden) hideMenu();
-  else if (S.sel.t === 'key' && !inText && !e.target.matches?.('select, input')) {
+  else if (e.key === 'Tab' && !$('#menu').hidden) { e.preventDefault(); hideMenu(); }
+  else if (e.key === 'Escape') {
+    // Out of what's being typed first, then out of Settings or the selected control.
+    if (inText) e.target.blur();
+    else if (S.sel.t !== 'none' && S.drag === null && !S.dragAction) select({ t: 'none' });
+  } else if (S.sel.t === 'key' && !inText && $('#menu').hidden) {
     const i = S.sel.i;
     if (e.ctrlKey && k === 'c') { e.preventDefault(); copyKey(i); }
     else if (e.ctrlKey && k === 'x') { e.preventDefault(); if (copyKey(i)) clearKey(i); }
     else if (e.ctrlKey && k === 'v') { e.preventDefault(); pasteKey(i, e.shiftKey); }
     else if (e.key === 'Delete' && keyHas(keyOf(P(), i))) { e.preventDefault(); clearKey(i); }
   }
-  else if (e.key === 'Escape') { if (!$('#menu').hidden) hideMenu(); }
 }, true);
 
 /* ------------------------------------------------------------------ load, save, close */
@@ -4819,15 +5011,16 @@ async function save(force = false, auto = false) {
   if (!S.doc) return false;
   clearTimeout(S.autoTimer);
   S.autoTimer = null;
+  // What stops it is said across the top, and Save stays up to try again with.
+  const notSaved = (why) => { if (why) banner(why); S.saveFailed = true; renderTop(); return false; };
   const errs = problems();
-  if (errs.length) { banner(`Not saved yet:\n${errs.slice(0, 5).join('\n')}`); renderTop(); return false; }
+  if (errs.length) return notSaved(`Not saved yet:\n${errs.slice(0, 5).join('\n')}`);
   const cfg = finalDoc();
   let r;
   try {
     r = await MH.call('save', { config: cfg, force });
   } catch (e) {
-    banner(`Not saved: ${e.message}`);
-    return false;
+    return notSaved(`Not saved: ${e.message}`);
   }
   if (r.conflict) {
     const v = await modal({
@@ -4836,10 +5029,11 @@ async function save(force = false, auto = false) {
       buttons: [{ label: 'Cancel', value: null }, { label: 'Reload from file', value: 'reload' }, { label: 'Overwrite', value: 'force', kind: 'primary' }],
     });
     if (v === 'force') return save(true, auto);
-    if (v === 'reload') await load();
-    return false;
+    if (v === 'reload') { await load(); return false; }
+    return notSaved();
   }
-  if (r.invalid) { banner(`Not saved: ${r.invalid}`); return false; }
+  if (r.invalid) return notSaved(`Not saved: ${r.invalid}`);
+  S.saveFailed = false;
   S.saved = JSON.stringify(cfg);
   S.savedNote = 'Saved';
   // A profile picked before it was saved can go on the hub now.
@@ -4923,6 +5117,7 @@ async function load() {
   if (!Array.isArray(S.doc.profiles) || !S.doc.profiles.length) S.doc.profiles = [{ name: 'Default' }];
   S.saved = JSON.stringify(finalDoc());
   S.savedNote = '';
+  S.saveFailed = false;
   S.undo = [];
   S.redo = [];
   const want = r.startProfile ?? S.doc.profile;
@@ -4933,7 +5128,8 @@ async function load() {
   // Something MisterHUB said about the hub before the page was there to hear it.
   S.update = r.update || null;
   S.portable = !!r.portable;
-  if (!r.problem) MH.call('notice').then((t) => { if (t) tiltBanner(t); else updateBanner(); }).catch(() => {});
+  updateBanner();
+  MH.call('notice').then((t) => { if (t) tiltBanner(t); }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   loadApps();
   await syncLanguage();
@@ -4983,8 +5179,11 @@ function startTour() {
   const hole = h('div', { class: 'tour-hole' });
   const bubble = h('div', { class: 'tour-bubble' });
   back.append(hole, bubble);
+  const refocus = focusBack();
   const end = () => {
     back.remove();
+    behind(false);
+    refocus();
     window.removeEventListener('resize', place);
     document.removeEventListener('keydown', keys, true);
     try { localStorage.setItem('mh.tour', 'seen'); } catch { /* no storage */ }
@@ -5014,6 +5213,7 @@ function startTour() {
   function show() {
     const s = TOUR[i];
     const last = i === TOUR.length - 1;
+    back.setAttribute('aria-label', tr(s.title));
     bubble.replaceChildren(
       h('div', { class: 'tour-step' }, `${i + 1} of ${TOUR.length}`),
       h('h3', null, s.title),
@@ -5032,6 +5232,7 @@ function startTour() {
     else if (e.key === 'ArrowLeft' && i > 0) { e.preventDefault(); go(i - 1); }
   }
   document.body.append(back);
+  behind(true);
   window.addEventListener('resize', place);
   document.addEventListener('keydown', keys, true);
   show();
@@ -5054,18 +5255,27 @@ $('#prefs').addEventListener('click', () => select({ t: S.sel.t === 'general' ? 
   // The panel under the hub is as tall as it was last dragged to.
   const body = document.body;
   try { const saved = Number(localStorage.getItem('mh.panel')); if (saved) body.style.setProperty('--panel-h', `${saved}px`); } catch { /* no storage */ }
+  const setHeight = (px) => {
+    body.style.setProperty('--panel-h', `${Math.max(150, Math.min(window.innerHeight - 250, px))}px`);
+    fitBoard();
+  };
+  const keep = () => { try { localStorage.setItem('mh.panel', String($('#panel').offsetHeight)); } catch { /* no storage */ } };
+  $('#grip').addEventListener('keydown', (e) => {
+    const by = { ArrowUp: 24, ArrowDown: -24 }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    setHeight($('#panel').offsetHeight + by);
+    keep();
+  });
   $('#grip').addEventListener('mousedown', (e) => {
     e.preventDefault();
     const y0 = e.clientY;
     const h0 = $('#panel').offsetHeight;
-    const move = (ev) => {
-      body.style.setProperty('--panel-h', `${Math.max(150, Math.min(window.innerHeight - 250, h0 + y0 - ev.clientY))}px`);
-      fitBoard();
-    };
+    const move = (ev) => setHeight(h0 + y0 - ev.clientY);
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
-      try { localStorage.setItem('mh.panel', String($('#panel').offsetHeight)); } catch { /* no storage */ }
+      keep();
     };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
