@@ -875,7 +875,7 @@ Object.assign(TESTS, {
       same(!!$('[aria-label^="Middle knob"]'), false, 'a knob that does nothing');
 
       const [spotify, other] = document.querySelectorAll('.fader input');
-      same([spotify.value, other.getAttribute('aria-label')], ['40', 'Slider 3'], 'the faders');
+      same([spotify.value, other.getAttribute('aria-label')], ['40', 'Fader 3'], 'the faders');
       spotify.value = 70;
       spotify.dispatchEvent(new Event('input'));
       await until(() => window.__sent.some((j) => j.fader), 'the fader');
@@ -1002,6 +1002,365 @@ for (const lang of LANGUAGES) {
 }
 
 /* -------------------------------------------------------------- run them */
+
+/* What 0.3.8 put right. */
+Object.assign(TESTS, {
+  async 'what’s set in one box stays when another is changed'(page) {
+    await page.open('faders');
+    const wrong = await page.run(async () => {
+      const bad = [];
+      const boxes = () => [...document.querySelectorAll('#panel input, #panel select')]
+        .filter((el) => ['text', 'number', 'select-one'].includes(el.type) && el.checkVisibility() && !el.disabled);
+      const name = (el) => el.getAttribute('aria-label') || el.placeholder;
+      const read = () => boxes().map((el) => `${name(el)} = ${el.value}`);
+      const known = { Service: 'switch.toggle', Entity: 'switch.desk', 'Extra data': '{"level":7}', Shortcut: 'ctrl+k', 'Game hotkey': 'ctrl+k', App: 'spotify', Arguments: '-a', Light: 'light.hall' };
+      const change = (el) => {
+        if (el.type === 'select-one') return;
+        const n = Number(el.value || el.placeholder) || 0;
+        el.value = el.type === 'number' ? String(n + 1 <= Number(el.max || 1e9) ? n + 1 : n - 1) : known[name(el)] || 'something';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      // Every box of the panel in turn, none of them drawn again between: then all of it is.
+      const check = async (what) => {
+        await settle();
+        const had = boxes().length;
+        for (let i = 0; i < boxes().length && i < 12; i++) change(boxes()[i]);
+        const shown = read();
+        renderPanel();
+        if (boxes().length === had && JSON.stringify(read()) !== JSON.stringify(shown)) bad.push(`${what}: ${shown.join(', ')}\n    kept: ${read().join(', ')}`);
+      };
+      commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'a' }; d.discord = { client_id: '1' }; d.home_assistant = { url: 'http://ha.local' }; });
+      const actions = [...ACTIONS.map(([t]) => defaultAction(t)).filter(Boolean),
+        { midi: { cc: 1, value: 9 } }, { sound: { file: 'a.wav', volume: 40 } }, { close: 'app_in_front' }, { app_volume: 'mute' }, { app_volume: { app: 'x', step: 5 } },
+        ...OBS_DO.map(([k]) => ({ obs: OBS_NEW[k] || k })), ...SL_DO.map(([k]) => ({ streamlabs: OBS_NEW[k] || k })), ...TWITCH_DO.map(([k]) => ({ twitch: TWITCH_NEW[k] || k }))];
+      for (const action of actions) {
+        commit(() => putKey(P(), 9, { key: 9, icon: 'play', action: clone(action) }));
+        select({ t: 'none' });
+        select({ t: 'key', i: 9 });
+        await check(JSON.stringify(action));
+      }
+      for (const sets of [{ midi: { cc: 7 } }, { obs: 'Mic' }, { app_volume: 'x' }]) {
+        commit(() => { P().faders = { 1: { sets } }; });
+        select({ t: 'none' });
+        select({ t: 'fader', n: 1 });
+        await check(`a fader with ${JSON.stringify(sets)}`);
+      }
+      return bad;
+    });
+    if (wrong.length) throw new Error(wrong.join('\n'));
+  },
+
+  async 'a choice made after typing keeps what was typed'(page) {
+    await page.open();
+    await page.run(async () => {
+      const box = (label) => document.querySelector(`#panel [aria-label="${label}"]`);
+      const type = (label, v) => { const el = box(label); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+      const button = (text) => [...document.querySelectorAll('#panel button')].find((b) => b.textContent.toLowerCase() === text);
+      const pick = (label, v) => { const el = box(label); el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); };
+      const start = async (action) => { commit(() => putKey(P(), 9, { key: 9, action })); select({ t: 'none' }); select({ t: 'key', i: 9 }); await settle(); };
+      const now = () => keyOf(P(), 9).action;
+      await start({ close: 'app_in_front' });
+      type('App', 'spotify');
+      button('force quit').click();
+      same(now(), { close: { app: 'spotify', force: true } }, 'which app is closed');
+      await start({ app_volume: 5 });
+      type('App', 'spotify');
+      button('mute / unmute').click();
+      same(now(), { app_volume: { app: 'spotify', step: 'mute' } }, 'which app is muted');
+      await start({ brightness: 10 });
+      type('Brightness change', '25');
+      pick('Which monitor', '2');
+      same(now(), { brightness: { monitor: 2, step: 25 } }, 'how much a monitor changes');
+      await start({ sound: 'a.wav' });
+      type('Sound file', 'b.wav');
+      pick('Pressed again while it plays', 'restart');
+      same(now().sound.file, 'b.wav', 'the sound');
+    });
+  },
+
+  async 'a key dragged onto another page goes there'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => { const p = P(); delete p.keys; p.pages = [{ keys: [{ key: 0, label: 'One', action: { volume: 1 } }] }, { keys: [{ key: 0, label: 'Two', action: { volume: 2 } }] }]; });
+      renderAll();
+      const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
+      const key = (i) => document.querySelector(`.board [data-key="${i}"]`);
+      const tab = (n) => document.querySelectorAll('.page-tabs [role=tab]')[n];
+      const has = () => P().pages.map((g) => (g.keys || []).map((k) => `${k.key} ${k.label}`));
+      fire(key(0), 'dragstart');
+      fire(tab(1), 'dragover');
+      same(curPage(), 1, 'the page opened under it');
+      fire(key(7), 'dragover');
+      fire(key(7), 'drop');
+      same(has(), [[], ['0 Two', '7 One']], 'to an empty key');
+      fire(key(7), 'dragstart');
+      fire(tab(0), 'dragover');
+      fire(key(3), 'drop');
+      same(has(), [['3 One'], ['0 Two']], 'and back');
+      fire(key(3), 'dragstart');
+      fire(tab(1), 'dragover');
+      // Onto the same place of the other page, where another key is: they change places.
+      fire(key(0), 'drop');
+      same(has(), [['3 Two'], ['0 One']], 'onto another key');
+      fire(key(0), 'dragstart');
+      fire(tab(0), 'dragover');
+      fire(document.querySelector('#side'), 'drop');
+      same(has(), [['3 Two'], []], 'dropped beside the hub, it’s cleared');
+    });
+  },
+
+  async 'renaming a profile keeps its page, and the hub on it'(page) {
+    await page.open();
+    await page.run(async () => {
+      S.p = 1; renderAll();
+      openPage(1);
+      window.__calls.length = 0;
+      renameProfile('edit', 'cutting');
+      same([P().name, curPage()], ['cutting', 1], 'the page');
+      await until(() => window.__calls.includes('save') && window.__calls.indexOf('showOnHub', window.__calls.indexOf('save')) > 0, 'the hub being asked for it once it’s saved');
+    });
+  },
+
+  async 'a broken config is said on any page'(page) {
+    await page.open();
+    await page.run(async () => {
+      select({ t: 'advanced' });
+      window.__broken = 'expected a value at line 3';
+      await load();
+      const says = document.querySelector('.fatal');
+      same([!!says, says?.checkVisibility()], [true, true], 'what’s wrong is shown');
+      window.__broken = null;
+      [...says.querySelectorAll('button')].pop().click();
+      await until(() => document.querySelector('.board'), 'the hub again');
+    });
+  },
+
+  async 'the X closes the window, a dialog open or not'(page) {
+    await page.open();
+    await page.run(async () => {
+      browseIdeas();
+      await until(() => document.querySelector('.ideas'), 'the ideas');
+      window.__calls.length = 0;
+      MH.requestClose();
+      await until(() => window.__calls.includes('close'), 'closing');
+      same(document.querySelector('#modal').hidden, true, 'the dialog goes');
+    });
+    await page.open('save=fail');
+    await page.run(async () => {
+      commit((d) => { d.lighting = { effect: 'wave' }; });
+      MH.requestClose();
+      await until(() => document.querySelector('#modal .modal'), 'the question');
+      same(/Access is denied/.test(document.querySelector('#modal').textContent), true, 'why it can’t be saved');
+      window.__calls.length = 0;
+      MH.requestClose();
+      await settle();
+      same([!!document.querySelector('#modal .modal'), window.__calls.includes('close')], [true, false], 'a question is still asked');
+    });
+  },
+
+  async 'what stops saving is named, marked and one click away'(page) {
+    await page.open();
+    await page.run(async () => {
+      S.p = 1; renderAll();
+      commit(() => { P().pages[1].keys = [{ key: 6, label: 'Bad', action: { keys: 'ctrl+foo' } }]; });
+      await save(false, true);
+      const marked = () => document.querySelector('.board [data-key="6"]').classList.contains('wrong');
+      openPage(1);
+      same(marked(), true, 'marked where it is');
+      openPage(0);
+      same([marked(), document.querySelectorAll('.page-tabs [role=tab]')[1].classList.contains('wrong')], [false, true], 'and on its page’s tab');
+      const b = document.querySelector('#banner');
+      same(/edit, page 2, key 7: .*foo/i.test(b.textContent), true, `the key is named: ${b.textContent}`);
+      [...b.querySelectorAll('button')].find((x) => /show/i.test(x.textContent)).click();
+      same([S.p, curPage(), S.sel], [1, 1, { t: 'key', i: 6 }], 'where it goes');
+      same(document.querySelector('.board [data-key="6"]').classList.contains('wrong'), true, 'marked on the hub');
+    });
+  },
+
+  async 'OBS is tried with the password just typed, and says plainly what went wrong'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit((d) => { d.obs = {}; });
+      select({ t: 'connections' });
+      await settle();
+      const box = () => document.querySelector('#panel input[aria-label="Password"]');
+      box().value = 'hunter2';
+      box().dispatchEvent(new Event('input', { bubbles: true }));
+      renderPanel();
+      same(box().value, 'hunter2', 'still there when the page is drawn again');
+      [...document.querySelectorAll('#panel button')].find((x) => x.textContent === 'Test').click();
+      await until(() => window.__obsTest, 'the test');
+      same(window.__obsTest.password, 'hunter2', 'the password tried');
+      await until(() => /OBS/.test(document.querySelector('#toast').textContent), 'the answer');
+      same(document.querySelector('#toast').textContent, 'OBS: OBS didn’t answer', 'what it says');
+    });
+  },
+
+  async 'the buttons in the edited list are their own for the keyboard'(page) {
+    await page.open();
+    await page.run(async () => {
+      select({ t: 'key', i: 9 });
+      S.side = 'list'; S.lib.edit = true; renderSide(); renderLibrary();
+      const was = JSON.stringify(P());
+      const eye = document.querySelector('.lib-ctls button');
+      eye.focus();
+      eye.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      same(JSON.stringify(P()), was, 'the selected key');
+    });
+  },
+
+  async 'pasting a look brings a clock’s time zone'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => { putKey(P(), 9, { key: 9, show: 'clock', zone: 'Tokyo Standard Time' }); });
+      copyKey(9);
+      pasteKey(10, true);
+      same(keyOf(P(), 10), { key: 10, show: 'clock', zone: 'Tokyo Standard Time' }, 'the clock');
+    });
+  },
+
+  async 'names stay as they were written, and labels are in title case'(page) {
+    await page.open();
+    await page.run(async () => {
+      same(['Show 2 modules that aren’t connected', 'Every 3 minutes', 'Hold for 100 ms', '3 x 5', 'Delete 2 pages'].map(titleCase),
+        ['Show 2 Modules That Aren’t Connected', 'Every 3 Minutes', 'Hold for 100 ms', '3 x 5', 'Delete 2 Pages'], 'labels');
+      renameProfile('media', 'my music for work');
+      select({ t: 'profile' });
+      same(document.querySelector('#panel .p-title').textContent, 'my music for work', 'the profile’s heading');
+      S.p = 1; renderAll();
+      S.side = 'list'; select({ t: 'none' });
+      same([...document.querySelectorAll('.lib-name')].some((x) => x.textContent === 'Go to “my music for work”'), true, 'in the list');
+    });
+  },
+
+  async 'no control has the browser’s own look'(page) {
+    await page.open();
+    const bad = await page.run(async () => {
+      const out = new Set();
+      const look = (where) => document.querySelectorAll('button, input, select, textarea').forEach((el) => {
+        if (el.checkVisibility() && /inset|outset/.test(getComputedStyle(el).borderTopStyle)) out.add(`${where}: ${el.outerHTML.slice(0, 120)}`);
+      });
+      await everywhere(async (where) => look(where));
+      for (const [open, sel] of [[() => pickIcon('play'), '.icon-picker'], [() => browseGallery('app'), '.gallery-card'], [() => newProfile(), '#modal input']]) {
+        open();
+        await until(() => document.querySelector(sel), sel);
+        look(sel);
+        document.querySelector('#modal .buttons .btn').click();
+        await settle();
+      }
+      return [...out];
+    });
+    if (bad.length) throw new Error(bad.slice(0, 10).join('\n'));
+  },
+
+  async 'the gallery says it’s being fetched, and what went wrong'(page) {
+    await page.open();
+    await page.run(async () => {
+      let answer;
+      const call = MH.call;
+      MH.call = (c, a) => (c === 'galleryList' ? new Promise((yes, no) => { answer = { yes, no }; }) : call(c, a));
+      browseGallery('app');
+      await until(() => document.querySelector('#modal .modal'), 'a dialog at once');
+      same(/loading/i.test(document.querySelector('#modal').textContent), true, 'what it says');
+      await until(() => answer, 'the asking');
+      answer.no(new Error('No network.'));
+      await until(() => /No network/.test(document.querySelector('#modal').textContent), 'the reason');
+      const again = answer;
+      [...document.querySelectorAll('#modal button')].find((x) => /try again/i.test(x.textContent)).click();
+      await until(() => answer !== again, 'asking again');
+      answer.yes([{ id: 'x', title: 'Zoom', about: 'Calls', group: 'Calls', apps: [] }]);
+      await until(() => document.querySelector('.gallery-card'), 'the gallery');
+      // Closed before it came: it doesn't come back over something else.
+      document.querySelector('#modal .buttons .btn').click();
+      browseGallery('app');
+      await until(() => document.querySelector('#modal .loading'), 'the wait');
+      document.querySelector('#modal .buttons .btn').click();
+      const late = answer;
+      newProfile();
+      await settle();
+      late.yes([]);
+      await settle();
+      same(document.querySelector('#modal h2').textContent, 'New Profile', 'what’s open stays');
+    });
+  },
+
+  async 'nothing runs off the window: long names, many pages'(page) {
+    await page.size(980, 640);
+    await page.open();
+    await page.run(async () => {
+      renameProfile('media', 'A very long profile name for editing videos in DaVinci Resolve');
+      select({ t: 'lighting' });
+      await settle();
+      const panel = document.querySelector('#panel');
+      same(panel.scrollWidth <= panel.clientWidth, true, 'the Lighting page fits');
+      const at = () => document.querySelector('.sheet-tabs button').getBoundingClientRect().left;
+      const places = new Set();
+      for (const [t] of SHEETS) { select({ t }); places.add(Math.round(at())); }
+      same(places.size, 1, 'the tabs stay in their place');
+      commit(() => { const p = P(); delete p.keys; p.pages = Array.from({ length: 16 }, (_, i) => ({ name: `Page about ${i}` })); });
+      select({ t: 'none' });
+      const inside = (el) => { const r = el.getBoundingClientRect(); const w = document.querySelector('#stage').getBoundingClientRect(); return r.left >= w.left && r.right <= w.right && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el; };
+      same(inside(document.querySelector('.page-tabs .add')), true, 'a page can be added');
+      openPage(14);
+      await settle();
+      same(inside(document.querySelector('.page-tabs .on')), true, 'the page open is in view');
+      same(inside(document.querySelector('.page-tabs .add')), true, 'and so is adding one');
+    });
+  },
+
+  async 'news at the top is in the language in use'(page) {
+    await page.open('update&tilt&lang=de');
+    await page.run(async () => {
+      await until(() => !document.querySelector('#banner').hidden, 'the news');
+      await settle();
+      const b = document.querySelector('#banner').textContent;
+      same(/is out|Update Now|What’s New|The base|Don’t warn/i.test(b), false, `no English left: ${b}`);
+    });
+  },
+
+  async 'no English is left in the names of keys, their labels and the lights'(page) {
+    await page.open('lang=de');
+    await page.run(async () => {
+      await until(() => T.lang === 'de', 'German');
+      const said = (i) => document.querySelector(`.board [data-key="${i}"]`).title;
+      same(/Zeigt (Uhr|Uhrzeit)$/.test(said(5)), true, `the clock: ${said(5)}`);
+      select({ t: 'lighting' });
+      const lights = document.querySelector('.light-now').textContent;
+      same([/Static/.test(lights), /Statisch #1E88E5, Helligkeit 80/.test(lights)], [false, true], `the lights: ${lights}`);
+      const next = libraryGroups().flatMap(([, list]) => list).find((a) => a.name === 'Next track');
+      applyAction(next, { t: 'key', i: 9 });
+      same(/Next/.test(keyOf(P(), 9).label), false, `its label: ${keyOf(P(), 9).label}`);
+      commit((d) => { d.profiles[1].name = 'Music'; });
+      S.p = 1;
+      select({ t: 'profile' });
+      same(document.querySelector('#panel .p-title').textContent, 'Music', 'a name that is also a word');
+    });
+  },
+
+  async 'on screen: a connection gone quiet is said, and made again'(page) {
+    await page.openHub(`#${LINK}`);
+    await page.run(async () => {
+      const first = window.__ws;
+      await new Promise((r) => { setTimeout(r, 2300); });
+      same(window.__ws === first, true, 'one that answers is kept');
+      window.__deaf = true;
+      const from = Date.now();
+      while (window.__ws === first && Date.now() - from < 12000) await new Promise((r) => { setTimeout(r, 100); });
+      same(window.__ws !== first, true, 'another connection');
+    });
+  },
+
+  async 'on screen: knobs stand level, named or not'(page) {
+    await page.size(390, 844);
+    await page.openHub(`#${LINK}`);
+    await page.run(async () => {
+      const tops = [...document.querySelectorAll('#knobs .round')].map((el) => Math.round(el.getBoundingClientRect().top));
+      same([tops.length, new Set(tops).size], [2, 1], 'the knobs');
+      same([...document.querySelectorAll('.fader .name')].map((x) => x.textContent), ['Spotify', 'Fader 3'], 'the faders’ names');
+    });
+  },
+});
 
 /** A test's hold on its page. */
 function pageAt(at, hub, { send }) {

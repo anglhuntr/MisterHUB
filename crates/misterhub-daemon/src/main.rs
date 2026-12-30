@@ -281,9 +281,22 @@ fn run(args: Args) -> anyhow::Result<()> {
             profile: args.profile,
         });
     }
-    let cfg = Config::load(&path)?;
+    let changed = service::mtime(&path);
+    // Settings shows what's wrong with the config, when there's nothing better to start on.
+    let mut needs_settings = false;
+    let (cfg, problem) = match Config::load(&path) {
+        Ok(cfg) => (cfg, None),
+        // A file named on the command line is that one or none.
+        Err(e) if args.preview.is_some() || explicit.is_some() => return Err(e),
+        // Otherwise the hub keeps working: on a backup of it, until it's put right.
+        Err(e) => {
+            let (cfg, backup) = stand_in(&path)?;
+            needs_settings = !backup;
+            (cfg, Some(format!("{e:#}")))
+        }
+    };
     if let Some(dir) = &args.preview {
-        service::preview(&cfg, &path, dir)?;
+        let drawn = service::preview(&cfg, &path, dir);
         for size in [32, 128] {
             let out = dir.join(format!("tray-icon-{size}.png"));
             image::RgbaImage::from_raw(size, size, tray::icon_rgba(size))
@@ -291,7 +304,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                 .save(&out)?;
             log!("wrote {}", out.display());
         }
-        return Ok(());
+        return drawn;
     }
 
     let autostart_command = autostart::command_for(explicit.as_deref())?;
@@ -325,6 +338,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION"),
         path.display()
     );
+    if let Some(problem) = &problem {
+        log!("the config can't be used, and is left as it is: {problem}");
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -366,14 +382,19 @@ fn run(args: Args) -> anyhow::Result<()> {
     };
     let worker = {
         let stop = stop.clone();
-        let path = path.clone();
+        let start = service::Start {
+            cfg,
+            config_path: path.clone(),
+            changed,
+            problem,
+        };
         let exit_after = args.exit_after.map(Duration::from_secs);
         std::thread::Builder::new()
             .name("service".into())
             .spawn(move || {
                 // Whatever ends the service ends the tray too, a crash included.
                 let _stop_tray = StopOnDrop(stop.clone());
-                Service::new(cfg, path).and_then(|s| {
+                Service::new(start).and_then(|s| {
                     s.run(Control {
                         stop: stop.clone(),
                         commands: cmd_rx,
@@ -389,8 +410,9 @@ fn run(args: Args) -> anyhow::Result<()> {
     let tray_result = if args.no_tray {
         Ok(())
     } else {
-        // Started by hand, MisterHUB shows Settings; at sign-in it stays in the tray.
-        if !args.background
+        // Started by hand, MisterHUB shows Settings; at sign-in it stays in the tray, unless
+        // there's no config to use.
+        if (!args.background || needs_settings)
             && args.exit_after.is_none()
             && let Err(e) = open_settings(&path)
         {
@@ -415,6 +437,17 @@ fn run(args: Args) -> anyhow::Result<()> {
     guard::tell("done");
     log!("stopped");
     service_result.and(tray_result)
+}
+
+/// What to start on while the config at `path` can't be used: its newest backup that can be, or
+/// the one MisterHUB comes with. Whether it's a backup, too. The file itself stays as it is.
+fn stand_in(path: &std::path::Path) -> anyhow::Result<(Config, bool)> {
+    if let Some((cfg, from)) = settings::backups::newest_usable(path) {
+        log!("starting on the backup {}", from.display());
+        return Ok((cfg, true));
+    }
+    log!("starting on MisterHUB's own config: there's no backup to use");
+    Ok((Config::parse(STARTER_CONFIG)?, false))
 }
 
 /// Open the Settings window in its own process (or bring the open one to the front).

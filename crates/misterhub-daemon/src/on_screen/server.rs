@@ -8,9 +8,10 @@
 //!
 //! Over the WebSocket, both start in the open, with texts: the page gets `hello` with a number,
 //! and answers with its own number and its proof, or gets `no`. The rest is binary, and sealed.
-//! The page gets JSON (`in`, `full`, `no`, `state`, `sent`, `bye`) and pictures: the place, the
+//! The page gets JSON (`in`, `full`, `no`, `state`, `sent`, `hi`, `bye`) and pictures: the place, the
 //! kind (0 nothing, 1 a colour, 2 a JPEG), then the colour or JPEG. It sends JSON: `{"down":"key:3"}`, `{"up":"key:3"}`, `{"turn":"dial","by":1}`,
-//! `{"fader":2,"level":40}`, `{"profile":"Media"}`, `{"page":1}`, `{"got":n}` and `{"hi":1}`.
+//! `{"fader":2,"level":40}`, `{"profile":"Media"}`, `{"page":1}`, `{"got":n}` and `{"t":"hi"}`,
+//! which is answered with the same, so the page can tell the connection is alive.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -620,6 +621,12 @@ fn show(line: &mut Line, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
                         if let Some(n) = j["got"].as_u64() {
                             got = n;
                         }
+                        // `{"hi":1}` is how pages from before 0.3.8 say it.
+                        if (j["t"] == "hi" || !j["hi"].is_null())
+                            && !line.say(&json!({ "t": "hi" }))
+                        {
+                            return;
+                        }
                         take(&j, &ctx.shared, held);
                     }
                 }
@@ -947,6 +954,32 @@ mod tests {
         // Gone without letting go: the key comes up.
         drop(ws);
         assert_eq!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+    }
+
+    #[test]
+    fn every_hi_is_answered() {
+        let (s, _shared) = server(Some("k"));
+        let mut ws = connect(s.port, &format!("http://127.0.0.1:{}", s.port)).unwrap();
+        assert_eq!(prove(&mut ws, "k")["t"], "in");
+        for hi in [r#"{"t":"hi"}"#, r#"{"hi":1}"#, r#"{"t":"hi"}      "#] {
+            ws.say(hi);
+        }
+        // Among whatever else there is, sealed as everything is, and no more than were said.
+        let mut his = 0;
+        while his < 3 {
+            his += usize::from(json_of(&mut ws)["t"] == "hi");
+        }
+        ws.say(r#"{"got":1}"#);
+        if let MaybeTlsStream::Plain(s) = ws.ws.get_ref() {
+            let wait = Some(Duration::from_millis(300));
+            s.set_read_timeout(wait).unwrap();
+        }
+        while let Ok(m) = ws.ws.read() {
+            if let Message::Binary(b) = m {
+                let said = ws.ways.as_mut().unwrap().0.open(&b).unwrap();
+                assert_ne!(said, br#"{"t":"hi"}"#);
+            }
+        }
     }
 
     #[test]

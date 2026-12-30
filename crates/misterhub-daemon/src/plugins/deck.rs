@@ -158,6 +158,9 @@ pub struct Deck {
 /// A plugin's `logMessage`s kept a minute: enough to debug with, not to fill the disk.
 const LOG_PER_MINUTE: u32 = 60;
 
+/// Profile switches kept until the service takes them.
+const MAX_SWITCHES: usize = 16;
+
 impl Deck {
     pub fn new(config: &Path) -> Self {
         let host = match Host::start() {
@@ -302,6 +305,9 @@ impl Deck {
         for m in incoming {
             redraw.extend(self.receive(m));
         }
+        // While the hub is dark nobody takes them: the last ones say where to end up.
+        let old = self.switches.len().saturating_sub(MAX_SWITCHES);
+        self.switches.drain(..old);
         let now = Instant::now();
         for p in &self.placed {
             if let (Some(place), Some(face)) = (p.place, self.faces.get_mut(&p.id))

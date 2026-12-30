@@ -38,8 +38,8 @@ const LINGER: Duration = Duration::from_millis(700);
 /// page's own text is only ever these.
 const WORDS: &[&str] = &[
     "Connecting…",
-    "MisterHUB isn't answering. Trying again…",
-    "This link no longer works. In MisterHUB's Settings, under Phone & Screen, make a new one.",
+    "MisterHUB isn’t answering. Trying again…",
+    "This link no longer works. In MisterHUB’s Settings, under Phone & Screen, make a new one.",
     "Too many screens are showing the hub. Close one of them, then reload this page.",
     "The hub is dark while the computer sleeps or its monitors are off.",
     "Profile",
@@ -55,7 +55,7 @@ const WORDS: &[&str] = &[
     "Right knob",
     "Left wheel",
     "Right wheel",
-    "Slider {0}",
+    "Fader {0}",
     "Turn left",
     "Turn right",
 ];

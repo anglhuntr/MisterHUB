@@ -178,7 +178,8 @@ from a terminal, it prints its log there too.
   gives its address (`url = "http://homeassistant.local:8123"`).
 - The OBS password and the Home Assistant token are set in **Settings › Connections**. MisterHUB
   keeps them encrypted for your Windows account in `%LOCALAPPDATA%\MisterHUB\secrets.bin`,
-  never in the config, so sharing a config or a profile never shares them.
+  never in the config, so sharing a config or a profile never shares them. **Test** tries what's
+  in the box, before it's saved.
 - Both work encrypted, with the system's own TLS: `https://` for Home Assistant, and `wss://` for
   OBS behind a TLS proxy (OBS doesn't encrypt by itself). Settings warns when an address beyond
   your home network is plain `http://` or `ws://`, since the token or password would cross the
@@ -197,7 +198,7 @@ from a terminal, it prints its log there too.
   [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s web
   server when it runs (Options > Remote Web Server > Run), and for an NVIDIA card from
   `nvidia-smi`, run as a program of its own so a fault in the driver can't stop MisterHUB.
-- Toggle keys: a `[keys.toggle]` table gives a key a second state with its own label, colours,
+- Toggle keys: a `[keys.toggle]` table gives a key a second state with its own label, colors,
   picture, icon and action. Each short press runs the action of the state the key is in and
   switches; the key shows which state it is in. The state lasts until MisterHUB stops.
 - Key looks: a key can have an `icon` (with its own `icon_color`), a label at the
@@ -216,10 +217,10 @@ from a terminal, it prints its log there too.
   sums) into `icons\tabler` beside the config. Both kinds draw the same wherever MisterHUB
   runs.
 - Key styles: `style` under a profile's `[profiles.keypad]` says how all its keys are drawn, and
-  the dial's menu and readings with them. `"gradient"` (shaded colours), `"solid"` (flat ones)
-  and `"glow"` (black keys whose icons shine in the key's colour) have solid versions of the
+  the dial's menu and readings with them. `"gradient"` (shaded colors), `"solid"` (flat ones)
+  and `"glow"` (black keys whose icons shine in the key's color) have solid versions of the
   common icons and of 85 of Tabler's, and draw Tabler's other thin icons with thicker lines. They
-  also have dark writing on light colours, larger clocks, pictures for the weather and rings
+  also have dark writing on light colors, larger clocks, pictures for the weather and rings
   for levels; `"classic"`, or no `style`, is how keys looked before 0.3.5. Settings › Keypad has
   them as **Key style**, each shown on a few of the profile's own keys, with a button that uses
   one in every profile. New profiles, and ones from the gallery, take the style of the one on show.
@@ -232,9 +233,9 @@ from a terminal, it prints its log there too.
   for status lights) and any of `label`, `icon`, `image`, `color`, `text_color` and
   `icon_color`. While one holds the key takes on what it sets; the first that holds wins, and
   it lays over a toggle key's state.
-- `[lighting]` sets the base, knob and slider LEDs (effect, colour, brightness), for all
-  profiles or per profile, with a colour per knob if wanted. Profiles can use it to show which
-  one is active. A profile's colour with no effect of its own is a steady colour. On Quit the
+- `[lighting]` sets the base, knob and slider LEDs (effect, color, brightness), for all
+  profiles or per profile, with a color per knob if wanted. Profiles can use it to show which
+  one is active. A profile's color with no effect of its own is a steady color. On Quit the
   LEDs go back to their own effect, as the screens go back to their logo.
 - The **lights switch** is over every profile: On, Dim (a quarter of the brightness) or Off
   (status lights too). It's in the tray menu, at the top of Settings' Lighting, and a key action
@@ -249,11 +250,11 @@ from a terminal, it prints its log there too.
   `camera_in_use` are what Windows' own "in use" icon shows.
 - A key scene: `scene` under a profile's `[profiles.keypad]` spreads one picture over all 15
   keys, behind their icons and labels; an animated GIF plays (thinned to 60 frames, each shown
-  at least a tenth of a second). Keys with a picture, colour, live reading or plugin of their
+  at least a tenth of a second). Keys with a picture, color, live reading or plugin of their
   own keep it. A moving scene sends the hub pictures all the time, so it costs more CPU than a
   still one. Settings › Keypad has it as **Key scene**.
-- Solid colours and module details: a key or screen that's all one colour goes to the hub as a
-  colour command, which is quicker than a picture. When MisterHUB takes the keypad or dial
+- Solid colors and module details: a key or screen that's all one color goes to the hub as a
+  color command, which is quicker than a picture. When MisterHUB takes the keypad or dial
   over it asks each for its firmware and screen size, logs them, and Settings › Advanced
   › Modules lists them (also the tooltip on each module's dot). A dial on firmware older than
   01.00.04.00 is flagged: it shows a garbled band across pictures.
@@ -272,7 +273,7 @@ from a terminal, it prints its log there too.
   keys are left empty. Pictures go in `imported\` beside the config.
 - **Import profiles…** also takes Stream Deck profiles (`.streamDeckProfile`, from **Export**
   in the Stream Deck app). The 15-key Stream Deck's 5 × 3 keys match the keypad's; keys a
-  larger Stream Deck has beyond those are left out. Pictures, titles (colour and place),
+  larger Stream Deck has beyond those are left out. Pictures, titles (color and place),
   shortcuts, text, websites, programs, media keys, page keys, multi-actions and switches
   between the profiles you import come over, and each folder becomes a profile of its own with
   a Back key. So do the actions of plugins you've added to MisterHUB, with their settings, on
@@ -325,18 +326,19 @@ away, the list of ready-made actions and the PC's apps.
 
 - Drag an action from the list onto a key, knob, wheel or the dial; while you drag, the places
   it fits are outlined. Or select a control and click an action. A key gets the action's
-  title, icon and colour too (Microphone on / off also turns red while the mic is muted).
+  title, icon and color too (Microphone on / off also turns red while the mic is muted).
   Actions marked ↻ turn on a knob, wheel or the dial; dimmed ones don't fit what's selected.
 - The list's search knows everyday words too ("snip", "louder", "volume knob"). **Ctrl+F** goes
   to it.
-- Drag a key onto another to swap them, or onto the panel to clear it.
+- Drag a key onto another to swap them, or onto the panel to clear it. Hold it over a page's tab
+  on the way to drop it on that page.
 - Clicking a key, knob, wheel, fader or the dial opens its settings; an empty key opens the list,
   which stays for the next one. The panel shows the title and where it goes, the icon, background and action up front; hold
   and press twice, title size, pictures, toggle states, looks and plugins are under
   **More options**. Drag the panel's left edge to make it wider.
 - The gear opens Settings (General, Profile, Lighting, Connections, Phone & Screen,
   Plugins, Advanced, About)
-  over the hub; **Done** goes back. Colours are one click on a swatch, or any colour from the
+  over the hub; **Done** goes back. Colors are one click on a swatch, or any color from the
   rainbow swatch.
 - **Language** (General › Appearance) sets the language of Settings, the tray menu and the words
   MisterHUB draws on the hub: like Windows, English, Español, Français, Deutsch, 日本語 or 简体中文
@@ -380,12 +382,12 @@ tilt switch and over-the-edge modules are where those two came from, and its per
 hold and double-press actions, macros, live keys, per-app volume, local API and MCP server are
 where ours came from.
 
-- Keys: action, label, background and text colour, picture. **Record** captures a shortcut.
+- Keys: action, label, background and text color, picture. **Record** captures a shortcut.
   Right-click a key (or Ctrl+C / Ctrl+X / Ctrl+V, Ctrl+Shift+V for its look only, Delete) to
   copy it to another; drag one key onto another to swap them. A profile can copy every key
   from another profile.
 - Dial, knobs and wheels: one action for both directions, or one for each; a press action.
-- Faders: click one on the board to pick what it sets, a name and its LED colour. The board's
+- Faders: click one on the board to pick what it sets, a name and its LED color. The board's
   faders move with the real ones, and the panel says where the selected one stands.
 - Press, hold and press-twice actions for keys, knobs and the dial; **Several steps** builds a
   macro. The hold and double-press times are under General.
@@ -393,7 +395,7 @@ where ours came from.
 - Lighting: the hub on the left shows the lights as they'll be, and a click on its base, knobs or
   faders picks them. Beside it, the lights switch, then for every profile or one, for all LED
   modules or one kind: the effect (each with a small picture, which moves when you point at it;
-  the pictures come close to what the hub does, not exactly), colour and brightness. Looking at every profile's lighting while the profile
+  the pictures come close to what the hub does, not exactly), color and brightness. Looking at every profile's lighting while the profile
   on show has its own, Settings says so and offers to clear the profile's own.
 - A key with both an icon and a title can show only one of them (**Show**), and its **Title** can
   go below the icon, above it, or over it at the top, middle or bottom.
@@ -441,10 +443,12 @@ where ours came from.
 - Lighting also has the status lights.
 - Advanced: the switch for scripts and AI assistants, backups and the config file,
   with the line to paste for Claude Code or Claude Desktop.
-- About: the version, where to report a problem, the licence and thanks.
+- About: the version, where to report a problem, the license and thanks.
 - Changes save themselves a moment after you make them, and the service applies them within a
   second, so the hub follows along as you edit (Ctrl+S saves at once). A change that isn't valid
-  yet, or couldn't be saved, waits; a **Save** button at the top then tries again. Comments and
+  yet, or couldn't be saved, waits: a line at the top says which key or control it's about,
+  **Show It** goes there, and it has a red outline on the picture of the hub. A **Save** button at
+  the top tries again. Comments and
   layout in the file are kept, and the version before the first save is kept as `config.toml.bak`.
   Undo and redo with Ctrl+Z / Ctrl+Y; they save too.
 
@@ -467,7 +471,8 @@ The same page works on a phone or tablet on the same network:
 2. Pick **Link a phone** and point the phone's camera at the code, or open the link by hand.
    The link works once, for 10 minutes.
 3. Add the page to the phone's home screen to open it like an app. A phone stays linked until
-   you remove it from the list; up to 12 screens can show the hub at once.
+   you remove it from the list; up to 12 screens can show the hub at once. A page that loses the
+   computer dims and says so within a few seconds, and comes back by itself.
 
 What to know before turning it on:
 

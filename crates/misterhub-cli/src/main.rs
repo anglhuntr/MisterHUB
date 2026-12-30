@@ -76,11 +76,11 @@ enum Cmd {
     Backlight { kind: Kind, level: u8 },
     /// Show an image on one key of the 15-key pad (resized to 72x72).
     KeyImage { key: u8, image: PathBuf },
-    /// Fill one key of the 15-key pad with a colour (RRGGBB).
+    /// Fill one key of the 15-key pad with a color (RRGGBB).
     KeyColor { key: u8, color: String },
     /// Show an image full-screen on the keypad (480x272) or dial (240x240).
     ScreenImage { kind: Kind, image: PathBuf },
-    /// Set an LED colour on base/knobs/sliders. Index 255 = all LEDs (knobs/sliders).
+    /// Set an LED color on base/knobs/sliders. Index 255 = all LEDs (knobs/sliders).
     LedColor {
         kind: Kind,
         index: u8,
@@ -97,9 +97,9 @@ enum Cmd {
 fn parse_rgb(s: &str) -> anyhow::Result<[u8; 3]> {
     let s = s.trim_start_matches('#');
     if s.len() != 6 {
-        bail!("colour must be RRGGBB");
+        bail!("color must be RRGGBB");
     }
-    let v = u32::from_str_radix(s, 16).context("colour must be hex RRGGBB")?;
+    let v = u32::from_str_radix(s, 16).context("color must be hex RRGGBB")?;
     Ok([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 

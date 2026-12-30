@@ -105,7 +105,20 @@ impl Failing {
     fn worth_logging(&self) -> bool {
         self.times <= 3 || self.times.is_multiple_of(10)
     }
+
+    /// Whether a module that took its setup after this has worked since for a while. One that
+    /// fails again before that still counts as failing, so it isn't set up over and over.
+    fn is_over(&self, now: Instant) -> bool {
+        now >= self.next + STEADY
+    }
 }
+
+/// How long a module that failed has to work before it counts as well again.
+const STEADY: Duration = Duration::from_secs(60);
+
+/// The most reports read from one module at a time while the hub is dark: more than a system
+/// keeps waiting.
+const IGNORED_AT_ONCE: usize = 128;
 
 /// What MisterHUB says while the base keeps the computer awake ([`TiltWatch`]).
 pub const TILT_WARNING: &str = "The hub's base keeps the PC awake. Standing at an angle, it sends \
@@ -196,6 +209,8 @@ struct Attached {
     leds_before: Option<LedState>,
     /// LED module: the status light on show, if one is (otherwise the profile's lighting).
     status: Option<StatusLook>,
+    /// LED module: why its status light wouldn't change, as last logged.
+    status_error: Option<String>,
     /// Keypad and dial: animated pictures playing on it.
     anims: Vec<Anim>,
     /// Keypad: a screensaver picture playing across all its keys.
@@ -357,6 +372,7 @@ impl Attached {
             shown_dial: None,
             leds_before: None,
             status: None,
+            status_error: None,
             anims: Vec::new(),
             keys_anim: None,
             drawn: Drawn::default(),
@@ -550,6 +566,8 @@ pub struct Service {
     in_call: Option<usize>,
     gestures: Gestures,
     fader_queue: FaderQueue,
+    /// The controls whose press a plugin was told of, and not yet that they were let go.
+    told_down: std::collections::HashSet<Place>,
     /// Macro steps still to run, and when the current wait ends.
     steps: VecDeque<Action>,
     steps_wait: Option<Instant>,
@@ -622,12 +640,50 @@ fn renderer_for(cfg: &Config, config_path: &Path) -> anyhow::Result<Renderer> {
     Ok(Renderer::new(cfg.font.as_deref())?.with_icons(crate::icons::Icons::load(dir)))
 }
 
-fn mtime(path: &Path) -> Option<SystemTime> {
+pub fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Where profile `i` of `old` is in `new`: by its name or, when it was renamed, by its place.
+fn same_profile(old: &Config, new: &Config, i: usize) -> Option<usize> {
+    let named = new.index_of(&old.profiles[i].name);
+    named.or_else(|| {
+        // Renamed: as many as there were, and what's in its place now wasn't there before.
+        let there = new.profiles.get(i)?;
+        let renamed =
+            new.profiles.len() == old.profiles.len() && old.index_of(&there.name).is_none();
+        renamed.then_some(i)
+    })
+}
+
+/// Turn each profile of `new` to the page it's on in `old`, or to its last if it has fewer now.
+fn keep_pages(old: &Config, new: &mut Config) {
+    for (i, was) in old.profiles.iter().enumerate() {
+        if let Some(j) = same_profile(old, new, i) {
+            let p = &mut new.profiles[j];
+            p.show_page(was.page.min(p.page_count() - 1));
+        }
+    }
+}
+
+/// What the service starts from.
+pub struct Start {
+    pub cfg: Config,
+    pub config_path: PathBuf,
+    /// When the config file was changed last, as of when it was read.
+    pub changed: Option<SystemTime>,
+    /// Why `cfg` isn't what's in the file, when it couldn't be used.
+    pub problem: Option<String>,
+}
+
 impl Service {
-    pub fn new(cfg: Config, config_path: PathBuf) -> anyhow::Result<Self> {
+    pub fn new(start: Start) -> anyhow::Result<Self> {
+        let Start {
+            cfg,
+            config_path,
+            changed,
+            problem,
+        } = start;
         crate::i18n::set(cfg.language.as_deref());
         crate::update::set_enabled(cfg.update_check);
         let renderer = renderer_for(&cfg, &config_path)?;
@@ -638,9 +694,9 @@ impl Service {
         Ok(Self {
             deck,
             runner,
-            config_mtime: mtime(&config_path),
+            config_mtime: changed,
             config_path,
-            config_error: None,
+            config_error: problem,
             cfg,
             renderer,
             scene: Default::default(),
@@ -653,6 +709,7 @@ impl Service {
             app: None,
             gestures: Gestures::default(),
             fader_queue: FaderQueue::default(),
+            told_down: Default::default(),
             steps: VecDeque::new(),
             steps_wait: None,
             live: Sampler::start(),
@@ -736,6 +793,11 @@ impl Service {
                 // Only listen for waking up (or for being told to stop).
                 while let Ok(cmd) = ctl.commands.try_recv() {
                     self.command(cmd, &ctl.status);
+                }
+                if self.asleep {
+                    self.ignore_input();
+                    // Plugins carry on: what they changed is drawn once the hub is lit.
+                    self.deck.tick();
                 }
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -880,6 +942,8 @@ impl Service {
         crate::guard::tell("dark");
         self.gestures.reset();
         self.steps.clear();
+        self.fader_queue = FaderQueue::default();
+        self.let_go_of_plugins();
         for a in &mut self.mods {
             // Lit again from the profile when the computer wakes.
             a.status = None;
@@ -890,10 +954,38 @@ impl Service {
         self.tell_pages();
     }
 
+    /// Tell plugins that the controls they were told are down were let go.
+    fn let_go_of_plugins(&mut self) {
+        for place in std::mem::take(&mut self.told_down) {
+            self.deck.press(place, false);
+        }
+    }
+
+    /// Read what the modules and pages send while the hub is dark, and do nothing with it: what
+    /// was pressed on a dark hub mustn't all happen once it's lit. Only where things stand is
+    /// kept (the keys that are down, the sliders' places), so the first press or move after
+    /// counts, and letting go of a key held all along doesn't.
+    fn ignore_input(&mut self) {
+        let p = &self.cfg.profiles[self.active];
+        for a in &mut self.mods {
+            for _ in 0..IGNORED_AT_ONCE {
+                // One that was unplugged is let go once the hub is lit.
+                let Ok(Some((_, events))) = a.module.read_events(0) else {
+                    break;
+                };
+                for e in events {
+                    let _ = bindings(p, a, &e);
+                }
+            }
+        }
+    }
+
     fn wake(&mut self) {
         if !self.asleep {
             return;
         }
+        // Whatever came since the last look, too.
+        self.ignore_input();
         log!("lighting the hub again");
         self.asleep = false;
         self.touched = Instant::now();
@@ -1110,11 +1202,20 @@ impl Service {
         let loaded = Config::load(&self.config_path)
             .and_then(|cfg| Ok((renderer_for(&cfg, &self.config_path)?, cfg)));
         match loaded {
-            Ok((renderer, cfg)) => {
-                let keep = self.profile().name.clone();
-                let home = self.cfg.profiles[self.home].name.clone();
-                self.active = cfg.index_of(&keep).unwrap_or_else(|| cfg.start_profile());
-                self.home = cfg.index_of(&home).unwrap_or_else(|| cfg.start_profile());
+            Ok((renderer, mut cfg)) => {
+                // The same profile and page stay on show. One that's gone gives way to the
+                // profile the deck goes back to.
+                let (active, page) = (self.active, self.profile().page);
+                let home = same_profile(&self.cfg, &cfg, self.home);
+                self.home = home.unwrap_or_else(|| cfg.start_profile());
+                self.active = same_profile(&self.cfg, &cfg, active).unwrap_or(self.home);
+                keep_pages(&self.cfg, &mut cfg);
+                let now = cfg.profiles[self.active].page;
+                if now != page
+                    && let Some(w) = &self.watchers
+                {
+                    w.page(now);
+                }
                 // Look at the window in front again: the app rules may have changed.
                 self.last_window = None;
                 self.in_call = None;
@@ -1206,8 +1307,9 @@ impl Service {
                 }
                 log!("setting up {}: {e:#}", a.label());
             }
-            if let Some(w) = self.failing.remove(&a.module.path)
+            if let Some(w) = self.failing.get(&a.module.path)
                 && w.times > 1
+                && w.worth_logging()
             {
                 log!("{} works again", a.label());
             }
@@ -1238,7 +1340,9 @@ impl Service {
 
     /// Note that `a` wouldn't take its setup and is let go, and when to try it again.
     fn failed(&mut self, a: &Attached, e: &anyhow::Error) {
-        let w = Failing::after(self.failing.get(&a.module.path).copied());
+        let now = Instant::now();
+        let before = self.failing.get(&a.module.path).copied();
+        let w = Failing::after(before.filter(|w| !w.is_over(now)));
         self.failing.insert(a.module.path.clone(), w);
         if w.worth_logging() {
             log!("setting up {}: {e:#}", a.label());
@@ -1250,6 +1354,43 @@ impl Service {
                 a.label()
             );
         }
+    }
+
+    /// Whether to keep `a` after drawing `what` on it went as `result` says. One that wouldn't
+    /// take it is let go, to be opened and set up afresh after a wait.
+    fn kept(&mut self, a: &Attached, what: &str, result: anyhow::Result<()>) -> bool {
+        match result {
+            Ok(()) => true,
+            Err(e) if device_trouble(&e) => {
+                self.failed(a, &e.context(what.to_owned()));
+                // What's held down on it now is never heard of again.
+                self.gestures.reset();
+                self.let_go_of_plugins();
+                false
+            }
+            Err(e) => {
+                log!("{what} on {}: {e:#}", a.label());
+                true
+            }
+        }
+    }
+
+    /// Draw `what` with `draw` on every `model`, letting go of one that won't take it.
+    fn redraw(
+        &mut self,
+        model: Model,
+        what: &str,
+        draw: impl Fn(&Self, &mut Attached) -> anyhow::Result<()>,
+    ) {
+        let mut mods = std::mem::take(&mut self.mods);
+        mods.retain_mut(|a| {
+            if a.module.model != model {
+                return true;
+            }
+            let result = draw(self, a);
+            self.kept(a, what, result)
+        });
+        self.mods = mods;
     }
 
     /// Put a module into the state the active profile describes.
@@ -1269,13 +1410,13 @@ impl Service {
                 a.take_screen()?;
                 a.set_backlight(self.screen_level.or(p.keypad.backlight).unwrap_or(100))?;
                 // Black by command when there's no picture: no full-screen JPEG to send.
-                let screen = match &p.keypad.screen {
-                    Some(path) => Some(
-                        self.upright_screen(
-                            &imaging::load(path)
-                                .with_context(|| format!("loading {}", path.display()))?,
-                        ),
-                    ),
+                let picture = p.keypad.screen.as_ref().and_then(|path| {
+                    let loaded =
+                        imaging::load(path).with_context(|| format!("loading {}", path.display()));
+                    usable(path, loaded)
+                });
+                let screen = match picture {
+                    Some(img) => Some(self.upright_screen(&img)),
                     None if a.screen_color([0, 0, 0]) => None,
                     None => Some(DynamicImage::ImageRgb8(image::RgbImage::new(
                         imaging::KEYPAD_SCREEN.0,
@@ -1325,15 +1466,17 @@ impl Service {
                 if !p.dial.menu.is_empty() {
                     return self.draw_menu(a);
                 }
-                match &p.dial.screen {
-                    Some(Screen::Live(kind)) => self.draw_dial(a, &self.view(*kind, true, None))?,
+                if let Some(Screen::Live(kind)) = &p.dial.screen {
+                    return self.draw_dial(a, &self.view(*kind, true, None));
+                }
+                let picture = match &p.dial.screen {
                     Some(Screen::Image(path)) => {
-                        let frames = match load_picture(path, imaging::DIAL_SCREEN)? {
-                            Picture::Still(img) => vec![(img, Duration::ZERO)],
-                            Picture::Moving(frames) => frames,
-                        };
-                        self.show_frames(a, AnimAt::Dial, frames)?;
+                        usable(path, load_picture(path, imaging::DIAL_SCREEN))
                     }
+                    _ => None,
+                };
+                match picture {
+                    Some(picture) => self.show_frames(a, AnimAt::Dial, picture.frames())?,
                     None if a.screen_color([0, 0, 0]) => {}
                     None => {
                         let black = DynamicImage::ImageRgb8(image::RgbImage::new(240, 240));
@@ -1720,7 +1863,7 @@ impl Service {
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false, Some(key))),
             None => {
-                let frames = key_frames(&self.renderer, p, key, state, None, a.key_size())?;
+                let frames = key_faces(&self.renderer, p, key, state, None, a.key_size())?;
                 self.show_frames(a, AnimAt::Key(key), frames)
             }
         }
@@ -1752,16 +1895,7 @@ impl Service {
 
     /// Draw the menu again on every dial.
     fn redraw_menu(&mut self) {
-        let mut mods = std::mem::take(&mut self.mods);
-        for a in mods
-            .iter_mut()
-            .filter(|a| a.module.model == Model::DialEncoder)
-        {
-            if let Err(e) = self.draw_menu(a) {
-                log!("drawing the menu on {}: {e:#}", a.label());
-            }
-        }
-        self.mods = mods;
+        self.redraw(Model::DialEncoder, "drawing the menu", Self::draw_menu);
     }
 
     /// Go through the dial's menu, or do what its line on show does.
@@ -1844,16 +1978,11 @@ impl Service {
             match place {
                 Place::Key(k) => self.redraw_key(*k),
                 Place::Dial if self.profile().dial.plugin.is_some() => {
-                    let mut mods = std::mem::take(&mut self.mods);
-                    for a in mods
-                        .iter_mut()
-                        .filter(|a| a.module.model == Model::DialEncoder)
-                    {
-                        if let Err(e) = self.draw_plugin_dial(a) {
-                            log!("drawing the dial on {}: {e:#}", a.label());
-                        }
-                    }
-                    self.mods = mods;
+                    self.redraw(
+                        Model::DialEncoder,
+                        "drawing the dial",
+                        Self::draw_plugin_dial,
+                    );
                 }
                 _ => {}
             }
@@ -1862,16 +1991,8 @@ impl Service {
 
     /// Draw `key` again on every keypad.
     fn redraw_key(&mut self, key: u8) {
-        let mut mods = std::mem::take(&mut self.mods);
-        for a in mods
-            .iter_mut()
-            .filter(|a| a.module.model == Model::Keypad15)
-        {
-            if let Err(e) = self.draw_key(a, key) {
-                log!("drawing key {key} on {}: {e:#}", a.label());
-            }
-        }
-        self.mods = mods;
+        let what = format!("drawing key {key}");
+        self.redraw(Model::Keypad15, &what, |s, a| s.draw_key(a, key));
     }
 
     /// Take down messages whose time is up.
@@ -2154,16 +2275,19 @@ impl Service {
         let lights = self.saver.is_none();
         self.saver = Some(clock);
         let mut mods = std::mem::take(&mut self.mods);
-        for a in &mut mods {
-            let drawn = match a.module.model {
-                Model::Keypad15 | Model::DialEncoder => self.draw_saver(a, &s),
-                Model::Base | Model::Knob3 | Model::Slider5 if lights => self.draw_saver_lights(a),
-                _ => Ok(()),
-            };
-            if let Err(e) = drawn {
-                log!("screensaver on {}: {e:#}", a.label());
+        mods.retain_mut(|a| match a.module.model {
+            Model::Keypad15 | Model::DialEncoder => {
+                let drawn = self.draw_saver(a, &s);
+                self.kept(a, "screensaver", drawn)
             }
-        }
+            Model::Base | Model::Knob3 | Model::Slider5 if lights => {
+                if let Err(e) = self.draw_saver_lights(a) {
+                    log!("screensaver on {}: {e:#}", a.label());
+                }
+                true
+            }
+            _ => true,
+        });
         self.mods = mods;
     }
 
@@ -2263,12 +2387,10 @@ impl Service {
                 } else {
                     imaging::DIAL_SCREEN
                 };
-                let frames = match load_picture(path, size)
-                    .with_context(|| format!("loading {}", path.display()))?
-                {
-                    Picture::Still(img) => vec![(img, Duration::ZERO)],
-                    Picture::Moving(frames) => frames,
-                };
+                // Black without it.
+                let picture = usable(path, load_picture(path, size))
+                    .unwrap_or_else(|| Picture::Still(DynamicImage::new_rgb8(size.0, size.1)));
+                let frames = picture.frames();
                 if keypad {
                     self.play_across_keys(a, &frames)?;
                 } else {
@@ -2374,7 +2496,7 @@ impl Service {
         // Only what the threads need: the service itself stays on this one.
         let (renderer, orientation) = (&self.renderer, self.cfg.orientation);
         let one = |tile: &DynamicImage| -> anyhow::Result<Vec<u8>> {
-            let mut f = key_frames(renderer, p, key, state, Some(tile), size)?;
+            let mut f = key_faces(renderer, p, key, state, Some(tile), size)?;
             jpeg_for(orientation, &f.swap_remove(0).0, size)
         };
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -2434,112 +2556,104 @@ impl Service {
         Ok(())
     }
 
-    /// Show the next frame of each animation that's due. One a module won't take stops.
+    /// Show the next frame of each animation that's due. A module that won't take one is let
+    /// go, to be set up afresh.
     fn tick_anims(&mut self) {
         let now = Instant::now();
-        for a in &mut self.mods {
-            let mut failed = Vec::new();
-            for (i, anim) in a.anims.iter_mut().enumerate() {
-                if now < anim.due {
-                    continue;
-                }
-                // A message is on the key: wait under it.
-                if let AnimAt::Key(k) = anim.at
-                    && self.messages[k as usize].is_some()
-                {
-                    anim.due = now + Duration::from_millis(200);
-                    continue;
-                }
-                anim.frame = (anim.frame + 1) % anim.frames.len();
-                let (jpeg, delay) = &anim.frames[anim.frame];
-                let sent = match anim.at {
-                    AnimAt::Key(k) => a.module.show_key_jpeg(k, jpeg),
-                    AnimAt::Dial => a.module.show_screen_jpeg(jpeg),
-                };
-                if let Err(e) = sent {
-                    log!("animating on {}: {e}", a.module.model.name());
-                    failed.push(i);
-                    continue;
-                }
-                // Keep time, unless the hub fell far behind.
-                anim.due = if now.duration_since(anim.due) > *delay {
-                    now + *delay
-                } else {
-                    anim.due + *delay
-                };
+        let mut mods = std::mem::take(&mut self.mods);
+        mods.retain_mut(|a| {
+            let result = self.next_frames(a, now);
+            self.kept(a, "animating", result)
+        });
+        self.mods = mods;
+    }
+
+    /// The next frame of each of `a`'s animations that's due by `now`.
+    fn next_frames(&self, a: &mut Attached, now: Instant) -> anyhow::Result<()> {
+        for anim in &mut a.anims {
+            if now < anim.due {
+                continue;
             }
-            for i in failed.into_iter().rev() {
-                a.anims.remove(i);
-            }
-            if let Some(ka) = &mut a.keys_anim
-                && now >= ka.due
+            // A message is on the key: wait under it.
+            if let AnimAt::Key(k) = anim.at
+                && self.messages[k as usize].is_some()
             {
-                let before = ka.frame;
-                ka.frame = (ka.frame + 1) % ka.frames.len();
-                let started = Instant::now();
-                let late = now.duration_since(ka.due);
-                let mut sent = 0;
-                let mut result = Ok(());
-                for key in 0..15 {
-                    // Only the keys whose part of the picture changed; for a scene, not those
-                    // it doesn't cover or that show a message.
-                    let jpeg = &ka.frames[ka.frame].0[key];
-                    if jpeg.is_empty() || (ka.scene.is_some() && self.messages[key].is_some()) {
-                        continue;
-                    }
-                    if *jpeg != ka.frames[before].0[key] {
-                        sent += 1;
-                        a.drawn.keys[key] = None;
-                        result = a.module.show_key_jpeg(key as u8, jpeg);
-                        if result.is_err() {
-                            break;
-                        }
-                    }
-                }
-                let what = if ka.scene.is_some() {
-                    "key scene"
-                } else {
-                    "screensaver"
-                };
-                if let Err(e) = result {
-                    log!("{what} on {}: {e}", a.module.model.name());
-                    a.keys_anim = None;
+                anim.due = now + Duration::from_millis(200);
+                continue;
+            }
+            anim.frame = (anim.frame + 1) % anim.frames.len();
+            let (jpeg, delay) = &anim.frames[anim.frame];
+            match anim.at {
+                AnimAt::Key(k) => a.module.show_key_jpeg(k, jpeg)?,
+                AnimAt::Dial => a.module.show_screen_jpeg(jpeg)?,
+            }
+            // Keep time, unless the hub fell far behind.
+            anim.due = if now.duration_since(anim.due) > *delay {
+                now + *delay
+            } else {
+                anim.due + *delay
+            };
+        }
+        if let Some(ka) = &mut a.keys_anim
+            && now >= ka.due
+        {
+            let before = ka.frame;
+            ka.frame = (ka.frame + 1) % ka.frames.len();
+            let started = Instant::now();
+            let late = now.duration_since(ka.due);
+            let mut sent = 0;
+            for key in 0..15 {
+                // Only the keys whose part of the picture changed; for a scene, not those
+                // it doesn't cover or that show a message.
+                let jpeg = &ka.frames[ka.frame].0[key];
+                if jpeg.is_empty() || (ka.scene.is_some() && self.messages[key].is_some()) {
                     continue;
                 }
-                if !ka.timed && sent > 0 {
-                    ka.timed = true;
-                    log!(
-                        "{what}: {sent} keys took {} ms",
-                        started.elapsed().as_millis()
-                    );
+                if *jpeg != ka.frames[before].0[key] {
+                    sent += 1;
+                    a.drawn.keys[key] = None;
+                    a.module.show_key_jpeg(key as u8, jpeg)?;
                 }
-                let pace = &mut ka.pace;
-                let since = *pace.since.get_or_insert(started);
-                pace.frames += 1;
-                pace.late = pace.late.max(late);
-                pace.send = pace.send.max(started.elapsed());
-                if !pace.told && since.elapsed() >= PACE_CHECK {
-                    pace.told = true;
-                    let wanted: Duration = ka.frames.iter().map(|f| f.1).sum();
-                    let secs = since.elapsed().as_secs_f32();
-                    log!(
-                        "{what}: {:.1} frames a second over {secs:.0} s (the picture asks for {:.1}); latest frame {} ms late, slowest sent in {} ms",
-                        pace.frames as f32 / secs,
-                        ka.frames.len() as f32 / wanted.as_secs_f32().max(0.001),
-                        pace.late.as_millis(),
-                        pace.send.as_millis()
-                    );
-                }
-                // Keep time, unless the hub fell behind: then skip ahead rather than queue up.
-                let delay = ka.frames[ka.frame].1;
-                let after = Instant::now();
-                ka.due = if after.duration_since(ka.due) > delay {
-                    after + delay
-                } else {
-                    ka.due + delay
-                };
             }
+            let what = if ka.scene.is_some() {
+                "key scene"
+            } else {
+                "screensaver"
+            };
+            if !ka.timed && sent > 0 {
+                ka.timed = true;
+                log!(
+                    "{what}: {sent} keys took {} ms",
+                    started.elapsed().as_millis()
+                );
+            }
+            let pace = &mut ka.pace;
+            let since = *pace.since.get_or_insert(started);
+            pace.frames += 1;
+            pace.late = pace.late.max(late);
+            pace.send = pace.send.max(started.elapsed());
+            if !pace.told && since.elapsed() >= PACE_CHECK {
+                pace.told = true;
+                let wanted: Duration = ka.frames.iter().map(|f| f.1).sum();
+                let secs = since.elapsed().as_secs_f32();
+                log!(
+                    "{what}: {:.1} frames a second over {secs:.0} s (the picture asks for {:.1}); latest frame {} ms late, slowest sent in {} ms",
+                    pace.frames as f32 / secs,
+                    ka.frames.len() as f32 / wanted.as_secs_f32().max(0.001),
+                    pace.late.as_millis(),
+                    pace.send.as_millis()
+                );
+            }
+            // Keep time, unless the hub fell behind: then skip ahead rather than queue up.
+            let delay = ka.frames[ka.frame].1;
+            let after = Instant::now();
+            ka.due = if after.duration_since(ka.due) > delay {
+                after + delay
+            } else {
+                ka.due + delay
+            };
         }
+        Ok(())
     }
 
     /// Redraw live keys and screens whose reading changed (or all of them, with `force`).
@@ -2739,8 +2853,18 @@ impl Service {
                 None => self.setup_lights(a, module),
             };
             match result {
-                Ok(()) => a.status = look,
-                Err(e) => log!("status light on {}: {e:#}", a.label()),
+                Ok(()) => {
+                    a.status = look;
+                    a.status_error = None;
+                }
+                // Tried again at the next check; said once, not each time.
+                Err(e) => {
+                    let e = format!("{e:#}");
+                    if a.status_error.as_ref() != Some(&e) {
+                        log!("status light on {}: {e}", a.label());
+                        a.status_error = Some(e);
+                    }
+                }
             }
         }
         self.mods = mods;
@@ -2785,18 +2909,7 @@ impl Service {
                 },
                 _ => Ok(()),
             };
-            match result {
-                // The module stopped taking pictures: let it go, to be set up afresh.
-                Err(e) if device_trouble(&e) => {
-                    self.failed(a, &e.context("drawing live readings"));
-                    false
-                }
-                Err(e) => {
-                    log!("drawing live readings on {}: {e:#}", a.label());
-                    true
-                }
-                Ok(()) => true,
-            }
+            self.kept(a, "drawing live readings", result)
         });
         self.mods = mods;
     }
@@ -2850,6 +2963,7 @@ impl Service {
         }
         if !lost.is_empty() {
             self.gestures.reset();
+            self.let_go_of_plugins();
         }
         for i in lost.into_iter().rev() {
             self.mods.remove(i);
@@ -2875,8 +2989,17 @@ impl Service {
             let action = match input {
                 Input::Act(a) => Some(a),
                 Input::Plugin(place, down) => {
-                    let redraw = self.deck.press(place, down);
-                    self.redraw_places(&redraw);
+                    // Only a press it was told of is let go: not one that woke the screens.
+                    let told = if down {
+                        self.told_down.insert(place);
+                        true
+                    } else {
+                        self.told_down.remove(&place)
+                    };
+                    if told {
+                        let redraw = self.deck.press(place, down);
+                        self.redraw_places(&redraw);
+                    }
                     None
                 }
                 Input::PluginTurn(place, ticks) => {
@@ -3546,8 +3669,28 @@ pub struct KeyState {
     dot: Option<Dot>,
 }
 
+/// `r`, or none when the picture at `path` can't be opened or read: what shows it goes without,
+/// and the rest carries on. Said once, until it opens again.
+fn usable<T>(path: &Path, r: anyhow::Result<T>) -> Option<T> {
+    static GONE: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut gone = GONE.lock().unwrap_or_else(|e| e.into_inner());
+    match r {
+        Ok(p) => {
+            gone.remove(path);
+            Some(p)
+        }
+        Err(e) => {
+            if gone.insert(path.to_owned()) {
+                log!("going without a picture: {e:#}");
+            }
+            None
+        }
+    }
+}
+
 /// `backdrop`, when given, is the key's part of the key scene, drawn behind the icon and label
-/// of a key with no picture of its own.
+/// of a key with no picture of its own. A picture that can't be opened or read is an error.
 pub fn key_frames(
     renderer: &Renderer,
     p: &Profile,
@@ -3555,6 +3698,32 @@ pub fn key_frames(
     state: KeyState,
     backdrop: Option<&DynamicImage>,
     size: (u32, u32),
+) -> anyhow::Result<Vec<(DynamicImage, Duration)>> {
+    let load = |path: &Path| load_picture(path, size).map(Some);
+    key_frames_with(renderer, p, key, state, backdrop, size, load)
+}
+
+/// As [`key_frames`], for the hub: without its picture when that can't be opened or read.
+fn key_faces(
+    renderer: &Renderer,
+    p: &Profile,
+    key: u8,
+    state: KeyState,
+    backdrop: Option<&DynamicImage>,
+    size: (u32, u32),
+) -> anyhow::Result<Vec<(DynamicImage, Duration)>> {
+    let load = |path: &Path| Ok(usable(path, load_picture(path, size)));
+    key_frames_with(renderer, p, key, state, backdrop, size, load)
+}
+
+fn key_frames_with(
+    renderer: &Renderer,
+    p: &Profile,
+    key: u8,
+    state: KeyState,
+    backdrop: Option<&DynamicImage>,
+    size: (u32, u32),
+    load: impl Fn(&Path) -> anyhow::Result<Option<Picture>>,
 ) -> anyhow::Result<Vec<(DynamicImage, Duration)>> {
     let b = p.key(key);
     let now = b
@@ -3571,7 +3740,7 @@ pub fn key_frames(
         return still(live_key_face(renderer, p, key, size, &view));
     }
     let picture = match now.image {
-        Some(path) => Some(load_picture(path, size)?),
+        Some(path) => load(path)?,
         None => None,
     };
     // The app's own icon when it's installed here, unless the key's second state or a look
@@ -3816,57 +3985,80 @@ fn knob_plugin(p: &Profile, index: u8) -> Option<KnobPos> {
     KnobPos::from_index(index).filter(|pos| p.knobs.get(pos).is_some_and(|k| k.plugin.is_some()))
 }
 
-/// `--preview`: write every profile's faces and screens as PNGs.
+/// `--preview`: write every profile's faces and screens as PNGs. One that can't be drawn doesn't
+/// keep the others from being, and is an error at the end.
 pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<()> {
     let renderer = renderer_for(cfg, config_path)?;
     std::fs::create_dir_all(dir)?;
+    let mut taken = Vec::new();
+    let mut failed = Vec::new();
     for p in &cfg.profiles {
-        // One sheet per profile: the 3 × 5 keys as they sit on the pad, 8 px apart.
-        let (kw, kh) = imaging::KEY;
-        let gap = 8;
-        let mut sheet = image::RgbImage::from_pixel(
-            5 * kw + 6 * gap,
-            3 * kh + 4 * gap,
-            image::Rgb([90, 90, 90]),
+        let name = preview_name(&p.name, &mut taken);
+        if let Err(e) = preview_profile(&renderer, p, dir, &name) {
+            log!("drawing {}: {e:#}", p.name);
+            failed.push(p.name.as_str());
+        }
+    }
+    anyhow::ensure!(failed.is_empty(), "couldn't draw {}", failed.join(", "));
+    Ok(())
+}
+
+/// What `profile`'s files start with: its name as far as a file can have it, and not one that's
+/// `taken` already.
+fn preview_name(profile: &str, taken: &mut Vec<String>) -> String {
+    let name = crate::settings::file_name(profile);
+    // Windows and macOS take capitals for the same letters.
+    let free = |n: &str, taken: &[String]| !taken.contains(&n.to_lowercase());
+    let mut own = name.clone();
+    let mut n = 2;
+    while !free(&own, taken) {
+        own = format!("{name} {n}");
+        n += 1;
+    }
+    taken.push(own.to_lowercase());
+    own
+}
+
+fn preview_profile(renderer: &Renderer, p: &Profile, dir: &Path, name: &str) -> anyhow::Result<()> {
+    // One sheet per profile: the 3 × 5 keys as they sit on the pad, 8 px apart.
+    let (kw, kh) = imaging::KEY;
+    let gap = 8;
+    let mut sheet =
+        image::RgbImage::from_pixel(5 * kw + 6 * gap, 3 * kh + 4 * gap, image::Rgb([90, 90, 90]));
+    for key in 0..15u8 {
+        let face = key_faces(renderer, p, key, KeyState::default(), None, imaging::KEY)?
+            .swap_remove(0)
+            .0
+            .to_rgb8();
+        let (col, row) = (key as u32 % 5, key as u32 / 5);
+        image::imageops::overlay(
+            &mut sheet,
+            &face,
+            (gap + col * (kw + gap)) as i64,
+            (gap + row * (kh + gap)) as i64,
         );
-        for key in 0..15u8 {
-            let face = key_frames(&renderer, p, key, KeyState::default(), None, imaging::KEY)?
-                .swap_remove(0)
-                .0
-                .to_rgb8();
-            let (col, row) = (key as u32 % 5, key as u32 / 5);
-            image::imageops::overlay(
-                &mut sheet,
-                &face,
-                (gap + col * (kw + gap)) as i64,
-                (gap + row * (kh + gap)) as i64,
-            );
-        }
-        let out = dir.join(format!("{}-keys.png", p.name));
-        sheet.save(&out)?;
+    }
+    let save = |img: &RgbImage, what: &str| -> anyhow::Result<()> {
+        let out = dir.join(format!("{name}-{what}.png"));
+        img.save(&out)
+            .with_context(|| format!("writing {}", out.display()))?;
         log!("wrote {}", out.display());
-        if let Some(Screen::Live(kind)) = p.dial.screen
-            && (kind != Live::Volume || p.keypad.style() != KeyStyle::Classic)
-        {
-            let out = dir.join(format!("{}-dial-{}.png", p.name, kind.name()));
-            live_dial_face(&renderer, p, imaging::DIAL_SCREEN, &sample_view(kind, true))
-                .save(&out)?;
-            log!("wrote {}", out.display());
-        }
-        if p.dial.screen == Some(Screen::Live(Live::Volume))
-            && p.keypad.style() == KeyStyle::Classic
-        {
-            for (level, muted) in [(42, false), (42, true)] {
-                let out = dir.join(format!(
-                    "{}-dial-{level}{}.png",
-                    p.name,
-                    if muted { "-muted" } else { "" }
-                ));
-                renderer
-                    .volume_screen(imaging::DIAL_SCREEN, level, muted)
-                    .save(&out)?;
-                log!("wrote {}", out.display());
-            }
+        Ok(())
+    };
+    save(&sheet, "keys")?;
+    if let Some(Screen::Live(kind)) = p.dial.screen
+        && (kind != Live::Volume || p.keypad.style() != KeyStyle::Classic)
+    {
+        let face = live_dial_face(renderer, p, imaging::DIAL_SCREEN, &sample_view(kind, true));
+        save(&face, &format!("dial-{}", kind.name()))?;
+    }
+    if p.dial.screen == Some(Screen::Live(Live::Volume)) && p.keypad.style() == KeyStyle::Classic {
+        for (level, muted) in [(42, false), (42, true)] {
+            let screen = renderer.volume_screen(imaging::DIAL_SCREEN, level, muted);
+            save(
+                &screen,
+                &format!("dial-{level}{}", if muted { "-muted" } else { "" }),
+            )?;
         }
     }
     Ok(())
@@ -3914,5 +4106,348 @@ mod tests {
         let picture: anyhow::Result<()> =
             Err(std::io::Error::other("no such file")).context("loading x.png");
         assert!(!device_trouble(&picture.unwrap_err()));
+    }
+
+    /// A service with `text` for its config, in a folder of its own, and a keypad and a dial on
+    /// a page: what the hub would show and send, without one. Where it's at, too.
+    #[cfg(windows)]
+    struct Bench {
+        s: Service,
+        shared: Arc<crate::on_screen::sheet::Shared>,
+        pad: Sender<Event>,
+        dir: PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(windows)]
+    fn bench(name: &str, text: &str) -> Bench {
+        let dir = std::env::temp_dir().join(format!("misterhub-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, text).unwrap();
+        let mut s = Service::new(Start {
+            cfg: Config::load(&config_path).unwrap(),
+            changed: mtime(&config_path),
+            config_path,
+            problem: None,
+        })
+        .unwrap();
+        let (shared, _asks) = crate::on_screen::sheet::Shared::new();
+        let (pad, from_pad) = std::sync::mpsc::channel();
+        let (_dial, from_dial) = std::sync::mpsc::channel();
+        for (model, events) in [(Model::Keypad15, from_pad), (Model::DialEncoder, from_dial)] {
+            s.mods
+                .push(Attached::new(Port::page(model, shared.clone(), events)));
+        }
+        s.setup_all();
+        Bench {
+            s,
+            shared,
+            pad,
+            dir,
+        }
+    }
+
+    #[cfg(windows)]
+    impl Bench {
+        /// The picture at `place` as it is on the page now, if one is.
+        fn shown(&self, place: usize) -> Option<image::RgbImage> {
+            use crate::on_screen::sheet::{Look, PLACES};
+            // A place that was just cleared is told of a moment later.
+            std::thread::sleep(Duration::from_millis(300));
+            let all = self.shared.changed(&mut [None; PLACES]);
+            match all.into_iter().find(|(p, _)| usize::from(*p) == place)?.1 {
+                Look::Jpeg(j) => Some(imaging::decode(&j).unwrap().to_rgb8()),
+                Look::Color(c) => Some(image::RgbImage::from_pixel(1, 1, image::Rgb(c))),
+                Look::Clear => None,
+            }
+        }
+
+        fn press(&self, key: usize, down: bool) {
+            let mut keys = [false; 15];
+            keys[key] = down;
+            self.pad.send(Event::Keys(keys)).unwrap();
+        }
+
+        /// What's waiting is read a report at a time.
+        fn read(&mut self) {
+            for _ in 0..4 {
+                self.s.poll_input();
+            }
+        }
+
+        fn page(&self) -> usize {
+            self.s.profile().page
+        }
+    }
+
+    /// Whether anything on `img` is about as bright as `rgb`'s brightest.
+    #[cfg(windows)]
+    fn has(img: &RgbImage, rgb: [u8; 3]) -> bool {
+        img.pixels()
+            .any(|p| p.0.iter().zip(rgb).all(|(a, b)| a.abs_diff(b) < 40))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_picture_that_is_gone_leaves_the_rest_as_it_was() {
+        let mut b = bench(
+            "gone",
+            r##"
+            [screensaver]
+            show = "picture"
+            image = "gone-saver.png"
+            [[profiles]]
+            name = "A"
+            [profiles.keypad]
+            screen = "gone-screen.png"
+            [profiles.dial]
+            screen = "gone-dial.png"
+            [[profiles.keys]]
+            key = 0
+            image = "broken.png"
+            label = "Mail"
+            color = "#ff0000"
+            [[profiles.keys]]
+            key = 14
+            color = "#00ff00"
+            "##,
+        );
+        // Both screens are black behind it all, and the keys after the one without its picture
+        // are drawn as ever; that one shows its label on its colour.
+        use crate::on_screen::sheet::{DIAL, PAD};
+        for place in [PAD, DIAL] {
+            let img = b.shown(place).unwrap();
+            assert!(img.pixels().all(|p| p.0 == [0, 0, 0]), "{place}");
+        }
+        let mail = b.shown(0).unwrap();
+        assert!(has(&mail, [255, 0, 0]) && has(&mail, [255, 255, 255]));
+        assert!(has(&b.shown(14).unwrap(), [0, 255, 0]));
+        assert_eq!(b.s.mods.len(), 2);
+        // The screensaver without its picture is black, on both.
+        let saver = b.s.cfg.screensaver.clone().unwrap();
+        b.s.saver = Some(String::new());
+        let mut mods = std::mem::take(&mut b.s.mods);
+        for a in &mut mods {
+            b.s.draw_saver(a, &saver).unwrap();
+        }
+        b.s.mods = mods;
+        for place in [0, 14, DIAL] {
+            assert!(!has(&b.shown(place).unwrap(), [255, 0, 0]));
+            assert!(!has(&b.shown(place).unwrap(), [0, 255, 0]));
+        }
+        // Settings is told, though, so it can say so.
+        let p = &b.s.cfg.profiles[0];
+        let state = KeyState::default();
+        assert!(key_frames(&b.s.renderer, p, 0, state, None, imaging::KEY).is_err());
+        assert!(key_faces(&b.s.renderer, p, 0, state, None, imaging::KEY).is_ok());
+    }
+
+    #[cfg(windows)]
+    const PAGES: &str = r#"
+        [[profiles]]
+        name = "First"
+        [[profiles]]
+        name = "Work"
+        [[profiles.pages]]
+        [[profiles.pages.keys]]
+        key = 0
+        action = { page = "next" }
+        [[profiles.pages.keys]]
+        key = 3
+        plugin = { action = "com.t.do", id = "k3" }
+        [[profiles.pages]]
+        [[profiles.pages.keys]]
+        key = 0
+        action = { page = "next" }
+        [[profiles.pages]]
+    "#;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reload_keeps_the_page_on_show() {
+        let mut b = bench("reload", PAGES);
+        let (tell, _told) = std::sync::mpsc::channel();
+        b.s.switch_profile("Work");
+        b.s.show_page(2);
+        let path = b.s.config_path.clone();
+        let save = |b: &mut Bench, text: &str| {
+            std::fs::write(&path, text).unwrap();
+            b.s.reload(&tell);
+            (b.s.profile().name.clone(), b.page())
+        };
+        // Saved as it was, or with something else changed.
+        assert_eq!(save(&mut b, PAGES), ("Work".into(), 2));
+        // Its keys came along: the first page's are in their own place.
+        assert_eq!(b.s.profile().pages[0].keys.len(), 2);
+        // Renamed, it's still the one on show.
+        let play = PAGES.replace("Work", "Play");
+        assert_eq!(save(&mut b, &play), ("Play".into(), 2));
+        // A page fewer: the last there is.
+        let short = play.trim_end().trim_end_matches("[[profiles.pages]]");
+        assert_eq!(save(&mut b, short), ("Play".into(), 1));
+        // A mistake changes nothing.
+        assert_eq!(save(&mut b, "profiles = ["), ("Play".into(), 1));
+        assert!(b.s.config_error.is_some());
+        // Another one put before it, with one taken away after.
+        let moved = format!("[[profiles]]\nname = \"New\"\n{}", short.trim_start());
+        assert_eq!(save(&mut b, &moved), ("Play".into(), 1));
+        assert!(b.s.config_error.is_none());
+        // Gone, the deck goes back to where it goes back to.
+        b.s.home = 1;
+        let first = "[[profiles]]\nname = \"New\"\n[[profiles]]\nname = \"First\"\n";
+        assert_eq!(save(&mut b, first), ("First".into(), 0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_is_pressed_on_a_dark_hub_does_nothing() {
+        let mut b = bench("dark", PAGES);
+        b.s.switch_profile("Work");
+        // As it is while it's lit.
+        b.press(0, true);
+        b.press(0, false);
+        b.read();
+        assert_eq!(b.page(), 1);
+        b.s.show_page(0);
+        // A plugin's key held as it goes dark is let go for the plugin there and then.
+        b.press(3, true);
+        b.read();
+        assert!(b.s.told_down.contains(&Place::Key(3)));
+        b.s.go_dark("test");
+        assert!(b.s.told_down.is_empty());
+        for _ in 0..40 {
+            b.press(0, true);
+            b.press(0, false);
+        }
+        b.s.ignore_input();
+        // More that came just before it's lit, the last one held for longer.
+        b.press(0, false);
+        b.press(0, true);
+        b.s.wake();
+        assert_eq!(b.s.mods[0].held.iter().filter(|h| **h).count(), 1);
+        b.read();
+        assert_eq!(b.page(), 0);
+        // Letting go of that does nothing either; the next press does what it should.
+        b.press(0, false);
+        b.read();
+        assert_eq!(b.page(), 0);
+        b.press(0, true);
+        b.press(0, false);
+        b.read();
+        assert_eq!(b.page(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_slider_moved_in_the_dark_counts_from_where_it_ended_up() {
+        let mut b = bench("dark-slider", PAGES);
+        let (sliders, from_sliders) = std::sync::mpsc::channel();
+        let port = Port::page(Model::Slider5, b.shared.clone(), from_sliders);
+        b.s.mods.push(Attached::new(port));
+        let i = b.s.mods.len() - 1;
+        b.s.mods[i].faders = Some([10, 20, 30, 40, 50]);
+        b.s.fader_queue.moved(FaderNo::from_index(4).unwrap(), 50);
+        b.s.go_dark("test");
+        sliders.send(Event::Sliders([90, 20, 30, 40, 50])).unwrap();
+        b.s.ignore_input();
+        assert_eq!(b.s.fader_queue.waiting, [None; 5]);
+        // It stands at 90 now: only what moves from there is a move.
+        let faders = &mut b.s.mods[i].faders;
+        assert!(moved_sliders(faders, [90, 20, 30, 40, 50]).is_empty());
+        assert_eq!(moved_sliders(faders, [80, 20, 30, 40, 50]).len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_module_that_wont_take_a_picture_is_let_go_and_waited_for() {
+        let mut b = bench("let-go", PAGES);
+        let a = b.s.mods.remove(0);
+        let path = a.module.path.clone();
+        let wont = || Err(misterhub_device::Error::Unsupported("Keypad").into());
+        assert!(b.s.kept(&a, "drawing", Ok(())));
+        assert!(b.s.kept(&a, "drawing", Err(anyhow::anyhow!("a bad picture"))));
+        assert!(!b.s.failing.contains_key(&path));
+        assert!(!b.s.kept(&a, "drawing", wont()));
+        assert_eq!(b.s.failing[&path].times, 1);
+        // Set up again and failing again soon after, it's waited for longer.
+        assert!(!b.s.kept(&a, "drawing", wont()));
+        assert_eq!(b.s.failing[&path].times, 2);
+        // After a while of working, that's over.
+        let w = b.s.failing[&path];
+        assert!(!w.is_over(w.next + STEADY - Duration::from_millis(1)));
+        assert!(w.is_over(w.next + STEADY));
+        // Only the module that wouldn't take it goes: here the dial, on its next redraw.
+        b.s.mods.insert(0, a);
+        b.s.redraw(Model::DialEncoder, "drawing", |_, _| wont());
+        let left: Vec<_> = b.s.mods.iter().map(|a| a.module.model).collect();
+        assert_eq!(left, [Model::Keypad15]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_start_on_a_backup_says_why_and_takes_the_config_once_it_works() {
+        let mut b = bench("on-backup", PAGES);
+        let path = b.s.config_path.clone();
+        std::fs::write(&path, "profiles = [").unwrap();
+        b.s = Service::new(Start {
+            cfg: Config::parse(PAGES).unwrap(),
+            changed: mtime(&path),
+            config_path: path.clone(),
+            problem: Some("it's broken".into()),
+        })
+        .unwrap();
+        assert_eq!(b.s.status().error.as_deref(), Some("it's broken"));
+        assert_eq!(b.s.config_mtime, mtime(&path));
+        std::fs::write(&path, "[[profiles]]\nname = \"Mended\"\n").unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        b.s.reload(&tell);
+        let now: Status = told.try_iter().last().unwrap();
+        assert_eq!((now.active.as_str(), now.error), ("Mended", None));
+    }
+
+    #[test]
+    fn previews_have_names_that_are_files_and_their_own() {
+        let mut taken = Vec::new();
+        let mut name = |p| preview_name(p, &mut taken);
+        assert_eq!(name("Chrome"), "Chrome");
+        assert_eq!(name("chrome: YouTube"), "chrome_ YouTube");
+        assert_eq!(name("chrome/ YouTube"), "chrome_ YouTube 2");
+        assert_eq!(name("CHROME"), "CHROME 2");
+        assert_eq!(name("Chrome 2"), "Chrome 2 2");
+        assert_eq!(name("../x"), "___x");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_preview_goes_on_past_what_it_cant_draw() {
+        let dir = std::env::temp_dir().join(format!("misterhub-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = r#"
+            [[profiles]]
+            name = "a: b"
+            [[profiles.keys]]
+            key = 0
+            image = "gone.png"
+            [[profiles]]
+            name = "c"
+        "#;
+        let cfg = Config::parse(text).unwrap();
+        // The first one's file can't be written: there's a folder in its place.
+        std::fs::create_dir_all(dir.join("a_ b-keys.png")).unwrap();
+        let e = preview(&cfg, &dir.join("config.toml"), &dir).unwrap_err();
+        assert_eq!(e.to_string(), "couldn't draw a: b");
+        assert!(dir.join("c-keys.png").is_file());
+        std::fs::remove_dir(dir.join("a_ b-keys.png")).unwrap();
+        preview(&cfg, &dir.join("config.toml"), &dir).unwrap();
+        assert!(dir.join("a_ b-keys.png").metadata().unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

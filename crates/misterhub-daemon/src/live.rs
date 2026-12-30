@@ -1,10 +1,12 @@
 //! Live readings for keys and the dial: the time, CPU, memory and GPU load, and what's playing.
 //!
-//! A background thread takes them twice a second, so a slow answer (the media session, the GPU
-//! counters) never holds up the deck. Volumes are read by the service itself, where the
+//! A background thread takes them twice a second, so a slow answer (the GPU counters) never holds
+//! up the deck. What's playing is asked on a thread of its own, as the app that's playing answers
+//! that: one that hangs holds up nothing else. Volumes are read by the service itself, where the
 //! actions that change them run, so they show at once.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -65,6 +67,10 @@ pub struct Playing {
     pub track: u64,
 }
 
+/// An app that takes longer than this to say what's playing hangs: nothing counts as playing
+/// until it answers. A jump that couldn't be passed on for this long is forgotten.
+const PATIENCE: Duration = Duration::from_secs(5);
+
 const WANT_GPU: u8 = 1;
 const WANT_MEDIA: u8 = 2;
 
@@ -77,17 +83,46 @@ pub struct Sampler {
 
 impl Sampler {
     pub fn start() -> Self {
-        let shared = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
-        let want = Arc::new(AtomicU8::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (s, w, st) = (shared.clone(), want.clone(), stop.clone());
+        Self::start_with(|| {
+            join_com();
+            let mut media = sys::Media::default();
+            move || media.sample()
+        })
+    }
+
+    /// `media` makes, on the thread that asks, what finds out what's playing.
+    fn start_with<S: FnMut() -> Option<Playing>>(
+        media: impl FnOnce() -> S + Send + 'static,
+    ) -> Self {
+        let sampler = Self {
+            shared: Arc::new(Mutex::new(Arc::new(Snapshot::default()))),
+            want: Arc::new(AtomicU8::new(0)),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let asked = Asked::default();
+        let copies = || {
+            (
+                sampler.shared.clone(),
+                sampler.want.clone(),
+                sampler.stop.clone(),
+                asked.clone(),
+            )
+        };
+        let (s, w, st, a) = copies();
         let spawned = std::thread::Builder::new()
             .name("live".into())
-            .spawn(move || run(s, w, st));
+            .spawn(move || run(s, w, st, a));
         if let Err(e) = spawned {
             log!("live readings unavailable: {e}");
         }
-        Self { shared, want, stop }
+        let (s, w, st, a) = copies();
+        let spawned = std::thread::Builder::new()
+            .name("live media".into())
+            .spawn(move || watch_media(&s, &w, &st, &a, media()));
+        if let Err(e) = spawned {
+            log!("what's playing is unavailable: {e}");
+        }
+        sampler
     }
 
     /// Which readings are on show. The GPU counters and the media session are only asked for
@@ -115,17 +150,61 @@ impl Drop for Sampler {
     }
 }
 
-fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicBool>) {
+/// Ready this thread for asking other programs.
+fn join_com() {
     #[cfg(windows)]
     unsafe {
+        // Fine if this thread has joined an apartment already.
         let _ = windows::Win32::System::Com::CoInitializeEx(
             None,
             windows::Win32::System::Com::COINIT_MULTITHREADED,
         );
     }
+}
+
+/// Since when the app that's playing has been asked, while it hasn't answered.
+type Asked = Arc<Mutex<Option<Instant>>>;
+
+/// Whether an app asked at `asked` hangs.
+fn hangs(asked: Option<Instant>, now: Instant) -> bool {
+    asked.is_some_and(|t| now.saturating_duration_since(t) > PATIENCE)
+}
+
+/// Keep what's playing in `shared` up to date while it's wanted. `sample` asks the app that's
+/// playing, and comes back when that answers.
+fn watch_media(
+    shared: &Mutex<Arc<Snapshot>>,
+    want: &AtomicU8,
+    stop: &AtomicBool,
+    asked: &Mutex<Option<Instant>>,
+    mut sample: impl FnMut() -> Option<Playing>,
+) {
+    let set = |at: Option<Instant>| *asked.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    // Soon after it's first wanted, then a second apart.
+    let mut next = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        if want.load(Ordering::Relaxed) & WANT_MEDIA != 0 && Instant::now() >= next {
+            next = Instant::now() + Duration::from_millis(950);
+            set(Some(Instant::now()));
+            let now = sample();
+            set(None);
+            if let Ok(mut s) = shared.lock() {
+                Arc::make_mut(&mut s).media = now;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn run(
+    shared: Arc<Mutex<Arc<Snapshot>>>,
+    want: Arc<AtomicU8>,
+    stop: Arc<AtomicBool>,
+    asked: Asked,
+) {
+    join_com();
     let mut cpu = sys::CpuLoad::default();
     let mut gpu: Option<sys::GpuLoad> = None;
-    let mut media = sys::Media::default();
     let mut snap = Snapshot::default();
     // Soon after start-up the clock may read less than 10 s, and subtracting would panic.
     let mut last_slow = Instant::now()
@@ -147,13 +226,15 @@ fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicB
             remember(&mut snap.cpu_was, snap.cpu);
             remember(&mut snap.ram_was, snap.ram);
             remember(&mut snap.gpu_was, snap.gpu);
-            snap.media = if w & WANT_MEDIA != 0 {
-                media.sample()
-            } else {
-                None
-            };
         }
+        let hung = hangs(
+            *asked.lock().unwrap_or_else(|e| e.into_inner()),
+            Instant::now(),
+        );
         if let Ok(mut s) = shared.lock() {
+            // Its own thread keeps this one, perhaps since it was wanted a moment ago.
+            let wanted = want.load(Ordering::Relaxed) & WANT_MEDIA != 0;
+            snap.media = s.media.clone().filter(|_| wanted && !hung);
             *s = Arc::new(snap.clone());
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -174,17 +255,41 @@ pub fn zones() -> Vec<(String, String)> {
 }
 
 /// Jump `secs` seconds forward (or back) in what's playing in the app that Windows' media
-/// controls show.
-pub fn seek(secs: i32) -> anyhow::Result<()> {
-    #[cfg(windows)]
-    unsafe {
-        // Fine if this thread has joined an apartment already.
-        let _ = windows::Win32::System::Com::CoInitializeEx(
-            None,
-            windows::Win32::System::Com::COINIT_MULTITHREADED,
-        );
-    }
-    sys::seek(secs)
+/// controls show. The app does it when it gets to it: nothing waits for that here.
+pub fn seek(secs: i32) {
+    type Jump = (i32, Instant);
+    static TX: std::sync::OnceLock<Mutex<Sender<Jump>>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Jump>();
+        let spawned = std::thread::Builder::new()
+            .name("seek".into())
+            .spawn(move || {
+                join_com();
+                while let Ok(first) = rx.recv() {
+                    let waiting = std::iter::once(first).chain(rx.try_iter());
+                    let secs = whole_jump(waiting, Instant::now());
+                    if secs != 0
+                        && let Err(e) = sys::seek(secs)
+                    {
+                        log!("seek: {e:#}");
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log!("seeking is unavailable: {e}");
+        }
+        Mutex::new(tx)
+    });
+    let tx = tx.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = tx.send((secs, Instant::now()));
+}
+
+/// The one jump that those `waiting` make together. Those that waited for an app that hung are
+/// left out: by now nobody expects them.
+fn whole_jump(waiting: impl Iterator<Item = (i32, Instant)>, now: Instant) -> i32 {
+    waiting
+        .filter(|(_, at)| !hangs(Some(*at), now))
+        .fold(0, |all, (secs, _)| all.saturating_add(secs))
 }
 
 /// macOS and Linux: the clock in the system's own language and formats; CPU and memory load on
@@ -740,18 +845,82 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_media_app_that_hangs_holds_up_nothing_else() {
+        let song = Playing {
+            title: "Song".into(),
+            artist: String::new(),
+            playing: true,
+            cover: None,
+            track: 1,
+        };
+        // It answers once, and then not until the test ends.
+        let (_end, ended) = std::sync::mpsc::channel::<()>();
+        let mut first = Some(song);
+        let sampler = Sampler::start_with(move || {
+            move || {
+                first.take().or_else(|| {
+                    let _ = ended.recv();
+                    None
+                })
+            }
+        });
+        sampler.want([Live::NowPlaying]);
+        let until = |what: &str, holds: &dyn Fn(&Snapshot) -> bool| {
+            let since = Instant::now();
+            while !holds(&sampler.get()) {
+                assert!(since.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("a song", &|s| {
+            s.media.as_ref().is_some_and(|m| m.title == "Song")
+        });
+        std::thread::sleep(Duration::from_millis(1000));
+        // It hangs by now. The clock is still read, and what was playing still stands.
+        if let Ok(mut s) = sampler.shared.lock() {
+            Arc::make_mut(&mut s).time.clear();
+        }
+        until("the time", &|s| !s.time.is_empty());
+        assert!(sampler.get().media.is_some());
+        // Not shown any more, it goes at once.
+        sampler.want([]);
+        until("nothing", &|s| s.media.is_none());
+    }
+
+    #[test]
+    fn an_app_hangs_once_patience_runs_out() {
+        let t0 = Instant::now();
+        assert!(!hangs(None, t0));
+        assert!(!hangs(Some(t0), t0 + PATIENCE));
+        assert!(hangs(Some(t0), t0 + PATIENCE + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn jumps_that_wait_become_one() {
+        let t0 = Instant::now();
+        let now = t0 + PATIENCE + Duration::from_secs(1);
+        let jumps = [(10, now), (10, now), (-5, now)];
+        assert_eq!(whole_jump(jumps.into_iter(), now), 15);
+        // One from before the app hung is left out.
+        assert_eq!(whole_jump([(30, t0), (10, now)].into_iter(), now), 10);
+        assert_eq!(whole_jump([(30, t0)].into_iter(), now), 0);
+    }
+
     #[cfg(windows)]
     #[test]
     fn time_zones_come_from_windows() {
-        let zones = super::zones();
+        let zones = zones();
         assert!(zones.len() > 50, "{zones:?}");
         assert!(
             zones
                 .iter()
                 .any(|(k, shown)| k == "Tokyo Standard Time" && shown.contains("Tokyo"))
         );
-        let (time, ..) = super::clock_in("tokyo standard time").unwrap();
+        let (time, ..) = clock_in("tokyo standard time").unwrap();
         assert!(!time.is_empty());
-        assert!(super::clock_in("Nowhere Standard Time").is_none());
+        assert!(clock_in("Nowhere Standard Time").is_none());
     }
 }

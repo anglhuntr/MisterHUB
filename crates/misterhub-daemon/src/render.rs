@@ -207,6 +207,16 @@ pub enum Picture {
     Moving(Vec<(DynamicImage, Duration)>),
 }
 
+impl Picture {
+    /// Its frames and how long each shows: one, for as long as it likes, when it doesn't move.
+    pub fn frames(self) -> Vec<(DynamicImage, Duration)> {
+        match self {
+            Picture::Still(img) => vec![(img, Duration::ZERO)],
+            Picture::Moving(frames) => frames,
+        }
+    }
+}
+
 /// Frames past this many are left out of an animation.
 pub const MAX_FRAMES: usize = 300;
 /// The shortest a frame shows: the hub can't take pictures much faster.

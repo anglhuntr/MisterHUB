@@ -1176,13 +1176,13 @@ impl<'de> Deserialize<'de> for Color {
         let hex = s.trim_start_matches('#');
         if hex.len() != 6 {
             return Err(serde::de::Error::custom(format!(
-                "colour {s:?}: use #RRGGBB"
+                "color {s:?}: use #RRGGBB"
             )));
         }
         let mut rgb = [0u8; 3];
         for (i, c) in rgb.iter_mut().enumerate() {
             *c = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
-                .map_err(|_| serde::de::Error::custom(format!("colour {s:?}: use #RRGGBB")))?;
+                .map_err(|_| serde::de::Error::custom(format!("color {s:?}: use #RRGGBB")))?;
         }
         Ok(Color(rgb))
     }

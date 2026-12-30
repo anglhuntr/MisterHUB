@@ -13,7 +13,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -81,6 +81,11 @@ struct Conns {
 const MAX_CONNS: usize = 64;
 /// The largest message taken from a plugin: pictures are well under this.
 const MAX_MESSAGE: usize = 16 << 20;
+/// Messages from plugins waiting for the service, at most. A plugin that sends faster waits
+/// its turn rather than fill the memory, so nothing it draws is lost, the last least of all.
+const MAX_WAITING: usize = 64;
+/// Messages the service takes at a time, at most: it has a hub to look after too.
+const MAX_TAKEN: usize = 256;
 
 struct Proc {
     child: Child,
@@ -163,7 +168,7 @@ impl Host {
         let port = listener.local_addr()?.port();
         let conns = Arc::new(Mutex::new(Conns::default()));
         let secret = crate::api::random_hex(16)?;
-        let (tx, incoming) = mpsc::channel();
+        let (tx, incoming) = mpsc::sync_channel(MAX_WAITING);
         {
             let conns = conns.clone();
             let secret = secret.clone();
@@ -204,13 +209,7 @@ impl Host {
 
     /// Messages waiting from plugins and settings pages.
     pub fn poll(&self) -> Vec<Incoming> {
-        let mut out = Vec::new();
-        loop {
-            match self.incoming.try_recv() {
-                Ok(m) => out.push(m),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return out,
-            }
-        }
+        self.incoming.try_iter().take(MAX_TAKEN).collect()
     }
 
     /// Send `msg` down one connection.
@@ -495,7 +494,7 @@ fn parse_inspector(uuid: &str, secret: &str) -> Option<Who> {
 }
 
 /// One connection, from the handshake to its close.
-fn serve(stream: TcpStream, conns: &Mutex<Conns>, secret: &str, tx: &Sender<Incoming>) {
+fn serve(stream: TcpStream, conns: &Mutex<Conns>, secret: &str, tx: &SyncSender<Incoming>) {
     let _ = stream.set_nodelay(true);
     let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         let origin = req.headers().get("Origin").and_then(|v| v.to_str().ok());
@@ -668,5 +667,41 @@ mod tests {
         );
         assert_eq!(parse_inspector("pi:wrong:abc:com.x.act", "s3"), None);
         assert_eq!(parse_inspector("abc", "s3"), None);
+    }
+
+    #[test]
+    fn a_plugin_that_draws_all_the_time_waits_and_loses_nothing() {
+        const SENT: u64 = 500;
+        let h = Host::start().unwrap();
+        let tokens = |c: &mut Conns| c.tokens.insert("token".into(), "com.t".into());
+        tokens(&mut h.conns.lock().unwrap());
+        let (mut ws, _) = tungstenite::connect(format!("ws://127.0.0.1:{}", h.port)).unwrap();
+        let plugin = std::thread::spawn(move || {
+            let mut say = |j: Json| ws.send(Message::text(j.to_string())).unwrap();
+            say(json!({ "event": "registerPlugin", "uuid": "token" }));
+            for n in 0..SENT {
+                say(json!({ "event": "setImage", "n": n }));
+            }
+            ws
+        });
+        // Nobody listens for a while, as when the service is busy.
+        std::thread::sleep(Duration::from_millis(300));
+        let first = h.poll();
+        assert!(first.len() <= MAX_TAKEN);
+        let mut got = Vec::new();
+        let since = Instant::now();
+        let mut now = first;
+        while got.len() < SENT as usize {
+            assert!(since.elapsed() < Duration::from_secs(20), "{}", got.len());
+            for m in now {
+                if let Incoming::Message(_, j) = m {
+                    got.push(j["n"].as_u64().unwrap());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            now = h.poll();
+        }
+        assert_eq!(got, (0..SENT).collect::<Vec<_>>());
+        drop(plugin.join().unwrap());
     }
 }

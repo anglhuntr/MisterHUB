@@ -30,11 +30,11 @@
     phones: () => ({ phones: window.__phones || [{ id: 'p1', name: 'iPhone', added: 1767000000, seen: 1767000000 }], addresses: ['192.168.1.20', '10.0.0.5'], listening: true, problem: null }),
     phoneInvite: (a) => ({ url: `http://${a.address}:4748/#0123456789abcdef0123456789abcdef`, size: 3, path: 'M0 0h1v1h-1zM2 1h1v1h-1z', seconds: 600 }),
     phoneRemove: (a) => { window.__phones = []; window.__removed = a.id; return null; },
-    load: () => ({ path: 'C:\\config.toml', config: JSON.parse(JSON.stringify(config)), version: '0.1.1', os: 'windows', notices: true, exe: 'MisterHUB.exe',
+    load: () => (window.__broken ? { path: 'C:\\config.toml', syntaxError: window.__broken } : { path: 'C:\\config.toml', config: JSON.parse(JSON.stringify(config)), version: '0.1.1', os: 'windows', notices: true, exe: 'MisterHUB.exe',
       systemLanguage: 'en', languages: [['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['ja', '日本語'], ['zh-Hans', '简体中文']],
       update: q.has('update') ? { version: '0.2.0' } : null }),
     save: (a) => { window.__saved = (window.__saved || 0) + 1; window.__config = a.config; if (window.__fail || q.get('save') === 'fail') throw new Error('Access is denied.'); return { saved: true, keptComments: true }; },
-    notice: () => (q.has('tilt') ? 'The base keeps this PC awake. It stands at an angle and sends tilt reports that Windows counts as you using the PC. Lay it flat, or change this in Settings.' : null),
+    notice: () => (q.has('tilt') ? "The hub's base keeps the PC awake. Standing at an angle, it sends a tilt report twice a second, and Windows counts each one as you using the PC, so the monitors won't turn off and it won't sleep. Lying flat, it stops. Nothing else can stop it, not even closing MisterHUB." : null),
     getLights: () => 'on', devices: () => mods.filter(([k]) => !some || some.includes(k)).map(([kind, name, slot]) => ({ kind, name, slot, serial: `S${slot}` })),
     icons: () => ({ common: window.__common, installed: false, version: '3.0', size: 3e6, outline: null, filled: null }),
     installedApps: () => ['Blender', 'Discord', 'Firefox', 'GIMP', 'Notepad', 'OBS Studio', 'Spotify', 'Steam', 'Visual Studio Code'].map((name) => ({ name, id: name })),
@@ -51,6 +51,7 @@
     twitchWho: () => null, discordWho: () => null, twitchSignIn: () => ({ code: 'ABCD-1', page: 'x' }), discordSignIn: () => 'kim',
     twitchWait: async () => { while (window.__wait) await new Promise((r) => setTimeout(r, 5)); return 'sam'; },
     discordChannels: () => [{ id: '7', name: 'Lounge', server: 'Friends' }, { id: '8', name: 'Spotify', server: 'Friends' }],
+    obsTest: (a) => { window.__obsTest = a; throw new Error('OBS didn’t answer'); },
     secretHas: () => false, obsLists: () => ({ scenes: ['Desk', 'Gaming'], inputs: ['Mic/Aux', 'Webcam'], transitions: ['Cut', 'Fade'] }), obsInside: (a) => (a.scene ? ['Webcam', 'Logo'] : ['Blur']), pickSound: () => 'C:\\Sounds\\ding dong.mp3', pickSoundFolder: () => 'C:\\Sounds', midiOutputs: () => [], galleryList: () => [{ id: 'a', title: 'Blender', about: 'x', kind: 'app' }, { id: 'b', title: 'Doom', about: 'y', kind: 'game' }], updateCheck: () => ({ newer: null }),
   };
   window.__calls = [];

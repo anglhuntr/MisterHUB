@@ -85,7 +85,7 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 
 #dial, #knobs { display: flex; justify-content: center; gap: 12px 18px; flex-wrap: wrap; }
 #dial, #knobs, #faders { flex: none; }
-.knob { display: grid; justify-items: center; gap: 4px; max-width: 170px; }
+.knob { display: grid; align-content: start; justify-items: center; gap: 4px; max-width: 170px; }
 .turner { display: flex; align-items: center; gap: 2px; }
 .step { display: grid; place-items: center; width: calc(30px * var(--big)); height: calc(44px * var(--big)); border-radius: 10px; color: var(--soft); touch-action: none; }
 .step:active { color: var(--text); background: var(--panel); }
@@ -134,3 +134,11 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 body:has(#hub[hidden]) #note { bottom: auto; top: 40%; }
 
 @media (prefers-reduced-motion: reduce) { .key { transition: none; } .lit { animation: none; } }
+
+/* Windows' contrast themes: the hub keeps its own look, and what's down or focused gets a line. */
+@media (forced-colors: active) {
+  .key, .round, .wheel, .slot, .slot .lit, .fader input { forced-color-adjust: none; }
+  .key.down, .round.down { outline: 3px solid Highlight; }
+  .step, #profiles { border: 1px solid ButtonText; }
+  :focus-visible { outline: 3px solid Highlight; }
+}

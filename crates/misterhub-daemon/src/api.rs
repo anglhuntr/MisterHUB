@@ -413,9 +413,7 @@ fn write_config(ctx: &mut Ctx, edit: &Json) -> Result<Json, String> {
         return Ok(json!({ "saved": false, "unchanged": true }));
     }
     if !ctx.backed_up && !current.is_empty() {
-        let bak = path.with_extension("toml.bak");
-        std::fs::write(&bak, &current)
-            .map_err(|e| format!("backing up to {}: {e}", bak.display()))?;
+        settings::backups::keep_last(path, &current).map_err(|e| format!("{e:#}"))?;
         ctx.backed_up = true;
     }
     settings::write_atomically(path, &text).map_err(|e| format!("{e:#}"))?;

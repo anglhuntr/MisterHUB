@@ -48,14 +48,14 @@ All images are sent as **JPEG byte streams**: the module firmware decodes JPEG i
 | Target | Size | Notes |
 |---|---|---|
 | 15-key pad, per key | 72×72 JPEG, quality ≈60 | `Display_Picture_On_Button(btnId, jpeg, len, serial)` |
-| 15-key pad, solid key colour | r,g,b | `Display_Color_On_Button(btnId, r, g, b, serial)` |
+| 15-key pad, solid key color | r,g,b | `Display_Color_On_Button(btnId, r, g, b, serial)` |
 | 15-key pad, full screen | 480×272 JPEG | `Display_Picture_On_Screen` (keys sit on one panel) |
 | Dial encoder LCD | 240×240 JPEG | `Display_Picture_On_Screen_CM_M131E(jpeg, len, serial)` |
 | M3704 buttons | 152×152 JPEG, rotated 270°, button index reversed (`3 - id`) | |
 | M4300 screen | 480×272 JPEG, flipped H+V | |
 | M4600 / M5000 | 800×320 / 800×480 JPEG | |
 | LCD backlight | 0–100 | `Adjust_Backlight_*` (keypad + dial) |
-| M0 family LEDs (base/knob/slider) | mode, colour, brightness, speed | `Adjust_LED_{Mode,Color,Brightness,Speed}_CM_M0` |
+| M0 family LEDs (base/knob/slider) | mode, color, brightness, speed | `Adjust_LED_{Mode,Color,Brightness,Speed}_CM_M0` |
 | "SW mode" | bool | `Set_Sw_Mode_*`: host-controlled vs standalone. The app enables it right after connect |
 | Firmware | `.sys` blobs downloaded from CM | `Update_FW_*`. **Don't implement early. Bricking risk.** |
 
@@ -100,7 +100,7 @@ claim came from, is in [specs/M0.md](specs/M0.md), [specs/M131E.md](specs/M131E.
 
 **M0 family (base, knobs, roller, sliders).** Input tags: `0x2A` modules, `0x2B` base.
 Commands are output reports:
-`02 2C tgt idx mode(0-9) 0` LED mode · `02 2D tgt idx R G B 0` LED colour ·
+`02 2C tgt idx mode(0-9) 0` LED mode · `02 2D tgt idx R G B 0` LED color ·
 `02 2E tgt idx level` brightness · `02 30 speed(0-100)` speed.
 `tgt`: 0 base (idx 0), 1 sliders (idx 0-4), 2 knobs (idx 0-2); idx `0xFF` = all.
 Queries: `0x2E` firmware (version string at bytes 6-16), `0x31` device info, `0x33` sliders, `0x35` orientation.
@@ -112,8 +112,8 @@ Queries: `0x2E` firmware (version string at bytes 6-16), `0x31` device info, `0x
 | input tag | `0x34` | `0x44` |
 | backlight 0-100 (feature 03) | `34` | `44` |
 | host mode on/off (feature 03) | `3A` | `49` |
-| solid screen colour (feature 03) | `36 r g b` | `46 r g b` |
-| solid key colour (feature 03) | `37 key r g b` | — |
+| solid screen color (feature 03) | `36 r g b` | `46 r g b` |
+| solid key color (feature 03) | `37 key r g b` | — |
 | full-screen image stream (output 02) | `35` | `45` |
 | per-key image stream (output 02) | `36` | — |
 | firmware-info query | `0x38` | `0x48` |
@@ -144,7 +144,7 @@ Product strings describe the module and its footprint, e.g. `15xKey w/ IPS, 4x3`
   `00`/`01` = direction, `FF` = no change. The base streams `[01]` (orientation) continuously.
 - Keypad device info `0x3B`: `[0B, 14, rows=3, cols=5, keys=15, w=480 u16, h=272 u16, 01, kw=72, kh=72]`.
   Dial `0x4B`: `[0B, 14, 0, 0, 0, w=240, h=240, 01, 240, 240]`.
-- **Keypad and dial ignore host commands** (host mode, backlight, key colour, images: all
+- **Keypad and dial ignore host commands** (host mode, backlight, key color, images: all
   accepted by USB, no visible effect) and return **zero-length replies** to every query except
   device info, with both hidapi backends and within a single open session. They keep showing
   their stored logo/icons and sent no input reports. Cause unknown → needs a USB capture of
@@ -178,7 +178,7 @@ entered**, and the vendor app enters it differently from what static analysis su
   `01 44 03 00 | 03 01 d` = turn (d = 0/1 direction), `04 01 p` = button (1 down, 0 up).
 - Confirmed with MisterHUB on the hardware: images are upright and unmirrored on both screens;
   keys are numbered row-major from the top-left (top-left 0, top-right 4, bottom-left 10, 5 per
-  row); dial turn `d = 0` is clockwise (right), `1` anticlockwise.
+  row); dial turn `d = 0` is clockwise (right), `1` counterclockwise.
 - Knob buttons: `[03, 03, b0, b1, b2]` with 1 = pressed; an all-zero report is the release.
   Knob turns: `[00, 03, k0, k1, k2]`, `FF` = that knob did not move. Which physical knob is
   index 0 is not yet confirmed.
@@ -191,11 +191,11 @@ entered**, and the vendor app enters it differently from what static analysis su
 Resolved on hardware: report lengths (§5b), key numbering (row-major from top-left), image
 pacing (none needed: a whole image goes out back to back), host mode (required, off → on; §5c).
 
-Also confirmed by eye: key colours are **R, G, B** in that order (`FF0000` → red, `0000FF` → blue);
+Also confirmed by eye: key colors are **R, G, B** in that order (`FF0000` → red, `0000FF` → blue);
 LCD backlight `03 34 nn` / `03 44 nn` dims both screens; knob LED / input **index 0 is the
 left knob** (only LED 0 lit → left knob lit).
 
-Knob turns: `1` = clockwise, `0` = anticlockwise. Knob input indexes are **not left to right**:
+Knob turns: `1` = clockwise, `0` = counterclockwise. Knob input indexes are **not left to right**:
 0 = left, 2 = middle, 1 = right (all confirmed). Scroll wheels: index 0 = right wheel,
 1 = left; `01` = rolled toward the user (confirmed with MisterHUB).
 Knob LEDs use the same numbering as knob input: 0 = left, 1 = right, 2 = middle (confirmed:
@@ -203,13 +203,13 @@ red/green/blue on 0/1/2 → left red, right green, middle blue).
 
 M0 LEDs, confirmed by eye on the knob module and the base:
 
-- Colour `02 2D` is **R, G, B** on both. Mode `02 2C` changes the effect (1 = steady colour,
-  2 = breathing in the set colour, 0 = off).
-- `ledIndex` `0xFF` addresses all three knob LEDs at once (colour and mode). The base takes
+- Color `02 2D` is **R, G, B** on both. Mode `02 2C` changes the effect (1 = steady color,
+  2 = breathing in the set color, 0 = off).
+- `ledIndex` `0xFF` addresses all three knob LEDs at once (color and mode). The base takes
   type 0, index 0.
 - Effect numbers, from the vendor UI's effect list (`lighting_effect.*`): 0 off, 1 static,
   2 breathing, 3 strobe, 4 spring (commented out in the UI), 5 cycling, 6 random, 7 wave,
-  8 water, 9 rainbow. Knobs ship in 9. The UI offers a colour for 1–4 only.
+  8 water, 9 rainbow. Knobs ship in 9. The UI offers a color for 1–4 only.
 - With the persist byte 0 (as the vendor app sends it), settings last until the module is
   unplugged; replugging brings back the stored effect (confirmed: rainbow again).
 - GET_FEATURE `0x32` (brightness, `[32, n, v0..]`) follows `02 2E`. GET_FEATURE `0x34`
@@ -217,7 +217,7 @@ M0 LEDs, confirmed by eye on the knob module and the base:
   power-up effect (`09` here while the LEDs showed static). MisterHUB reads both before it
   first changes a module's LEDs and sets them back when it stops.
 
-1. Meaning of payload bytes the UI ignores (mode byte 5, colour byte 7 on the wire).
+1. Meaning of payload bytes the UI ignores (mode byte 5, color byte 7 on the wire).
 2. LCD query reports other than device info (`0x37`-`0x3E`, `0x47`-`0x4E`) return 0 bytes;
    whether they answer in host mode is untested.
 3. Whether the slider module's `0x33` query answers in every state (MisterHUB doesn't use it:
@@ -226,7 +226,7 @@ M0 LEDs, confirmed by eye on the knob module and the base:
 Slider module (`m005s`, tried on MisterHUB by its owner, 2026-12-17): input `buf[2..=6]`
 are the five positions left to right, 0 at the bottom to 100 at the top. It reports all five
 together while one moves, and once on its own when attached; nothing while left alone. LED
-target 1, index 0-4 in the same order (confirmed: a colour on index 0 lights the left slider).
+target 1, index 0-4 in the same order (confirmed: a color on index 0 lights the left slider).
 
 ## 7. Rust stack (implemented in this repo)
 

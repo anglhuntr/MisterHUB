@@ -7,7 +7,7 @@
 //! The page talks to this side with small JSON messages (`{id, cmd, args}`), answered through
 //! `MH.reply(id, ok, value)`.
 
-mod backups;
+pub(crate) mod backups;
 mod base;
 mod bundle;
 pub(crate) mod doc;
@@ -61,7 +61,7 @@ fn link(name: &str) -> Option<&'static str> {
     Some(match name {
         "project" => "https://github.com/anglhuntr/MisterHUB",
         "issues" => "https://github.com/anglhuntr/MisterHUB/issues",
-        "license" => "https://github.com/anglhuntr/MisterHUB#licence",
+        "license" => "https://github.com/anglhuntr/MisterHUB#license",
         "donate" => DONATE?,
         "twitch_apps" => "https://dev.twitch.tv/console/apps/create",
         "discord_apps" => "https://discord.com/developers/applications",
@@ -270,7 +270,6 @@ struct State {
     /// The file's text when last read or written, to notice edits made elsewhere meanwhile.
     on_disk: Option<String>,
     backed_up: bool,
-    hid: Option<misterhub_device::HidApi>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -280,7 +279,6 @@ impl State {
             opts,
             on_disk: None,
             backed_up: false,
-            hid: None,
             proxy,
         }
     }
@@ -300,58 +298,17 @@ impl State {
         if cmd == "close" {
             return true;
         }
-        if cmd == "getIconPack" {
-            // A download, like Node.js below.
-            let proxy = self.proxy.clone();
-            let dir = self.config_dir();
+        if let Some(job) = self.job(cmd, args) {
+            // Answered from a thread of its own when it's done: the window carries on.
+            let (proxy, name) = (self.proxy.clone(), cmd.to_owned());
             std::thread::spawn(move || {
-                let (ok, value) = match crate::icons::download_pack(&dir) {
-                    Ok(()) => (true, icon_list(&dir)),
-                    Err(e) => (false, Json::String(format!("{e:#}"))),
+                // Whatever happens to it, the page gets an answer.
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                let (ok, value) = match done {
+                    Ok(Ok(v)) => (true, v),
+                    Ok(Err(e)) => (false, Json::String(format!("{e:#}"))),
+                    Err(_) => (false, json!(format!("{name} failed"))),
                 };
-                if !ok {
-                    log!("settings: getting Tabler Icons failed: {}", value);
-                }
-                let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
-            });
-            return false;
-        }
-        if let Some(job) = services::job(cmd, args) {
-            // Asks a service or waits for someone to sign in: answered when it's done.
-            let proxy = self.proxy.clone();
-            std::thread::spawn(move || {
-                let (ok, value) = match job() {
-                    Ok(v) => (true, v),
-                    Err(e) => (false, Json::String(format!("{e:#}"))),
-                };
-                let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
-            });
-            return false;
-        }
-        if cmd == "pictures" {
-            // Many at once when a profile comes on show: the window doesn't wait for them.
-            let (proxy, dir, args) = (self.proxy.clone(), self.config_dir(), args.clone());
-            std::thread::spawn(move || {
-                let (ok, value) = match pictures::draw(&args, &dir) {
-                    Ok(v) => (true, v),
-                    Err(e) => (false, Json::String(format!("{e:#}"))),
-                };
-                let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
-            });
-            return false;
-        }
-        if cmd == "getNode" {
-            // A download: answered from another thread when it's done.
-            let proxy = self.proxy.clone();
-            std::thread::spawn(move || {
-                let (ok, value) = match plugins::get_node() {
-                    Ok(v) => (true, v),
-                    Err(e) => (false, Json::String(format!("{e:#}"))),
-                };
-                log!(
-                    "settings: getting Node.js: {}",
-                    if ok { "done" } else { "failed" }
-                );
                 let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
             });
             return false;
@@ -369,8 +326,6 @@ impl State {
             }
             "icons" => Ok(icon_list(&self.config_dir())),
             "baseProfile" => base::profile(),
-            "galleryList" => gallery::list(),
-            "galleryGet" => gallery::get(args["id"].as_str().unwrap_or("")),
             // Secrets go in and are asked about, but never come back out to the page.
             "secretSet" => secret_name(&args["name"]).and_then(|n| {
                 crate::secrets::set(n, args["value"].as_str().map(str::trim))?;
@@ -396,72 +351,7 @@ impl State {
                 });
                 Ok(Json::Null)
             }
-            "haTest" => (|| {
-                let url = args["url"].as_str().unwrap_or("");
-                let typed = args["token"].as_str().filter(|t| !t.trim().is_empty());
-                if typed.is_none() {
-                    self.saved_address("home_assistant", "url", url)?;
-                }
-                crate::home_assistant::test(url, typed)
-            })()
-            .map(Json::String),
-            "haEntities" => self
-                .saved_address("home_assistant", "url", args["url"].as_str().unwrap_or(""))
-                .and_then(crate::home_assistant::entities)
-                .map(|list| {
-                    Json::Array(
-                        list.into_iter()
-                            .map(|(id, name)| json!({ "id": id, "name": name }))
-                            .collect(),
-                    )
-                }),
-            "obsTest" => self
-                .saved_address("obs", "address", obs_address(&args["address"]))
-                .and_then(|at| crate::obs::ask(at, "GetVersion", Json::Null))
-                .map(|v| {
-                    json!(format!(
-                        "OBS {} answered",
-                        v["obsVersion"].as_str().unwrap_or("")
-                    ))
-                }),
-            "obsLists" => (|| -> anyhow::Result<Json> {
-                let at = self.saved_address("obs", "address", obs_address(&args["address"]))?;
-                let names = |v: &Json, list: &str, field: &str| -> Vec<String> {
-                    v[list]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|s| s[field].as_str().map(str::to_owned))
-                        .collect()
-                };
-                let scenes = crate::obs::ask(at, "GetSceneList", Json::Null)?;
-                let inputs = crate::obs::ask(at, "GetInputList", Json::Null)?;
-                let transitions = crate::obs::ask(at, "GetSceneTransitionList", Json::Null)?;
-                let mut scenes = names(&scenes, "scenes", "sceneName");
-                // OBS lists scenes bottom first.
-                scenes.reverse();
-                Ok(json!({
-                    "scenes": scenes,
-                    "inputs": names(&inputs, "inputs", "inputName"),
-                    "transitions": names(&transitions, "transitions", "transitionName"),
-                }))
-            })(),
-            // What's in a scene, or the filters on a source.
-            "obsInside" => (|| -> anyhow::Result<Json> {
-                let at = self.saved_address("obs", "address", obs_address(&args["address"]))?;
-                let (request, asked, list, field) = if args["scene"].is_string() {
-                    let q = json!({ "sceneName": args["scene"] });
-                    ("GetSceneItemList", q, "sceneItems", "sourceName")
-                } else {
-                    let q = json!({ "sourceName": args["source"] });
-                    ("GetSourceFilterList", q, "filters", "filterName")
-                };
-                let got = crate::obs::ask(at, request, asked)?;
-                let names = got[list].as_array().into_iter().flatten();
-                Ok(names.map(|n| n[field].clone()).collect())
-            })(),
             // Phones that show the hub, and the hub on this screen.
-            "phones" => Ok(crate::on_screen::for_settings()),
             "phoneInvite" => crate::on_screen::invite(args["address"].as_str().unwrap_or("")),
             "phoneCancel" => crate::on_screen::phones::Store::Secret
                 .uninvite()
@@ -471,12 +361,9 @@ impl State {
                 .map(|()| Json::Null),
             "onScreen" => crate::on_screen::window::open().map(|()| Json::Null),
             "save" => self.save(args),
-            "devices" => Ok(self.devices()),
+            "devices" => Ok(devices()),
             "getLights" => Ok(json!(crate::state::lights().name())),
-            "installedApps" => Ok(json!(*crate::installed::list())),
             "setLights" => set_lights(&args["mode"]),
-            "windows" => Ok(open_apps()),
-            "audioDevices" => Ok(audio_devices(args["input"].as_bool().unwrap_or(false))),
             "timeZones" => Ok(Json::Array(
                 crate::live::zones()
                     .into_iter()
@@ -510,12 +397,6 @@ impl State {
             "masterHubRuns" => Ok(json!(crate::foreground::is_running("MasterHUB.exe"))),
             "autostart" => self.autostart(args["on"].as_bool()),
             "masterHubApp" => Ok(json!(crate::mhz::app_folder().is_some())),
-            "importMasterHubApp" => match crate::mhz::app_folder() {
-                Some(dir) => {
-                    crate::mhz::from_app(&dir, &self.config_dir(), &taken(args)).map(imported_json)
-                }
-                None => Ok(Json::Null),
-            },
             "exportProfiles" => self.export_profiles(window, args),
             "backups" => Ok(backups::list(&self.opts.config)),
             "backupNow" => std::fs::read_to_string(&self.opts.config)
@@ -540,12 +421,6 @@ impl State {
             "removePlugin" => {
                 plugins::remove(&self.opts.config, args["uuid"].as_str().unwrap_or(""))
             }
-            "pluginProfiles" => plugins::profiles(
-                &self.opts.config,
-                args["uuid"].as_str().unwrap_or(""),
-                &taken(args),
-            )
-            .map(imported_json),
             "copyPluginSettings" => {
                 let pairs: Vec<(String, String)> =
                     serde_json::from_value(args["pairs"].clone()).unwrap_or_default();
@@ -575,15 +450,6 @@ impl State {
                 }
                 None => Err(anyhow::anyhow!("this copy has no third-party notices")),
             },
-            // force: ask GitHub now rather than use today's answer.
-            "updateCheck" => {
-                let age = if args["force"].as_bool() == Some(true) {
-                    Duration::ZERO
-                } else {
-                    crate::update::DAY
-                };
-                crate::update::latest(age).map(|r| update_json(r.as_ref()))
-            }
             "updatePage" => {
                 if let Some(r) = crate::update::cached() {
                     crate::update::open_page(&r);
@@ -618,6 +484,72 @@ impl State {
             log!("settings: replying to the page: {e}");
         }
         false
+    }
+
+    /// What `cmd` does, when it's something that may take a while: a download, or asking
+    /// another program or computer. What it needs of the settings is looked up here and now, so
+    /// it can run on a thread of its own.
+    fn job(&self, cmd: &str, args: &Json) -> Option<services::Job> {
+        let text = |name: &str| args[name].as_str().unwrap_or("").to_owned();
+        let dir = self.config_dir();
+        Some(match cmd {
+            "getIconPack" => Box::new(move || {
+                crate::icons::download_pack(&dir)
+                    .inspect_err(|e| log!("settings: getting Tabler Icons failed: {e:#}"))?;
+                Ok(icon_list(&dir))
+            }),
+            "getNode" => Box::new(|| {
+                let got = plugins::get_node();
+                log!(
+                    "settings: getting Node.js: {}",
+                    if got.is_ok() { "done" } else { "failed" }
+                );
+                got
+            }),
+            // Many at once when a profile comes on show.
+            "pictures" => {
+                let args = args.clone();
+                Box::new(move || pictures::draw(&args, &dir))
+            }
+            "galleryList" => Box::new(gallery::list),
+            "galleryGet" => {
+                let id = text("id");
+                Box::new(move || gallery::get(&id))
+            }
+            // A Mac lists them for the thread that asked first, so there the window's own asks.
+            "devices" if !cfg!(target_os = "macos") => Box::new(|| Ok(devices())),
+            "importMasterHubApp" => {
+                let taken = taken(args);
+                Box::new(move || match crate::mhz::app_folder() {
+                    Some(app) => crate::mhz::from_app(&app, &dir, &taken).map(imported_json),
+                    None => Ok(Json::Null),
+                })
+            }
+            "pluginProfiles" => {
+                let (config, uuid, taken) = (self.opts.config.clone(), text("uuid"), taken(args));
+                Box::new(move || plugins::profiles(&config, &uuid, &taken).map(imported_json))
+            }
+            "installedApps" => Box::new(|| Ok(json!(*crate::installed::list()))),
+            "windows" => Box::new(|| Ok(open_apps())),
+            "audioDevices" => {
+                let input = args["input"].as_bool().unwrap_or(false);
+                Box::new(move || Ok(audio_devices(input)))
+            }
+            "phones" => Box::new(|| Ok(crate::on_screen::for_settings())),
+            // force: ask GitHub now rather than use today's answer.
+            "updateCheck" => {
+                let age = if args["force"].as_bool() == Some(true) {
+                    Duration::ZERO
+                } else {
+                    crate::update::DAY
+                };
+                Box::new(move || crate::update::latest(age).map(|r| update_json(r.as_ref())))
+            }
+            _ => {
+                return connection_job(cmd, args, &self.opts.config)
+                    .or_else(|| services::job(cmd, args));
+            }
+        })
     }
 
     fn load(&mut self) -> anyhow::Result<Json> {
@@ -683,10 +615,9 @@ impl State {
         }
         backups::daily(&path, &current);
         if !self.backed_up && !current.is_empty() {
-            let bak = path.with_extension("toml.bak");
-            match std::fs::write(&bak, &current) {
+            match backups::keep_last(&path, &current) {
                 Ok(()) => self.backed_up = true,
-                Err(e) => log!("settings: backing up to {}: {e}", bak.display()),
+                Err(e) => log!("settings: {e:#}"),
             }
         }
         write_atomically(&path, &text)?;
@@ -696,46 +627,6 @@ impl State {
         }
         log!("settings: saved {}", path.display());
         Ok(json!({ "saved": true, "keptComments": kept_comments }))
-    }
-
-    /// Modules plugged in now, one entry per module.
-    fn devices(&mut self) -> Json {
-        let found = match &mut self.hid {
-            Some(api) => misterhub_device::rescan(api).ok(),
-            None => match misterhub_device::api() {
-                Ok(api) => {
-                    let list = misterhub_device::enumerate(&api);
-                    self.hid = Some(api);
-                    Some(list)
-                }
-                Err(e) => {
-                    log!("settings: listing modules: {e}");
-                    None
-                }
-            },
-        };
-        let mut seen = Vec::new();
-        let mut out = Vec::new();
-        // What the service learned from each module (Settings never asks them itself).
-        let known = crate::module_info::read();
-        for f in found.unwrap_or_default() {
-            let id = (f.model, f.serial.clone());
-            // A misread serial would show the same module twice on the board.
-            if !f.has_serial() || seen.contains(&id) {
-                continue;
-            }
-            seen.push(id);
-            // Not whether the base lies flat: its tilt sensor says so in every position, so how
-            // the hub sits is the user's choice on the board.
-            out.push(json!({
-                "kind": kind_name(f.model),
-                "name": f.model.name(),
-                "serial": f.serial,
-                "slot": misterhub_device::placement::slot(&f.path),
-                "info": f.serial.as_deref().and_then(|s| known.get(s)),
-            }));
-        }
-        Json::Array(out)
     }
 
     fn pick_folder(&self, window: &Window, title: &str) -> Json {
@@ -822,22 +713,11 @@ impl State {
 
     fn export_profiles(&self, window: &Window, args: &Json) -> anyhow::Result<Json> {
         let profiles = args["profiles"].as_array().cloned().unwrap_or_default();
-        let file: String = args["name"]
-            .as_str()
-            .unwrap_or("profiles")
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
+        let file = file_name(args["name"].as_str().unwrap_or("profiles"));
         let Some(dest) = rfd::FileDialog::new()
             .set_title("Export profiles")
             .add_filter("MisterHUB profiles", &["misterhub"])
-            .set_file_name(format!("{}.misterhub", file.trim()))
+            .set_file_name(format!("{file}.misterhub"))
             .set_parent(window)
             .save_file()
         else {
@@ -885,6 +765,48 @@ impl State {
     }
 }
 
+/// Modules plugged in now, one entry per module.
+fn devices() -> Json {
+    static HID: std::sync::Mutex<Option<misterhub_device::HidApi>> = std::sync::Mutex::new(None);
+    let mut hid = HID.lock().unwrap_or_else(|e| e.into_inner());
+    let found = match hid.as_mut() {
+        Some(api) => misterhub_device::rescan(api).ok(),
+        None => match misterhub_device::api() {
+            Ok(api) => {
+                let list = misterhub_device::enumerate(&api);
+                *hid = Some(api);
+                Some(list)
+            }
+            Err(e) => {
+                log!("settings: listing modules: {e}");
+                None
+            }
+        },
+    };
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    // What the service learned from each module (Settings never asks them itself).
+    let known = crate::module_info::read();
+    for f in found.unwrap_or_default() {
+        let id = (f.model, f.serial.clone());
+        // A misread serial would show the same module twice on the board.
+        if !f.has_serial() || seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        // Not whether the base lies flat: its tilt sensor says so in every position, so how
+        // the hub sits is the user's choice on the board.
+        out.push(json!({
+            "kind": kind_name(f.model),
+            "name": f.model.name(),
+            "serial": f.serial,
+            "slot": misterhub_device::placement::slot(&f.path),
+            "info": f.serial.as_deref().and_then(|s| known.get(s)),
+        }));
+    }
+    Json::Array(out)
+}
+
 /// The icons for the icon picker: the common ones, and Tabler's when its pack is here.
 fn icon_list(config_dir: &Path) -> Json {
     use crate::icons::{self, COMMON};
@@ -928,6 +850,22 @@ fn kind_name(m: misterhub_proto::Model) -> &'static str {
         Model::Knob3 => "knobs",
         Model::Roller => "roller",
         Model::Slider5 => "sliders",
+    }
+}
+
+/// `name` (a profile's) as a file can be called: any system takes it, and it stays in its folder.
+pub(crate) fn file_name(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| match c {
+            c if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') => c,
+            _ => '_',
+        })
+        .take(100)
+        .collect();
+    match safe.trim() {
+        "" => "profile".into(),
+        s => s.to_owned(),
     }
 }
 
@@ -1327,35 +1265,119 @@ fn focus_existing() {
     }
 }
 
-impl State {
-    /// `address`, if it's the one saved under `[table] key`: a saved password or token only
-    /// ever goes there, whatever address the page names. The page saves before it asks.
-    fn saved_address<'a>(
-        &self,
-        table: &str,
-        key: &str,
-        address: &'a str,
-    ) -> anyhow::Result<&'a str> {
-        let text = std::fs::read_to_string(&self.opts.config).unwrap_or_default();
-        let doc: toml::Table = toml::from_str(&text).unwrap_or_default();
-        let saved = doc
-            .get(table)
-            .and_then(|t| t.get(key))
-            .and_then(|v| v.as_str())
-            .unwrap_or(if table == "obs" {
-                crate::obs::DEFAULT_ADDRESS
-            } else {
-                ""
-            });
-        let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
-        if norm(saved).is_empty() || norm(saved) != norm(address) {
-            anyhow::bail!(
-                "the saved password or token only goes to the address in your settings: \
-                 wait for it to save, then try again"
-            );
-        }
-        Ok(address)
+/// `address`, if it's the one saved in `config` under `[table] key`: a saved password or token
+/// only ever goes there, whatever address the page names. The page saves before it asks.
+fn saved_address<'a>(
+    config: &Path,
+    table: &str,
+    key: &str,
+    address: &'a str,
+) -> anyhow::Result<&'a str> {
+    let text = std::fs::read_to_string(config).unwrap_or_default();
+    let doc: toml::Table = toml::from_str(&text).unwrap_or_default();
+    let saved = doc
+        .get(table)
+        .and_then(|t| t.get(key))
+        .and_then(|v| v.as_str())
+        .unwrap_or(if table == "obs" {
+            crate::obs::DEFAULT_ADDRESS
+        } else {
+            ""
+        });
+    let norm = |s: &str| s.trim().trim_end_matches('/').to_ascii_lowercase();
+    if norm(saved).is_empty() || norm(saved) != norm(address) {
+        anyhow::bail!(
+            "the saved password or token only goes to the address in your settings: \
+             wait for it to save, then try again"
+        );
     }
+    Ok(address)
+}
+
+/// What `cmd` asks of Home Assistant or OBS, when it's one of those. A password or token that's
+/// typed goes where the page says; a saved one only to the address saved in `config`, which is
+/// checked now.
+fn connection_job(cmd: &str, args: &Json, config: &Path) -> Option<services::Job> {
+    let ha = args["url"].as_str().unwrap_or("");
+    let obs = obs_address(&args["address"]);
+    let typed = |name: &str| {
+        let t = args[name].as_str().map(str::trim);
+        t.filter(|t| !t.is_empty()).map(str::to_owned)
+    };
+    let secret = if cmd == "haTest" { "token" } else { "password" };
+    let typed = typed(secret).filter(|_| matches!(cmd, "haTest" | "obsTest"));
+    let at = match cmd {
+        "haTest" | "haEntities" if typed.is_some() => Ok(ha),
+        "haTest" | "haEntities" => saved_address(config, "home_assistant", "url", ha),
+        "obsTest" if typed.is_some() => Ok(obs),
+        "obsTest" | "obsLists" | "obsInside" => saved_address(config, "obs", "address", obs),
+        _ => return None,
+    };
+    let at = match at {
+        Ok(at) => at.to_owned(),
+        Err(e) => return Some(Box::new(move || Err(e))),
+    };
+    Some(match cmd {
+        "haTest" => {
+            Box::new(move || crate::home_assistant::test(&at, typed.as_deref()).map(Json::String))
+        }
+        "haEntities" => Box::new(move || {
+            Ok(crate::home_assistant::entities(&at)?
+                .into_iter()
+                .map(|(id, name)| json!({ "id": id, "name": name }))
+                .collect())
+        }),
+        "obsTest" => Box::new(move || {
+            let v = match typed {
+                Some(password) => crate::obs::ask_with(&at, &password, "GetVersion")?,
+                None => crate::obs::ask(&at, "GetVersion", Json::Null)?,
+            };
+            let version = v["obsVersion"].as_str().unwrap_or("");
+            Ok(json!(format!("OBS {version} answered")))
+        }),
+        "obsLists" => Box::new(move || obs_lists(&at)),
+        _ => {
+            let args = args.clone();
+            Box::new(move || obs_inside(&at, &args))
+        }
+    })
+}
+
+/// OBS's scenes, inputs and transitions, by name.
+fn obs_lists(at: &str) -> anyhow::Result<Json> {
+    let names = |v: &Json, list: &str, field: &str| -> Vec<String> {
+        v[list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s[field].as_str().map(str::to_owned))
+            .collect()
+    };
+    let scenes = crate::obs::ask(at, "GetSceneList", Json::Null)?;
+    let inputs = crate::obs::ask(at, "GetInputList", Json::Null)?;
+    let transitions = crate::obs::ask(at, "GetSceneTransitionList", Json::Null)?;
+    let mut scenes = names(&scenes, "scenes", "sceneName");
+    // OBS lists scenes bottom first.
+    scenes.reverse();
+    Ok(json!({
+        "scenes": scenes,
+        "inputs": names(&inputs, "inputs", "inputName"),
+        "transitions": names(&transitions, "transitions", "transitionName"),
+    }))
+}
+
+/// What's in a scene, or the filters on a source.
+fn obs_inside(at: &str, args: &Json) -> anyhow::Result<Json> {
+    let (request, asked, list, field) = if args["scene"].is_string() {
+        let q = json!({ "sceneName": args["scene"] });
+        ("GetSceneItemList", q, "sceneItems", "sourceName")
+    } else {
+        let q = json!({ "sourceName": args["source"] });
+        ("GetSourceFilterList", q, "filters", "filterName")
+    };
+    let got = crate::obs::ask(at, request, asked)?;
+    let names = got[list].as_array().into_iter().flatten();
+    Ok(names.map(|n| n[field].clone()).collect())
 }
 
 /// The secrets the page may set or ask about; nothing else.
@@ -1398,6 +1420,49 @@ mod tests {
         assert_eq!(percent_decode("C%3A%2Fx.png"), "C:/x.png");
         assert_eq!(percent_decode("50%"), "50%");
         assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn a_profiles_name_makes_a_file_name() {
+        assert_eq!(file_name("chrome: YouTube"), "chrome_ YouTube");
+        assert_eq!(file_name("..\\a/b"), "___a_b");
+        assert_eq!(
+            file_name(" \u{41f}\u{440}\u{43e} "),
+            "\u{41f}\u{440}\u{43e}"
+        );
+        assert_eq!(file_name("  "), "profile");
+    }
+
+    #[test]
+    fn saved_secrets_only_go_to_the_saved_address() {
+        let config =
+            std::env::temp_dir().join(format!("misterhub-secrets-{}.toml", std::process::id()));
+        std::fs::write(&config, "[obs]\naddress = \"ws://127.0.0.1:1\"\n").unwrap();
+        // Nothing listens here either, so what's let through fails to connect.
+        let ask = |cmd: &str, args: Json| {
+            let job = connection_job(cmd, &args, &config).unwrap();
+            format!("{:#}", job().unwrap_err())
+        };
+        let refused = "only goes to the address in your settings";
+        for cmd in ["obsTest", "obsLists", "obsInside"] {
+            let e = ask(cmd, json!({ "address": "ws://127.0.0.1:2" }));
+            assert!(e.contains(refused), "{cmd}: {e}");
+        }
+        // One that's typed may go to an address that isn't saved yet; a blank one isn't one.
+        let typed = json!({ "address": "ws://127.0.0.1:2", "password": "typed" });
+        let e = ask("obsTest", typed);
+        assert!(!e.contains(refused), "{e}");
+        let blank = json!({ "address": "ws://127.0.0.1:2", "password": " " });
+        assert!(ask("obsTest", blank).contains(refused));
+        // The lists take no typed password.
+        let typed = json!({ "address": "ws://127.0.0.1:2", "password": "typed" });
+        assert!(ask("obsLists", typed).contains(refused));
+        for cmd in ["haTest", "haEntities"] {
+            let e = ask(cmd, json!({ "url": "http://127.0.0.1:2" }));
+            assert!(e.contains(refused), "{cmd}: {e}");
+        }
+        assert!(connection_job("save", &json!({}), &config).is_none());
+        let _ = std::fs::remove_file(&config);
     }
 
     #[test]
