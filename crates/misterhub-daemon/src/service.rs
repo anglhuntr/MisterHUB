@@ -90,6 +90,8 @@ pub struct Status {
     pub lights: LightSwitch,
     /// The hub stays on its profile, whatever app is in front.
     pub pinned: bool,
+    /// Profiles follow the app in front.
+    pub follow: bool,
 }
 
 /// Scans (one a second) before a module whose serial won't read is opened anyway.
@@ -131,6 +133,10 @@ const STEADY: Duration = Duration::from_secs(60);
 /// The most reports read from one module at a time while the hub is dark: more than a system
 /// keeps waiting.
 const IGNORED_AT_ONCE: usize = 128;
+/// The most slider reports read from a module in one go.
+const SLID_AT_ONCE: usize = 32;
+/// The most that's kept to do once the hub is lit again.
+const ONCE_LIT_MAX: usize = 50;
 
 /// What MisterHUB says while the base keeps the computer awake ([`TiltWatch`]).
 pub const TILT_WARNING: &str = "The hub's base keeps the PC awake. Standing at an angle, it sends \
@@ -335,6 +341,8 @@ const SCENE_FRAME: Duration = crate::render::MIN_FRAME;
 
 /// The longest a module is waited on for input, each time round.
 const POLL_MS: u32 = 5;
+/// How long after its port was taken the local API is tried again.
+const API_AGAIN: Duration = Duration::from_secs(15);
 
 /// A still key scene: no frame to move on to.
 const STILL: Duration = Duration::from_secs(3600);
@@ -576,6 +584,8 @@ pub struct Service {
     last_window: Option<(String, String)>,
     /// After a profile is picked by hand, leave it be until another program comes to the front.
     held_for: Option<String>,
+    /// What was asked for from the tray or Settings while the hub was dark.
+    once_lit: Vec<Command>,
     /// The program whose profile took over.
     app: Option<String>,
     /// A profile that stays on during calls, while one of its apps is in a call.
@@ -611,7 +621,8 @@ pub struct Service {
     /// The local API while it runs, and the port it last failed to open (not retried until the
     /// config changes).
     api: Option<api::Server>,
-    api_failed: Option<u16>,
+    /// The port the API couldn't have, and when to try again.
+    api_failed: Option<(u16, Instant)>,
     /// Stream Deck plugins and their actions on the controls.
     deck: Deck,
     /// Settings windows that show presses as they happen.
@@ -772,6 +783,7 @@ impl Service {
             told_why: Json::Null,
             last_window: None,
             held_for: None,
+            once_lit: Vec::new(),
             in_call: None,
             app: None,
             gestures: Gestures::default(),
@@ -847,6 +859,7 @@ impl Service {
             warning: self.shown_warning(),
             lights: self.lights,
             pinned: self.pinned,
+            follow: self.follow,
         }
     }
 
@@ -932,7 +945,7 @@ impl Service {
                 self.app.clone(),
                 self.shown_warning(),
                 self.lights,
-                self.pinned,
+                (self.pinned, self.follow),
             );
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_scan = Some(Instant::now());
@@ -942,6 +955,7 @@ impl Service {
             self.tick_on_screen();
             self.poll_input();
             self.flush_faders();
+            self.runner.settle();
             self.tick_saver();
             self.tick_gestures();
             self.run_steps();
@@ -956,6 +970,9 @@ impl Service {
             }
             self.tick_menu();
             self.tick_anims();
+            for cmd in std::mem::take(&mut self.once_lit) {
+                self.command(cmd, &ctl.status);
+            }
             while let Ok(cmd) = ctl.commands.try_recv() {
                 self.command(cmd, &ctl.status);
             }
@@ -988,7 +1005,7 @@ impl Service {
                 self.app.clone(),
                 self.shown_warning(),
                 self.lights,
-                self.pinned,
+                (self.pinned, self.follow),
             ) != before
             {
                 let _ = ctl.status.send(self.status());
@@ -1042,8 +1059,19 @@ impl Service {
             Command::Api(call @ (Call::Claude(_) | Call::ClaudeAnswer(_)), reply) => {
                 let _ = reply.send(self.answer(call));
             }
+            Command::Api(_, reply) if self.asleep => {
+                let _ = reply.send(Err(
+                    "the hub is dark: the computer is asleep or locked, or \
+                                        its screens are off"
+                        .into(),
+                ));
+            }
             // While asleep, nothing else is done until waking.
-            _ if self.asleep => {}
+            cmd if self.asleep => {
+                if self.once_lit.len() < ONCE_LIT_MAX {
+                    self.once_lit.push(cmd);
+                }
+            }
             Command::SwitchProfile(name) => {
                 // Picked in Settings or the tray: someone's there, so the screens wake.
                 self.touched = Instant::now();
@@ -1173,6 +1201,7 @@ impl Service {
     /// over, and no trouble from before is put on them.
     fn start_keys_over(&mut self) {
         self.let_go();
+        self.let_go_of_plugins();
         self.asking = [None; 15];
         self.allowing = Default::default();
         self.marks = [None; 15];
@@ -1211,6 +1240,7 @@ impl Service {
                 self.mods.retain(|a| !a.module.is_page());
                 // What was held on it is never heard of again.
                 self.let_go();
+                self.let_go_of_plugins();
             }
         }
         for ask in self.on_screen.asks() {
@@ -1407,6 +1437,7 @@ impl Service {
                 crate::i18n::set(cfg.language.as_deref());
                 crate::update::set_enabled(cfg.update_check);
                 self.cfg = cfg;
+                self.fader_queue = FaderQueue::default();
                 self.start_keys_over();
                 self.renderer = renderer;
                 self.config_error = None;
@@ -1515,6 +1546,9 @@ impl Service {
                     log!("setting up {}: {e:#}", a.label());
                 } else {
                     self.failed(a, &e);
+                    // What's held down on it now is never heard of again.
+                    self.let_go();
+                    self.let_go_of_plugins();
                 }
                 keep
             }
@@ -2269,7 +2303,8 @@ impl Service {
         let open = self.cfg.api.enabled;
         let has = self.api.as_ref().filter(|s| s.open == open);
         if (has.map(|s| s.port) == want && (want.is_some() || self.api.is_none()))
-            || (want.is_some() && self.api_failed == want)
+            || (self.api_failed)
+                .is_some_and(|(port, again)| Some(port) == want && Instant::now() < again)
         {
             return;
         }
@@ -2287,8 +2322,10 @@ impl Service {
                 self.api_failed = None;
             }
             Err(e) => {
-                log!("local API: {e:#}");
-                self.api_failed = Some(port);
+                if self.api_failed.is_none_or(|(p, _)| p != port) {
+                    log!("local API: {e:#}; will try again");
+                }
+                self.api_failed = Some((port, Instant::now() + API_AGAIN));
             }
         }
     }
@@ -2387,7 +2424,6 @@ impl Service {
                     self.redraw_places(&redraw);
                     return Ok(json!({ "ran": "the plugin action" }));
                 }
-                self.acting = Some(control);
                 let Some(action) = action else {
                     let what = match how {
                         How::Press => "press",
@@ -2406,6 +2442,7 @@ impl Service {
                         self.profile().name
                     ));
                 };
+                self.acting = Some(control);
                 let done = self.try_act(&action);
                 self.acting = None;
                 done.map_err(|e| format!("{e:#}"))?;
@@ -3253,9 +3290,23 @@ impl Service {
         let budget = next.map_or(most, |d| d.as_millis().min(most));
         let wait = (budget / self.mods.len().max(1) as u128).min(u128::from(POLL_MS)) as i32;
         let mut touched = false;
-        for (i, a) in self.mods.iter_mut().enumerate() {
-            match a.module.read_events(wait) {
-                Ok(Some((_, events))) => {
+        'mods: for (i, a) in self.mods.iter_mut().enumerate() {
+            // A slider on its way sends more reports than there are turns: all that wait are
+            // read, or it would trail behind the hand. Anything else goes one report at a time,
+            // as what it does may change what the next one means.
+            for n in 0..SLID_AT_ONCE {
+                let events = match a.module.read_events(if n == 0 { wait } else { 0 }) {
+                    Ok(Some((_, events))) => events,
+                    Ok(None) => continue 'mods,
+                    Err(e) => {
+                        log!("disconnected: {} ({e})", a.label());
+                        lost.push(i);
+                        continue 'mods;
+                    }
+                };
+                let slides =
+                    !events.is_empty() && events.iter().all(|e| matches!(e, Event::Sliders(_)));
+                {
                     for e in events {
                         touched |= is_touch(&e);
                         if matches!(e, Event::Orientation { .. }) {
@@ -3271,10 +3322,8 @@ impl Service {
                         todo.extend(bindings(&self.cfg.profiles[self.active], a, &e));
                     }
                 }
-                Ok(None) => {}
-                Err(e) => {
-                    log!("disconnected: {} ({e})", a.label());
-                    lost.push(i);
+                if !slides {
+                    break;
                 }
             }
         }
@@ -3474,7 +3523,7 @@ impl Service {
     fn tidy_claude(&mut self) {
         if !self.claude.is_empty() {
             self.claude.tidy(Instant::now(), |p| {
-                foreground::exe_name(p.pid).is_some_and(|e| e.eq_ignore_ascii_case(&p.exe))
+                foreground::process_name(p.pid).is_some_and(|e| e.eq_ignore_ascii_case(&p.exe))
             });
         }
     }
@@ -3526,8 +3575,11 @@ impl Service {
             self.refresh_live(false);
             return Ok(());
         }
+        // Whose it is comes first: one that can't be read in full counts as not fitting.
+        let name = q.name;
         let fits = q
             .what
+            .map(|w| format!("{name}: {w}"))
             .filter(|w| self.renderer.asked_face(imaging::KEY, w).is_some());
         match (key, fits) {
             (Some(k), Some(what)) => {
@@ -3750,7 +3802,9 @@ impl Service {
             return;
         };
         self.home = i;
-        self.held_for = self.last_window.as_ref().map(|(exe, _)| exe.clone());
+        self.held_for = (self.last_window.as_ref())
+            .map(|(exe, _)| exe.clone())
+            .or_else(|| Some(foreground::current().filter(|w| !w.is_passing())?.exe));
         self.app = None;
         self.show(i);
     }
@@ -3760,6 +3814,8 @@ impl Service {
             return;
         }
         self.active = i;
+        // Where a slider was going, it was going for the other profile.
+        self.fader_queue = FaderQueue::default();
         // It has its own lighting, and its menu starts at the top.
         self.lighting = LightingOver::default();
         self.menu_at = 0;
@@ -3860,17 +3916,12 @@ impl Service {
         if self.last_window.as_ref() == Some(&seen) {
             return;
         }
-        let other_program = self
-            .last_window
-            .as_ref()
-            .is_none_or(|(exe, _)| *exe != w.exe);
         self.last_window = Some(seen);
-        if other_program {
-            self.held_for = None;
-        }
-        if self.held_for.is_some() {
+        // A profile picked by hand stays for as long as the program it was picked over does.
+        if self.held_for.as_ref() == Some(&w.exe) {
             return;
         }
+        self.held_for = None;
         // In a call, its profile stays whatever comes to the front.
         if let Some(i) = self.in_call {
             self.app = None;
@@ -5552,5 +5603,80 @@ mod tests {
         preview(&cfg, &dir.join("config.toml"), &dir).unwrap();
         assert!(dir.join("a_ b-keys.png").metadata().unwrap().len() > 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sliders_dont_trail_behind_the_hand() {
+        let text = "[[profiles]]\nname = \"First\"\n[[profiles]]\nname = \"Second\"\n";
+        let mut b = bench("slides", text);
+        for i in 0..20u8 {
+            b.pad
+                .send(Event::Sliders([i * 5, 101, 101, 101, 101]))
+                .unwrap();
+        }
+        b.press(3, true);
+        b.s.poll_input();
+        assert!(b.s.fader_queue.waiting[0].is_some());
+        assert!(b.s.mods[0].held[3], "every report that waited is read");
+        // It was on its way for this profile, not for the next.
+        b.s.switch_profile("Second");
+        assert!(b.s.fader_queue.waiting[0].is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_picked_profile_stays_over_the_same_program() {
+        let mut b = bench(
+            "picked",
+            "[[profiles]]\nname = \"First\"\n[[profiles]]\nname = \"Second\"\n",
+        );
+        let Some(front) = foreground::current().filter(|w| !w.is_passing() && !w.exe.is_empty())
+        else {
+            return;
+        };
+        b.s.last_window = None;
+        b.s.switch_profile("Second");
+        assert_eq!(b.s.held_for.as_deref(), Some(front.exe.as_str()));
+        // Whatever makes it look afresh (a saved change, waking).
+        b.s.last_window = None;
+        b.s.follow_app();
+        if b.s
+            .last_window
+            .as_ref()
+            .is_some_and(|(exe, _)| *exe == front.exe)
+        {
+            assert!(b.s.held_for.is_some());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn whats_asked_while_dark_is_done_once_lit() {
+        let mut b = bench("later", HELD);
+        let (status, _told) = std::sync::mpsc::channel();
+        b.s.go_dark("test");
+        b.s.command(Command::FollowApps(false), &status);
+        assert!(b.s.follow);
+        let (tx, rx) = std::sync::mpsc::channel();
+        b.s.command(Command::Api(Call::Status, tx), &status);
+        assert!(rx.recv().unwrap().unwrap_err().contains("dark"));
+        b.s.wake();
+        for c in std::mem::take(&mut b.s.once_lit) {
+            b.s.command(c, &status);
+        }
+        assert!(!b.s.follow);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_control_without_that_action_isnt_left_as_the_one_acting() {
+        let mut b = bench("acting", HELD);
+        let call = Call::Press {
+            control: Pressable::Key(9),
+            how: How::Press,
+        };
+        assert!(b.s.answer(call).is_err());
+        assert_eq!(b.s.acting, None);
     }
 }

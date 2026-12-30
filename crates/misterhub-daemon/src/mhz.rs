@@ -715,6 +715,19 @@ impl Converter<'_> {
     }
 }
 
+/// The picture folders made for the last import, which go again if it isn't wanted after all.
+static MADE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The import on offer is wanted (`keep`), or its pictures can go. Also said before the next one.
+pub fn settle_import(keep: bool) {
+    let made = std::mem::take(&mut *MADE.lock().unwrap_or_else(|e| e.into_inner()));
+    for dir in made.iter().filter(|_| !keep) {
+        if let Err(e) = std::fs::remove_dir_all(dir) {
+            crate::log!("removing {}: {e}", dir.display());
+        }
+    }
+}
+
 /// A new folder for imported pictures, `imported\<name>` beside the config: (where it is, and
 /// how the config names it).
 pub fn image_folder(config_dir: &Path, name: &str) -> anyhow::Result<(PathBuf, String)> {
@@ -739,6 +752,7 @@ pub fn image_folder(config_dir: &Path, name: &str) -> anyhow::Result<(PathBuf, S
         let dir = root.join(&folder);
         if !dir.exists() {
             std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+            (MADE.lock().unwrap_or_else(|e| e.into_inner())).push(dir.clone());
             return Ok((dir, format!("imported/{folder}")));
         }
         n += 1;

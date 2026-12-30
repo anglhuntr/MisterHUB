@@ -69,7 +69,8 @@ fn config(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>
 }
 
 /// Send `method` to `url` with `headers` (`("Authorization", "Bearer x")`) and `body`, and
-/// return the answer's status and body, refusing a body over `max` bytes.
+/// return the answer's status and body, refusing a body over `max` bytes. One that signs in or
+/// sends something is never passed on to another address: that answer comes back as it is.
 pub fn request(
     method: &str,
     url: &str,
@@ -79,11 +80,13 @@ pub fn request(
     max: usize,
 ) -> anyhow::Result<(u32, Vec<u8>)> {
     let secs = timeout.as_secs().max(1).to_string();
+    let signs_in = (headers.iter()).any(|(k, _)| k.eq_ignore_ascii_case("Authorization"));
+    let follow = (!signs_in && body.is_none()).then_some("--location");
     let mut child = Command::new("curl")
+        .args(follow)
         .args([
             "--silent",
             "--show-error",
-            "--location",
             "--proto",
             "=http,https",
             "--max-time",

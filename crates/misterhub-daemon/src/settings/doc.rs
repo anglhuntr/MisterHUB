@@ -136,9 +136,101 @@ fn merge_item(item: &mut Item, key: &str, v: &Json, inline: bool) -> anyhow::Res
     }
 }
 
-/// Elements are matched by position: the settings page adds new ones at the end and removes
-/// them where they are, so most elements keep their comments.
+/// What tells an element from the others: a profile's or page's name, or a key's place.
+fn who(x: Option<Json>, y: Option<Json>) -> Option<Json> {
+    x.or(y).filter(|v| v.is_string() || v.is_number())
+}
+
+/// Puts the elements of `a` in the places of those in `xs` that they are, by name or key, so
+/// each keeps its own comments when others are removed or moved. With nothing to tell them
+/// apart by they stay in their places.
+fn match_up(a: &mut ArrayOfTables, xs: &[Json]) {
+    let of = |t: &Table, k: &str| t.get(k).and_then(Item::as_value).map(value_json);
+    let old: Vec<_> = a.iter().map(|t| who(of(t, "name"), of(t, "key"))).collect();
+    let new: Vec<_> = xs
+        .iter()
+        .map(|x| who(x.get("name").cloned(), x.get("key").cloned()))
+        .collect();
+    let distinct = |v: &[Option<Json>]| {
+        v.iter()
+            .enumerate()
+            .all(|(i, x)| x.is_some() && !v[..i].contains(x))
+    };
+    if old.is_empty() || old == new || !distinct(&old) || !distinct(&new) {
+        return;
+    }
+    // One whose name is new is the one that was there under a name that's gone: renamed. Not
+    // when there are fewer than before, as then something was removed.
+    let mut from: Vec<Option<usize>> = new
+        .iter()
+        .map(|n| old.iter().position(|o| o == n))
+        .collect();
+    if new.len() >= old.len() {
+        for i in 0..old.len() {
+            if from[i].is_none() && !new.contains(&old[i]) {
+                from[i] = Some(i);
+            }
+        }
+    }
+    let mut tables: Vec<Option<Table>> = a.iter().cloned().map(Some).collect();
+    // What stands above the first one, an empty line apart, isn't only about that one.
+    let above = (!from.contains(&Some(0)))
+        .then(|| {
+            let first = tables[0].as_ref()?.decor().prefix()?.as_str()?.to_owned();
+            let cut = first.trim_end_matches(['\n', '\r']).rfind("\n\n")?;
+            Some(first[..cut + 2].to_owned())
+        })
+        .flatten();
+    let mut out: Vec<Table> = from
+        .iter()
+        .map(|f| f.and_then(|i| tables[i].take()).unwrap_or_default())
+        .collect();
+    if let (Some(above), Some(first)) = (above, out.first_mut()) {
+        let own = first.decor().prefix().and_then(|p| p.as_str());
+        let own = own.unwrap_or_default().trim_start_matches(['\n', '\r']);
+        let whole = format!("{above}{own}");
+        first.decor_mut().set_prefix(whole);
+    }
+    // Tables are written in the order of their positions: hand those out anew.
+    let mut places = Vec::new();
+    out.iter_mut()
+        .for_each(|t| positions(t, &mut |p| places.extend(*p)));
+    places.sort_unstable();
+    let mut places = places.into_iter();
+    for t in &mut out {
+        let mut own = Vec::new();
+        positions(t, &mut |p| own.extend(*p));
+        own.sort_unstable();
+        let new: Vec<isize> = places.by_ref().take(own.len()).collect();
+        positions(t, &mut |p| {
+            if let Some(i) = p.and_then(|p| own.iter().position(|o| *o == p)) {
+                *p = Some(new[i]);
+            }
+        });
+    }
+    a.clear();
+    out.into_iter().for_each(|t| a.push(t));
+}
+
+/// Calls `f` with the position of `t` and of every table in it, to read or change.
+fn positions(t: &mut Table, f: &mut dyn FnMut(&mut Option<isize>)) {
+    let mut p = t.position();
+    let was = p;
+    f(&mut p);
+    if p != was {
+        t.set_position(p);
+    }
+    for (_, item) in t.iter_mut() {
+        match item {
+            Item::Table(sub) => positions(sub, f),
+            Item::ArrayOfTables(a) => a.iter_mut().for_each(|sub| positions(sub, f)),
+            _ => {}
+        }
+    }
+}
+
 fn merge_array_of_tables(a: &mut ArrayOfTables, xs: &[Json]) -> anyhow::Result<()> {
+    match_up(a, xs);
     while a.len() > xs.len() {
         a.remove(a.len() - 1);
     }
@@ -251,6 +343,50 @@ mod tests {
         assert!(out.contains("# Purple LEDs while editing"));
         assert!(out.contains("color = \"#00FF00\""));
         assert!(out.starts_with("# MisterHUB example configuration."));
+    }
+
+    #[test]
+    fn comments_stay_with_what_they_are_about() {
+        let text = "# The file\n\n# One\n[[profiles]]\nname = \"one\"\n\n# Its key\n[[profiles.keys]]\nkey = 1\nlabel = \"a\"\n\n# Two\n[[profiles]]\nname = \"two\"\n\n# Key three\n[[profiles.keys]]\nkey = 3\nlabel = \"c\"\n\n# Key four\n[[profiles.keys]]\nkey = 4\nlabel = \"d\"\n\n# Three\n[[profiles]]\nname = \"three\"\n";
+        let without = |out: &str, gone: &[&str], kept: &[&str]| {
+            for g in gone {
+                assert!(!out.contains(g), "{g} in {out}");
+            }
+            for k in kept {
+                assert!(out.contains(k), "{k} not in {out}");
+            }
+        };
+        // One in the middle goes, with its own comments.
+        let out = edit(text, |j| {
+            j["profiles"].as_array_mut().unwrap().remove(1);
+        });
+        without(&out, &["# Two", "# Key"], &["# One\n[[", "# Three\n[["]);
+        // The first: what's above it about the whole file stays.
+        let out = edit(text, |j| {
+            j["profiles"].as_array_mut().unwrap().remove(0);
+        });
+        without(&out, &["# One", "# Its key"], &["# The file\n\n# Two\n[["]);
+        // A key.
+        let out = edit(text, |j| {
+            j["profiles"][1]["keys"].as_array_mut().unwrap().remove(0);
+        });
+        without(&out, &["# Key three"], &["# Key four\n[["]);
+        // Moved, they take their comments along.
+        let out = edit(text, |j| {
+            j["profiles"].as_array_mut().unwrap().swap(0, 1);
+        });
+        without(
+            &out,
+            &[],
+            &[
+                "# One\n[[profiles]]\nname = \"one\"",
+                "# Two\n[[profiles]]\nname = \"two\"",
+                "# Key four\n[[",
+            ],
+        );
+        // Renamed, it's still the same one.
+        let out = edit(text, |j| j["profiles"][1]["name"] = json!("deux"));
+        without(&out, &[], &["# Two\n[[profiles]]\nname = \"deux\""]);
     }
 
     #[test]

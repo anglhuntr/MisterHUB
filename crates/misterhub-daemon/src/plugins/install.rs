@@ -92,12 +92,31 @@ impl Package {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(e);
         }
-        if target.exists() {
-            std::fs::remove_dir_all(&target)
-                .with_context(|| format!("removing the old {}", target.display()))?;
+        // The old copy steps aside whole, or stays: with one of its files in use, half of it
+        // would be gone otherwise.
+        let old = plugins_dir.join(format!("{}.old", self.folder));
+        let _ = std::fs::remove_dir_all(&old);
+        let replaces = target.exists();
+        let moved = if replaces {
+            std::fs::rename(&target, &old)
+                .with_context(|| format!("replacing the old {}", target.display()))
+        } else {
+            Ok(())
+        };
+        let moved = moved.and_then(|()| {
+            std::fs::rename(&staging, &target)
+                .with_context(|| format!("moving it into {}", target.display()))
+                .inspect_err(|_| {
+                    if replaces {
+                        let _ = std::fs::rename(&old, &target);
+                    }
+                })
+        });
+        if let Err(e) = moved {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
         }
-        std::fs::rename(&staging, &target)
-            .with_context(|| format!("moving it into {}", target.display()))?;
+        let _ = std::fs::remove_dir_all(&old);
         Ok(target)
     }
 
@@ -272,8 +291,9 @@ pub fn fetch_node() -> anyhow::Result<(PathBuf, String)> {
         let (hash, name) = sums
             .lines()
             .filter_map(|l| l.split_once("  "))
-            .find(|(_, n)| n.starts_with("node-v") && n.ends_with(&suffix))
-            .context("nodejs.org lists no Windows build")?;
+            // An older list is signed just as well: it must be for the version asked for.
+            .find(|(_, n)| n.starts_with("node-v24.") && n.ends_with(&suffix))
+            .context("nodejs.org lists no Windows build of Node.js 24")?;
         let zip_file = tmp.join(name);
         download(&format!("{base}{name}"), &zip_file)?;
         let bytes = std::fs::read(&zip_file)?;

@@ -49,6 +49,10 @@ pub struct Runner {
     folder: std::path::PathBuf,
     /// The keys held down for a `hold_keys`, by the control that holds them.
     held: Vec<(Control, Vec<Held>)>,
+    /// Keys that wouldn't go up when they were let go (as while Windows asks for permission or
+    /// is locked), and when they were last tried.
+    stuck: Vec<Held>,
+    tried: Option<std::time::Instant>,
 }
 
 /// A key held down: by its virtual-key code on Windows, where games are to see it too.
@@ -104,6 +108,8 @@ impl Runner {
             home_assistant: None,
             folder: folder.to_owned(),
             held: Vec::new(),
+            stuck: Vec::new(),
+            tried: None,
         })
     }
 
@@ -280,7 +286,10 @@ impl Runner {
             Action::GameKeys(combo) | Action::HoldKeys(combo) => {
                 let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
                 #[cfg(windows)]
-                game_chord(&keys)?;
+                {
+                    let held: Vec<Held> = self.held.iter().flat_map(|(_, k)| k.clone()).collect();
+                    game_chord(&keys, &held)?;
+                }
                 // Elsewhere games read the same key presses as everything else.
                 #[cfg(not(windows))]
                 self.chord(&keys)?;
@@ -407,12 +416,45 @@ impl Runner {
                 if self.held.iter().any(|(_, other)| other.contains(&k)) {
                     continue;
                 }
-                #[cfg(windows)]
-                let _ = send_scan(k, true);
-                #[cfg(not(windows))]
-                let _ = self.enigo.key(k, Direction::Release);
+                if !self.up(k) {
+                    self.stuck.push(k);
+                }
             }
         }
+    }
+
+    fn up(&mut self, k: Held) -> bool {
+        #[cfg(windows)]
+        return send_scan(k, true).is_ok();
+        #[cfg(not(windows))]
+        return self.enigo.key(k, Direction::Release).is_ok();
+    }
+
+    /// Try again to let go of the keys that wouldn't go up.
+    pub fn settle(&mut self) {
+        const AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+        if self.stuck.is_empty() || self.tried.is_some_and(|t| t.elapsed() < AGAIN) {
+            return;
+        }
+        self.tried = Some(std::time::Instant::now());
+        for k in std::mem::take(&mut self.stuck) {
+            // One that's held down again goes up when that is let go.
+            if !self.is_held(k) && !self.up(k) {
+                self.stuck.push(k);
+            }
+        }
+    }
+
+    fn is_held(&self, k: Held) -> bool {
+        self.held.iter().any(|(_, keys)| keys.contains(&k))
+    }
+
+    /// Whether a `hold_keys` holds `k` down now.
+    fn holds(&self, k: Key) -> bool {
+        #[cfg(windows)]
+        return virtual_key(k).is_some_and(|(vk, _)| self.is_held(vk));
+        #[cfg(not(windows))]
+        return self.is_held(k);
     }
 
     /// Let go of every key held down.
@@ -442,8 +484,11 @@ impl Runner {
             }
         }
         // Always release what went down, even after an error, so no modifier sticks.
+        // What another control holds down stays down, though.
         for &k in pressed.iter().rev() {
-            let _ = self.enigo.key(k, Direction::Release);
+            if !self.holds(k) {
+                let _ = self.enigo.key(k, Direction::Release);
+            }
         }
         result
     }
@@ -671,7 +716,14 @@ fn send_scan(vk: u16, up: bool) -> anyhow::Result<()> {
             "key {vk:#04x} has no scan code on this keyboard layout"
         ));
     }
-    let mut flags = KEYEVENTF_SCANCODE;
+    // Pause alone has a code of three parts, which can't be sent as one: it goes by name, with
+    // the last part. (By the second it would be Ctrl.)
+    let three = sc & 0xFF00 == 0xE100;
+    let mut flags = if three {
+        KEYBD_EVENT_FLAGS(0)
+    } else {
+        KEYEVENTF_SCANCODE
+    };
     if sc & 0xFF00 == 0xE000 {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
@@ -682,8 +734,8 @@ fn send_scan(vk: u16, up: bool) -> anyhow::Result<()> {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
-                wScan: (sc & 0xFF) as u16,
+                wVk: VIRTUAL_KEY(if three { vk } else { 0 }),
+                wScan: if three { 0x45 } else { (sc & 0xFF) as u16 },
                 dwFlags: KEYBD_EVENT_FLAGS(flags.0),
                 time: 0,
                 dwExtraInfo: 0,
@@ -700,9 +752,10 @@ fn send_scan(vk: u16, up: bool) -> anyhow::Result<()> {
 
 /// Press `keys` the way a game reads the keyboard: by scan code (the key's place on the
 /// keyboard), one after another, holding them all a moment before letting go in reverse. Many
-/// games only look at scan codes, and only check the keyboard once a frame.
+/// games only look at scan codes, and only check the keyboard once a frame. Those in `held` stay
+/// down.
 #[cfg(windows)]
-fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
+fn game_chord(keys: &[Key], held: &[Held]) -> anyhow::Result<()> {
     let codes = codes(keys)?;
     let mut down: Vec<u16> = Vec::new();
     let mut result = Ok(());
@@ -715,7 +768,7 @@ fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
     std::thread::sleep(std::time::Duration::from_millis(50));
-    for &vk in down.iter().rev() {
+    for &vk in down.iter().rev().filter(|vk| !held.contains(vk)) {
         let _ = send_scan(vk, true);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -978,5 +1031,21 @@ mod tests {
         );
         assert!(parse_combo("f25").unwrap_err().contains("f1 to f24"));
         assert!(parse_combo("ctrl+nope").unwrap_err().contains("nope"));
+    }
+
+    /// Without pressing anything: what's held is only noted.
+    #[cfg(windows)]
+    #[test]
+    fn a_chord_leaves_what_is_held_down() {
+        let mut r = Runner::new(std::path::Path::new(".")).unwrap();
+        assert!(!r.holds(Key::Shift));
+        r.held.push((Control::Key(0), vec![0x10, 0x57]));
+        assert!(r.holds(Key::Shift) && r.holds(Key::Unicode('w')));
+        assert!(!r.holds(Key::Control));
+        // One that was let go but wouldn't go up, and is held again meanwhile, is left alone.
+        r.stuck = vec![0x10];
+        r.settle();
+        assert!(r.stuck.is_empty() && r.is_held(0x10));
+        r.held.clear();
     }
 }

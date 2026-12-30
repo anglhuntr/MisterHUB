@@ -12,8 +12,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SW_MINIMIZE,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
+    IsHungAppWindow, IsIconic, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -110,6 +110,10 @@ pub fn borrow(rule: &crate::config::AppRule) -> Option<Borrowed> {
         let w = describe(h);
         rule.matches(&w.exe, &w.title)
     })?;
+    // One that hangs would have MisterHUB wait for it.
+    if unsafe { IsHungAppWindow(target).as_bool() } {
+        return None;
+    }
     let previous = unsafe { GetForegroundWindow() };
     let was_minimized = unsafe { IsIconic(target).as_bool() };
     if was_minimized {
@@ -232,6 +236,11 @@ fn app_id(pid: u32) -> Option<String> {
     }
 }
 
+/// What [`started_by`] calls process `pid`, if it runs.
+pub fn process_name(pid: u32) -> Option<String> {
+    exe_name(pid)
+}
+
 /// The programs this one was started by, nearest first, and the window of the terminal they run
 /// in, if any: for finding the window of a Claude Code session its hook runs for.
 pub fn started_by() -> (Vec<crate::claude::Program>, Option<u64>) {
@@ -334,8 +343,14 @@ fn focus(h: HWND) -> bool {
         let front = GetForegroundWindow();
         let theirs = GetWindowThreadProcessId(front, None);
         let mine = GetCurrentThreadId();
-        let joined =
-            theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, true).as_bool();
+        // Tied to one that hangs, this thread would hang with it.
+        if IsHungAppWindow(h).as_bool() {
+            return false;
+        }
+        let joined = theirs != 0
+            && theirs != mine
+            && !IsHungAppWindow(front).as_bool()
+            && AttachThreadInput(mine, theirs, true).as_bool();
         let _ = BringWindowToTop(h);
         let _ = SetForegroundWindow(h);
         if joined {

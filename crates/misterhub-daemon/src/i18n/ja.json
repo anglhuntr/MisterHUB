@@ -1591,7 +1591,6 @@
     "The file": "ファイル",
     "What is added": "追加される内容",
     "Answer Claude from the hub": "ハブからClaudeに答える",
-    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Claude Code asks in its own window as well, and whichever is answered first counts.": "Claudeが求める操作をキーで許可または拒否できます。許可は2回押します。1回目で要求の全文がキーに表示されます。Claude Codeは自分のウィンドウでも尋ね、先に答えたほうが有効です。",
     "Look again": "もう一度探す",
     "Turn off": "オフにする",
     "Browse plugins…": "プラグインを探す…",
@@ -1657,6 +1656,11 @@
     "Starts, stops and watches Docker containers and Compose stacks.": "DockerコンテナとComposeスタックの起動、停止、監視。",
     "Run, debug, step and any other action of IntelliJ IDEA and the other JetBrains IDEs.": "IntelliJ IDEAやほかのJetBrains IDEの実行、デバッグ、ステップ、その他あらゆる操作。",
     "Sends a web request or a WebSocket message with a press.": "キーを押すとWebリクエストまたはWebSocketメッセージを送ります。",
-    "Added": "追加済み"
+    "Added": "追加済み",
+    "A profile can have {0} pages at most.": "1つのプロファイルに作れるページは{0}までです。",
+    "Your last changes aren’t saved, and will be lost.": "最後の変更は保存されておらず、失われます。",
+    "Update without your last changes?": "最後の変更を保存せずに更新しますか？",
+    "The first press shows on the key exactly what Claude asks to do. Press again to allow it. What doesn’t fit on the key, or changes a file, has to be answered in Claude Code.": "1回目で、Claudeが求める操作がそのままキーに表示されます。もう一度押すと許可します。キーに収まらないものや、ファイルを変更するものは、Claude Codeで答えてください。",
+    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Changes to files, and what doesn’t fit on the key, are only allowed in Claude Code. It asks in its own window as well, and whichever is answered first counts.": "Claudeが求める操作をキーで許可または拒否できます。許可は2回押します。1回目で要求の全文がキーに表示されます。ファイルの変更やキーに収まらないものは、Claude Codeでのみ許可できます。Claude Codeは自分のウィンドウでも尋ね、先に答えたほうが有効です。"
   }
 }

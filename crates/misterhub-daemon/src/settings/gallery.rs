@@ -445,7 +445,15 @@ fn review_one(p: &Json, out: &mut Vec<Json>) {
         && !apps.is_empty()
     {
         let list: Vec<&str> = apps.iter().filter_map(|a| a.as_str()).collect();
-        out.push(json!({ "level": "note", "text": format!("“{name}” turns on by itself for {}.", list.join(", ")) }));
+        push(
+            out,
+            "note",
+            format!(
+                "“{}” turns on by itself for {}.",
+                plainly(name),
+                plainly(&list.join(", "))
+            ),
+        );
     }
     walk(p, out);
 }
@@ -489,13 +497,51 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                     ("home_assistant", Json::Object(c)) => {
                         let service = c.get("service").and_then(|s| s.as_str()).unwrap_or("?");
                         let entity = c.get("entity").and_then(|s| s.as_str()).unwrap_or("");
-                        let what = format!("{service} {entity}");
+                        let mut what = plainly(format!("{service} {entity}").trim());
+                        // What else it's told: that can name other devices, too.
+                        if let Some(data) = c.get("data").filter(|d| !is_empty(d)) {
+                            what = format!("{what}, with {}", plainly(&data.to_string()));
+                        }
+                        push(out, "note", format!("Asks Home Assistant to {what}."));
+                    }
+                    ("app_keys", k) => {
+                        let part = |f: &str| plainly(k[f].as_str().unwrap_or("?"));
                         push(
                             out,
                             "note",
-                            format!("Asks Home Assistant to {}.", what.trim()),
+                            format!(
+                                "Presses {} in {}, even while another app is in front.",
+                                part("keys"),
+                                part("app")
+                            ),
                         );
                     }
+                    ("midi", _) => push(
+                        out,
+                        "note",
+                        "Sends MIDI to music programs and devices.".to_owned(),
+                    ),
+                    ("output" | "input", Json::String(d)) => push(
+                        out,
+                        "note",
+                        format!(
+                            "Switches Windows to another {} ({}).",
+                            if k == "output" {
+                                "speaker or headphones"
+                            } else {
+                                "microphone"
+                            },
+                            plainly(d)
+                        ),
+                    ),
+                    ("sets", Json::Object(s)) if s.contains_key("light") => push(
+                        out,
+                        "note",
+                        format!(
+                            "A slider sets the Home Assistant light {}.",
+                            plainly(s["light"].as_str().unwrap_or("?"))
+                        ),
+                    ),
                     ("close", c) => review_close(c, out),
                     ("monitor_input", _) => push(
                         out,
@@ -537,7 +583,8 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                                 out,
                                 "note",
                                 format!(
-                                    "Uses the Stream Deck plugin action {a}, which needs that plugin installed."
+                                    "Uses the Stream Deck plugin action {}, which needs that plugin installed.",
+                                    plainly(a)
                                 ),
                             );
                         }
@@ -548,6 +595,60 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
         }
         Json::Array(a) => a.iter().for_each(|x| walk(x, out)),
         _ => {}
+    }
+}
+
+fn is_empty(v: &Json) -> bool {
+    v.is_null()
+        || v.as_object().is_some_and(serde_json::Map::is_empty)
+        || v.as_array().is_some_and(Vec::is_empty)
+}
+
+/// The most of a plugin action's settings that's shown.
+const SETTINGS_SHOWN: usize = 600;
+
+/// What the uses of plugin actions in `profiles` are told, each by its id: a plugin may run what
+/// its settings say.
+pub fn review_settings(profiles: &[Json], settings: &[(String, Json)]) -> Vec<Json> {
+    fn action_of<'a>(v: &'a Json, id: &str) -> Option<&'a str> {
+        match v {
+            Json::Object(m) => (m.get("plugin"))
+                .filter(|p| p["id"] == id)
+                .and_then(|p| p["action"].as_str())
+                .or_else(|| m.values().find_map(|x| action_of(x, id))),
+            Json::Array(a) => a.iter().find_map(|x| action_of(x, id)),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    for (id, s) in settings {
+        let all = plainly(&s.to_string());
+        let mut shown: String = all.chars().take(SETTINGS_SHOWN).collect();
+        let more = all.chars().count().saturating_sub(SETTINGS_SHOWN);
+        if more > 0 {
+            shown.push_str(&format!("… and {more} characters more"));
+        }
+        let action = profiles.iter().find_map(|p| action_of(p, id));
+        let risky = looks_like_a_command(&all) || strings(s).any(crate::config::is_network_path);
+        push(
+            &mut out,
+            if risky { "danger" } else { "note" },
+            format!(
+                "Gives the plugin action {} these settings: {shown}",
+                plainly(action.unwrap_or("?"))
+            ),
+        );
+    }
+    out
+}
+
+/// Every piece of text in `v`.
+fn strings(v: &Json) -> Box<dyn Iterator<Item = &str> + '_> {
+    match v {
+        Json::String(s) => Box::new(std::iter::once(s.as_str())),
+        Json::Array(a) => Box::new(a.iter().flat_map(strings)),
+        Json::Object(m) => Box::new(m.values().flat_map(strings)),
+        _ => Box::new(std::iter::empty()),
     }
 }
 
@@ -681,7 +782,7 @@ fn review_close(c: &Json, out: &mut Vec<Json>) {
     let app = if app == crate::config::CloseApp::IN_FRONT {
         "the app in front"
     } else {
-        app
+        &plainly(app)
     };
     if c["force"].as_bool() == Some(true) {
         push(
@@ -709,10 +810,17 @@ fn review_sound(s: &Json, out: &mut Vec<Json>) {
         push(
             out,
             "danger",
-            format!("Plays {what}, from another computer on the network."),
+            format!(
+                "Plays {}, from another computer on the network.",
+                plainly(what)
+            ),
         );
     } else {
-        push(out, "note", format!("Plays a sound on this PC: {what}."));
+        push(
+            out,
+            "note",
+            format!("Plays a sound on this PC: {}.", plainly(what)),
+        );
     }
 }
 
@@ -751,8 +859,26 @@ fn review_run(run: &Json, out: &mut Vec<Json>) {
         );
         return;
     }
-    if stem == "explorer" {
+    // Windows' own, by its name alone: one by its place is anything called that.
+    let by_name = ["explorer", "explorer.exe"]
+        .iter()
+        .any(|e| program.eq_ignore_ascii_case(e));
+    if by_name {
         match argv.get(1) {
+            // It takes no more than one thing from MisterHUB.
+            Some(_) if argv.len() > 2 => push(
+                out,
+                "danger",
+                format!("Runs {whole}: check that you know what that does."),
+            ),
+            Some(a) if a.starts_with("shell:AppsFolder\\") && is_a_terminal(a) => push(
+                out,
+                "danger",
+                format!(
+                    "Opens an app ({}) that runs whatever commands are typed into it.",
+                    plainly(&a["shell:AppsFolder\\".len()..])
+                ),
+            ),
             Some(a) if a.starts_with("shell:AppsFolder\\") => {
                 push(
                     out,
@@ -807,6 +933,34 @@ fn review_run(run: &Json, out: &mut Vec<Json>) {
         return;
     }
     push(out, "note", format!("Starts {whole}."));
+}
+
+/// Whether an installed app's id is that of a terminal, or of something else that takes commands.
+fn is_a_terminal(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    [
+        "terminal",
+        "powershell",
+        "pwsh",
+        "cmd",
+        "command",
+        "console",
+        "ubuntu",
+        "debian",
+        "kali",
+        "suse",
+        "fedora",
+        "archlinux",
+        "wsl",
+        "linux",
+        "bash",
+        "python",
+        "wscript",
+        "mshta",
+        "regedit",
+    ]
+    .iter()
+    .any(|w| id.contains(w))
 }
 
 /// Whether `a`, given to File Explorer, can only bring up an app or a page of Windows'
@@ -1136,6 +1290,79 @@ mod tests {
         assert!(!flagged(&[key(
             json!({ "macro": [{ "keys": "win+r" }, { "text": "x.exe" }] })
         )]));
+    }
+
+    #[test]
+    fn everything_else_it_reaches_is_told_too() {
+        let one = |a: Json| levels(json!({ "name": "a", "keys": [{ "key": 0, "action": a }] }));
+        let ha = one(json!({ "home_assistant": {
+            "service": "lock.unlock", "entity": "light.desk", "data": { "entity_id": "lock.front_door" }
+        } }));
+        assert!(ha[0].1.contains("lock.front_door"), "{ha:?}");
+        for (action, word) in [
+            (
+                json!({ "app_keys": { "app": "obs", "keys": "f9" } }),
+                "f9 in obs",
+            ),
+            (json!({ "midi": { "note": 60 } }), "MIDI"),
+            (json!({ "output": "next" }), "speaker"),
+            (json!({ "input": "next" }), "microphone"),
+            (json!({ "run": ["explorer.exe", "spotify:", "x"] }), "check"),
+            (
+                json!({ "run": ["C:\\x\\explorer.exe", "spotify:"] }),
+                "by its place",
+            ),
+            (
+                json!({ "run": ["explorer.exe", "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"] }),
+                "commands",
+            ),
+        ] {
+            let got = one(action.clone());
+            assert!(
+                got.iter().any(|(_, t)| t.contains(word)),
+                "{action}: {got:?}"
+            );
+            assert_eq!(
+                got[0].0 == "danger",
+                action.get("run").is_some(),
+                "{action}"
+            );
+        }
+        let fader =
+            levels(json!({ "name": "a", "faders": { "1": { "sets": { "light": "light.x" } } } }));
+        assert!(fader[0].1.contains("light.x"), "{fader:?}");
+        // Text that runs backwards can't make a name read as another.
+        let odd = levels(
+            json!({ "name": "a\u{202e}b", "apps": ["x\u{202e}y"], "keys": [
+            { "key": 0, "action": { "close": "z\u{202e}" } }, { "key": 1, "action": { "sound": "s\u{202e}.mp3" } }
+        ] }),
+        );
+        assert!(odd.iter().all(|(_, t)| !t.contains('\u{202e}')), "{odd:?}");
+    }
+
+    #[test]
+    fn what_plugins_are_told_is_shown() {
+        let p = json!({ "name": "a", "keys": [{ "key": 0, "plugin": { "action": "com.t.run", "id": "ab" } }] });
+        let told = |s: Json| {
+            let got = review_settings(std::slice::from_ref(&p), &[("ab".into(), s)]);
+            (
+                got[0]["level"].clone(),
+                got[0]["text"].as_str().unwrap().to_owned(),
+            )
+        };
+        let (level, text) = told(json!({ "path": "powershell -c x" }));
+        assert_eq!(level, "danger");
+        assert!(
+            text.contains("com.t.run") && text.contains("powershell -c x"),
+            "{text}"
+        );
+        assert_eq!(told(json!({ "a": ["\\\\host\\s"] })).0, "danger");
+        let (level, text) = told(json!({ "title": "x".repeat(5000) }));
+        assert_eq!(level, "note");
+        assert!(
+            text.chars().count() < 750 && text.contains("characters more"),
+            "{text}"
+        );
     }
 
     #[test]

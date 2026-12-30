@@ -209,6 +209,8 @@ impl Session {
 pub struct Question {
     pub id: u64,
     pub session: u8,
+    /// The session's folder: "delete everything here" depends on where that is.
+    pub name: String,
     pub what: Option<String>,
 }
 
@@ -367,6 +369,13 @@ impl Sessions {
             .map(|(s, a)| Question {
                 id: a.id,
                 session: s.number,
+                // Nothing in it may pass for a part of the request, or turn it around.
+                name: (s.name().chars())
+                    .map(|c| {
+                        let fine = c.is_alphanumeric() || " -_.()".contains(c);
+                        if fine { c } else { '?' }
+                    })
+                    .collect(),
                 what: a.what.clone(),
             })
     }
@@ -431,7 +440,10 @@ impl Sessions {
             if now.saturating_duration_since(s.heard) > FORGOTTEN {
                 return false;
             }
-            match s.under.iter().find(|p| is_claude(&p.exe)) {
+            // Installed with npm it's Node.js that runs it: the nearest, as others may be above.
+            let node = |p: &&Program| ["node", "node.exe"].contains(&&*p.exe.to_ascii_lowercase());
+            let own = (s.under.iter().find(|p| is_claude(&p.exe))).or(s.under.iter().find(node));
+            match own {
                 Some(p) => runs(p),
                 None => true,
             }
@@ -517,14 +529,17 @@ fn call_id(tool: &str, input: &Json) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     tool.hash(&mut h);
-    let mut input = input.clone();
+    // Once it's done, your answer is in it.
+    let answered = matches!(tool, "AskUserQuestion" | "ExitPlanMode");
+    let mut input = if answered { Json::Null } else { input.clone() };
     input.sort_all_objects();
     input.to_string().hash(&mut h);
     format!("{:016x}", h.finish())
 }
 
-/// All of what `tool` is to do, in a few words for a key; none when it can't be said fully:
-/// an odd character, or a setting that isn't known here, and it's for you to read in Claude Code.
+/// All of what `tool` is to do, in a few words for a key; none when it can't be said fully: a
+/// change to a file (what changes wouldn't be on the key), an odd character, or a setting that
+/// isn't known here, and it's for you to read in Claude Code.
 fn in_words(tool: &str, input: &Json, folder: &str) -> Option<String> {
     let map = input.as_object()?;
     let only = |known: &[&str]| map.keys().all(|k| known.contains(&k.as_str()));
@@ -541,10 +556,10 @@ fn in_words(tool: &str, input: &Json, folder: &str) -> Option<String> {
         "Bash" | "PowerShell" if only(&["command", "description", "timeout"]) => {
             text("command")?.to_owned()
         }
-        "Edit" | "Write" => format!("{tool} {}", path(text("file_path")?)),
-        "Read" => format!("{tool} {}", path(text("file_path")?)),
-        "WebFetch" => format!("Fetch {}", text("url")?),
-        "WebSearch" => format!("Search {}", text("query")?),
+        "Read" if only(&["file_path", "offset", "limit", "pages"]) => {
+            format!("Read {}", path(text("file_path")?))
+        }
+        "WebSearch" if only(&["query"]) => format!("Search {}", text("query")?),
         _ => return None,
     };
     // As it is, or not at all: nothing that shows as something else, or not.
@@ -588,6 +603,10 @@ pub fn report(config: &Path) {
     let Some(id) = answer["wait"].as_u64() else {
         return;
     };
+    // Only what you turned on here lets anything but you answer.
+    if !crate::config::Config::load(config).is_ok_and(|c| c.answers_claude()) {
+        return;
+    }
     let from = Instant::now();
     while from.elapsed() < WAIT_MAX {
         std::thread::sleep(POLL);
@@ -727,6 +746,10 @@ mod tests {
         assert_eq!(named(&s, Which::Folder("THREE".into())), Some(3));
         assert_eq!(named(&s, Which::Folder("c:/code/three/".into())), Some(3));
         assert_eq!(named(&s, Which::Folder("thr".into())), None);
+        // Its folder is named, with nothing odd in it.
+        s.all[2].folder = "C:/Code/B\u{fc}ro: \u{202e}x".into();
+        assert_eq!(s.question(None, soon).unwrap().name, "B\u{fc}ro? ?x");
+        s.all[2].folder = "C:/Code/three".into();
         // A key for one project answers only for it.
         let q = s.question(Some(&Which::Folder("three".into())), soon);
         assert_eq!(q.unwrap().session, 3);
@@ -757,8 +780,11 @@ mod tests {
         }
         s.tidy(now, |p| p.pid == u32::from(b'a'));
         let left = |s: &Sessions| s.all.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        // Only a program known to be Claude Code itself tells that its session is over.
-        assert_eq!(left(&s), ["a", "c"]);
+        // Claude Code itself tells that its session is over, or Node.js when that runs it.
+        assert_eq!(left(&s), ["a"]);
+        s.take(event("d", "SessionStart"), true, now);
+        s.tidy(now, |p| p.pid == u32::from(b'a'));
+        assert_eq!(left(&s), ["a", "d"]);
         s.tidy(now + FORGOTTEN + Duration::from_secs(1), |_| true);
         assert!(s.is_empty());
     }
@@ -774,22 +800,22 @@ mod tests {
             .unwrap(),
             "cargo test"
         );
+        let read = |f: &str| said("Read", json!({ "file_path": f })).unwrap();
+        assert_eq!(read("C:\\Code\\app\\src\\a.rs"), "Read src/a.rs");
         assert_eq!(
-            said(
-                "Edit",
-                json!({ "file_path": "C:\\Code\\app\\src\\a.rs", "old_string": "" })
-            )
-            .unwrap(),
-            "Edit src/a.rs"
+            read("C:/Code/app/../other/a"),
+            "Read C:/Code/app/../other/a"
         );
-        assert_eq!(
-            said("Write", json!({ "file_path": "C:/Code/app/../other/a" })).unwrap(),
-            "Write C:/Code/app/../other/a"
-        );
-        assert_eq!(
-            said("Write", json!({ "file_path": "C:/Code/apple/a" })).unwrap(),
-            "Write C:/Code/apple/a"
-        );
+        assert_eq!(read("C:/Code/apple/a"), "Read C:/Code/apple/a");
+        // What a file would be changed to, or a page be asked, isn't on the key.
+        let edit = json!({ "file_path": "a.rs", "old_string": "a", "new_string": "b" });
+        assert_eq!(said("Edit", edit), None);
+        let write = json!({ "file_path": "a.rs", "content": "x" });
+        assert_eq!(said("Write", write), None);
+        let fetch = json!({ "url": "https://a.b", "prompt": "x" });
+        assert_eq!(said("WebFetch", fetch), None);
+        let search = json!({ "query": "a", "allowed_domains": ["b.c"] });
+        assert_eq!(said("WebSearch", search), None);
         for command in ["ls\nrm -rf /", "ls   ; rm -rf /", "ls \u{202e}x", "", "\t"] {
             assert_eq!(
                 said("Bash", json!({ "command": command })),
@@ -840,6 +866,13 @@ mod tests {
             "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "ls" },
         });
         assert_eq!(news(&ran, false)["call"], q["call"]);
+        // Yours to a question comes back with it.
+        let ran = json!({
+            "hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": { "questions": [], "answers": { "a": "b" } },
+        });
+        let asked = ask("AskUserQuestion", false);
+        assert_eq!(news(&ran, false)["call"], asked["call"]);
         assert_eq!(ask("Bash", true)["waits"], false);
         assert_eq!(ask("ExitPlanMode", false)["waits"], false);
         // It fits what MisterHUB reads.

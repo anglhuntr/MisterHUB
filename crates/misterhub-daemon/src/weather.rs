@@ -14,6 +14,8 @@ use crate::{http, log};
 const EVERY: Duration = Duration::from_secs(600);
 /// After a failure, try again this much sooner.
 const RETRY: Duration = Duration::from_secs(120);
+/// The weather is shown for this long when no newer comes: after that it's anyone's guess.
+const STALE: Duration = Duration::from_secs(2 * 3600);
 /// Stop asking when nothing has wanted the weather for this long.
 const IDLE: Duration = Duration::from_secs(180);
 
@@ -38,8 +40,8 @@ impl Now {
 struct State {
     /// The place and unit wanted, and when they last were.
     want: Option<(String, bool, Instant)>,
-    /// What was fetched, for which place and unit.
-    got: Option<(String, bool, Now)>,
+    /// What was fetched, for which place and unit, and when.
+    got: Option<(String, bool, Now, Instant)>,
     /// A position found for a place name.
     found: Option<(String, (f64, f64))>,
     running: bool,
@@ -61,13 +63,15 @@ pub fn now(place: &str, fahrenheit: bool) -> Option<Now> {
     }
     s.got
         .as_ref()
-        .filter(|(p, f, _)| p == place && *f == fahrenheit)
-        .map(|(_, _, n)| n.clone())
+        .filter(|(p, f, _, at)| p == place && *f == fahrenheit && at.elapsed() < STALE)
+        .map(|(_, _, n, _)| n.clone())
 }
 
 fn run() {
     let mut next = Instant::now();
     let mut last_want: Option<(String, bool)> = None;
+    // What went wrong last, as the log has it.
+    let mut said: Option<String> = None;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let Some((place, fahrenheit, at)) = STATE
@@ -95,12 +99,18 @@ fn run() {
                 if let Ok(mut g) = STATE.lock()
                     && let Some(s) = g.as_mut()
                 {
-                    s.got = Some((place, fahrenheit, now));
+                    s.got = Some((place, fahrenheit, now, Instant::now()));
                 }
+                said = None;
                 next = Instant::now() + EVERY;
             }
             Err(e) => {
-                log!("weather: {e:#}");
+                // Offline for a night, it's the same every two minutes.
+                let why = format!("{e:#}");
+                if said.as_ref() != Some(&why) {
+                    log!("weather: {why}");
+                    said = Some(why);
+                }
                 next = Instant::now() + RETRY;
             }
         }

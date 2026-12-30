@@ -307,7 +307,15 @@ struct Conn {
     next_id: u64,
     /// Requests waiting for their answer, by id.
     waiting: Vec<(String, After)>,
+    /// When OBS last said something, and when it was asked whether it's still there since.
+    heard: Instant,
+    asked: Option<Instant>,
 }
+
+/// After this long without a word OBS is asked for one, and given this long to answer: a
+/// computer that lost its power or network never says that the connection is gone.
+const QUIET: Duration = Duration::from_secs(20);
+const GONE: Duration = Duration::from_secs(15);
 
 fn run(rx: Receiver<Cmd>) {
     let mut address: Option<String> = None;
@@ -620,6 +628,8 @@ fn shake_hands(address: &str, typed: Option<&str>, within: Duration) -> anyhow::
         ws,
         next_id: 0,
         waiting: Vec::new(),
+        heard: Instant::now(),
+        asked: None,
     })
 }
 
@@ -736,6 +746,7 @@ impl Conn {
     fn pump(&mut self) -> anyhow::Result<()> {
         self.look()?;
         while let Some(m) = read_json(&mut self.ws)? {
+            (self.heard, self.asked) = (Instant::now(), None);
             let d = &m["d"];
             match m["op"].as_u64() {
                 Some(5) => {
@@ -752,7 +763,14 @@ impl Conn {
                 _ => {}
             }
         }
-        Ok(())
+        match self.asked {
+            Some(at) if at.elapsed() >= GONE => bail!("OBS stopped answering"),
+            None if self.heard.elapsed() >= QUIET => {
+                self.asked = Some(Instant::now());
+                self.request("GetVersion", Json::Null, After::Nothing)
+            }
+            _ => Ok(()),
+        }
     }
 
     fn answered(&mut self, d: &Json) -> anyhow::Result<()> {
@@ -1014,6 +1032,43 @@ mod tests {
             .to_string();
         assert!(asked.elapsed() < Duration::from_secs(5), "{e}");
         e
+    }
+
+    #[test]
+    fn obs_that_went_without_a_word_is_noticed() {
+        let at = server(|s| {
+            let mut ws = tungstenite::accept(s).unwrap();
+            let say = |ws: &mut WebSocket<TcpStream>, op: u8, d: Json| {
+                let text = json!({ "op": op, "d": d }).to_string();
+                ws.send(Message::text(text)).unwrap();
+            };
+            say(&mut ws, 0, json!({}));
+            ws.read().unwrap();
+            say(&mut ws, 2, json!({}));
+            // It answers once, then never again.
+            let m = ws.read().unwrap();
+            let m: Json = serde_json::from_str(m.to_text().unwrap()).unwrap();
+            let id = &m["d"]["requestId"];
+            let d = json!({ "requestId": id, "requestStatus": { "result": true } });
+            say(&mut ws, 7, d);
+            while ws.read().is_ok() {}
+        });
+        let mut c = shake_hands(&format!("ws://{at}"), None, Duration::from_secs(5)).unwrap();
+        let ago = |d: Duration| Instant::now().checked_sub(d).unwrap();
+        c.pump().unwrap();
+        assert!(c.asked.is_none());
+        c.heard = ago(QUIET);
+        let since = Instant::now();
+        c.pump().unwrap();
+        assert!(c.asked.is_some());
+        while c.asked.is_some() && since.elapsed() < Duration::from_secs(5) {
+            c.pump().unwrap();
+        }
+        assert!(c.asked.is_none() && c.waiting.is_empty());
+        c.heard = ago(QUIET);
+        c.pump().unwrap();
+        c.asked = Some(ago(GONE));
+        assert!(c.pump().is_err());
     }
 
     #[test]

@@ -6,10 +6,11 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use windows::Win32::Networking::WinHttp::{
     URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen,
-    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -52,6 +53,11 @@ pub fn get_bytes(url: &str, timeout: Duration, max: usize) -> anyhow::Result<Vec
     Ok(body)
 }
 
+/// Whether `headers` sign someone in.
+fn has_secret(headers: &[(&str, &str)]) -> bool {
+    (headers.iter()).any(|(k, _)| k.eq_ignore_ascii_case("Authorization"))
+}
+
 /// The host part of `url`, for messages.
 fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -59,7 +65,8 @@ fn host_of(url: &str) -> &str {
 }
 
 /// Send `method` to `url` with `headers` (`("Authorization", "Bearer x")`) and `body`, and
-/// return the answer's status and body, refusing a body over `max` bytes.
+/// return the answer's status and body, refusing a body over `max` bytes. One that signs in or
+/// sends something is never passed on to another address: that answer comes back as it is.
 pub fn request(
     method: &str,
     url: &str,
@@ -123,6 +130,15 @@ pub fn request(
             ),
             "opening the request",
         )?;
+        // What's a secret for this host is none of another's business.
+        if has_secret(headers) || body.is_some() {
+            WinHttpSetOption(
+                Some(request.0),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+            )
+            .context("refusing to be sent elsewhere")?;
+        }
         let extra: String = headers
             .iter()
             .map(|(k, v)| format!("{k}: {v}\r\n"))
@@ -176,6 +192,42 @@ pub fn request(
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    #[test]
+    fn a_secret_isnt_passed_on_to_another_address() {
+        // Answers each caller with what `say` makes of the port.
+        let serve = |say: fn(u16) -> String, to: u16| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for mut s in l.incoming().flatten() {
+                    let _ = s.read(&mut [0; 4096]);
+                    let _ = s.write_all(say(to).as_bytes());
+                }
+            });
+            port
+        };
+        let there =
+            |_| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".into();
+        let sends = |to| {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{to}/\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let url = format!("http://127.0.0.1:{}/", serve(sends, serve(there, 0)));
+        let ask = |method, headers: &[_], body| {
+            let limit = Duration::from_secs(10);
+            let got = super::request(method, &url, headers, body, limit, 100);
+            got.unwrap().0
+        };
+        assert_eq!(ask("GET", &[], None), 200);
+        assert_eq!(ask("GET", &[("authorization", "Bearer x")], None), 302);
+        assert_eq!(ask("POST", &[], Some(b"x")), 302);
+    }
+
     #[test]
     fn hosts_for_messages() {
         assert_eq!(super::host_of("https://a.b:8123/api/x?y"), "a.b:8123");

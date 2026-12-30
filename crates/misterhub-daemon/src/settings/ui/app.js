@@ -272,10 +272,27 @@ let leaving = null;
 window.addEventListener('change', (e) => { if (tabbing) leaving = e.target; }, true);
 window.addEventListener('keydown', (e) => {
   putBack = null;
+  // Taken, or given up: what a field shows then is its own doing.
+  if (e.key === 'Enter' || e.key === 'Escape') typedIn = null;
   tabbing = e.key === 'Tab' ? (e.shiftKey ? -1 : 1) : 0;
   if (tabbing) setTimeout(() => { tabbing = 0; leaving = null; });
 }, true);
 window.addEventListener('pointerdown', () => { putBack = null; }, true);
+/** The field with something typed in it that hasn't been taken yet. */
+let typedIn = null;
+window.addEventListener('input', (e) => { typedIn = e.target.matches?.('input:not([type=checkbox], [type=radio], [type=range], [type=color]), textarea') ? e.target : null; }, true);
+window.addEventListener('change', () => { typedIn = null; }, true);
+
+/** Put what was typed in `from` in `to`, drawn in its place by something else than the typing. */
+function keepTyped(from, to) {
+  if (typedIn !== from || from.type !== to.type) return;
+  typedIn = to;
+  if (to.value === from.value) return;
+  to.value = from.value;
+  if (from.selectionStart !== null) to.setSelectionRange(from.selectionStart, from.selectionEnd);
+  // The browser only says it changed when it was typed there.
+  to.addEventListener('blur', () => { if (typedIn === to) to.dispatchEvent(new Event('change', { bubbles: true })); }, { once: true });
+}
 
 /** Draw `root` again with `draw`, keeping the keyboard on the control it's on. */
 function keepFocus(root, draw) {
@@ -299,8 +316,10 @@ function keepFocus(root, draw) {
     if (next) { leaving = null; next.focus(); return; }
   }
   if (!to) { root.tabIndex = -1; to = root; }
+  const typing = typedIn === el && same.includes(to);
+  if (typing) keepTyped(el, to);
   to.focus({ preventScroll: true });
-  putBack = to;
+  if (!typing) putBack = to;
 }
 
 /** Remember where the keyboard is; what's returned puts it back there, even if that part of
@@ -426,14 +445,21 @@ function prune(v) {
       const y = prune(x);
       if (y !== undefined) o[k] = y;
     }
+      // What Home Assistant is sent goes as it was typed: an empty text means something there.
+    const sent = v.home_assistant?.data;
+    if (o.home_assistant && sent && Object.keys(sent).length) o.home_assistant.data = clone(sent);
     return Object.keys(o).length ? o : undefined;
   }
   if (v === '' || v === null || v === undefined || (typeof v === 'number' && Number.isNaN(v))) return undefined;
   return v;
 }
 
+/** Sections that say something by being there, with nothing in them too. */
+const SAY_SO = ['obs', 'streamlabs', 'screensaver'];
+
 function finalDoc() {
   const d = prune(clone(S.doc)) || {};
+  for (const k of SAY_SO) if (S.doc[k] && typeof S.doc[k] === 'object') d[k] ||= {};
   for (const p of d.profiles || []) {
     const own = S.doc.profiles.find((q) => q.name === p.name);
     const base = baseOf(own);
@@ -541,7 +567,7 @@ async function autosaveNow() {
 function undo(back = true) {
   const from = back ? S.undo : S.redo;
   const to = back ? S.redo : S.undo;
-  if (!from.length) return;
+  if (!S.doc || !from.length) return;
   to.push(JSON.stringify(S.doc));
   S.doc = JSON.parse(from.pop());
   S.p = Math.min(S.p, S.doc.profiles.length - 1);
@@ -744,10 +770,21 @@ function busy() {
 
 /** Show the profile the hub went over to, when the person isn't in the middle of something. */
 function followHub() {
-  if (!S.hubProfile || !S.doc || busy()) return;
-  const i = S.doc.profiles.findIndex((p) => p.name === S.hubProfile);
+  if (!S.doc || busy()) return;
+  if (S.panelDue) { S.panelDue = false; renderPanel(); }
+  // The page first: what's being typed belongs to the key on the page that's open.
+  const turned = S.hubPage;
+  S.hubPage = null;
+  if (turned) (S.pageOf ||= {})[turned.profile] = turned.page;
+  const i = S.hubProfile ? S.doc.profiles.findIndex((p) => p.name === S.hubProfile) : -1;
   S.hubProfile = null;
-  if (i >= 0 && i !== S.p) { S.p = i; renderAll(); }
+  if (i >= 0 && i !== S.p) { S.p = i; renderAll(); } else if (turned && P()?.name === turned.profile) renderAll();
+}
+
+/** Draw the panel again for an answer that came by itself: not under a plugin's own settings
+ * page while that's being used, which would start over. */
+function panelLater() {
+  if (document.activeElement?.tagName === 'IFRAME') S.panelDue = true; else renderPanel();
 }
 
 /**
@@ -991,8 +1028,8 @@ function showInput(e) {
   if (e.t === 'page') {
     // The hub turned the page: show that page here too, unless something is being typed.
     S.onHubPage = e.page;
-    if (S.onHub) (S.pageOf ||= {})[S.onHub] = e.page;
-    if (!busy() && P()?.name === S.onHub) renderAll();
+    S.hubPage = S.onHub ? { profile: S.onHub, page: e.page } : null;
+    followHub();
     return;
   }
   if (e.t === 'faders') {
@@ -1051,7 +1088,7 @@ async function loadPlugins() {
     const changed = JSON.stringify(list) !== JSON.stringify(S.plugins);
     S.plugins = list;
     if (changed && S.catalog) loadCatalog();
-    if (changed) { renderStage(); if (['plugins', 'key', 'dial', 'knob'].includes(S.sel.t)) renderPanel(); }
+    if (changed) { renderStage(); if (['plugins', 'key', 'dial', 'knob'].includes(S.sel.t)) panelLater(); }
   } catch { /* keep the last list */ }
 }
 
@@ -1293,7 +1330,10 @@ const pageOpen = (p) => Math.min(S.pageOf?.[p?.name] || 0, pageCount(p) - 1);
 /** The page of the profile being edited. */
 const curPage = () => pageOpen(P());
 /** Open page `n` of the profile being edited. */
-function setCurPage(n) { (S.pageOf ||= {})[P().name] = n; }
+function setCurPage(n) {
+  S.hubPage = null; // chosen here, so a page the hub turned to meanwhile is stale
+  (S.pageOf ||= {})[P().name] = n;
+}
 /** Which of its pages `p` shows when the profile built on it is on page `n`: the same one, or
     its first when it has fewer (as inherit.rs fills them). */
 const pageFor = (p, n) => (n < pageCount(p) ? n : 0);
@@ -2863,6 +2903,7 @@ function turnsPages(p) {
 }
 
 function addPage() {
+  if (pageCount(P()) >= MAX_PAGES) { toast(`A profile can have ${MAX_PAGES} pages at most.`); return; }
   const name = P().name;
   commit(() => {
     const p = P();
@@ -3406,7 +3447,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     }, can.map(([k, label]) => h('option', { value: k, selected: k === a.claude }, label)))));
     kids.push(needsClaude(a.claude) || hint({
       open: S.os === 'windows' ? 'Brings the window the session is in to the front. When a terminal has several tabs, it can’t pick the tab.' : 'Bringing a session’s window to the front works only on Windows for now.',
-      allow: 'The first press shows on the key exactly what Claude asks to do. Press again to allow it. What doesn’t fit on the key has to be answered in Claude Code.',
+      allow: 'The first press shows on the key exactly what Claude asks to do. Press again to allow it. What doesn’t fit on the key, or changes a file, has to be answered in Claude Code.',
       deny: 'One press tells Claude no.',
     }[a.claude]));
   } else if (t === 'home_assistant') {
@@ -5276,6 +5317,15 @@ async function checkUpdate() {
 async function installUpdate() {
   const v = S.update?.version;
   if (!v) return;
+  // The window closes for the update: nothing may be left behind.
+  if (S.doc) await saveWaiting();
+  if (dirty()) {
+    const ok = await modal({
+      title: 'Update without your last changes?', text: 'Your last changes aren’t saved, and will be lost.',
+      buttons: [{ label: 'Keep editing', value: false }, { label: 'Update now', value: true, kind: 'primary' }],
+    });
+    if (!ok) return;
+  }
   try {
     await MH.call('updateInstall');
     setNotice('update', null);
@@ -5396,6 +5446,11 @@ function signInSection(service, onOff, { idLabel, idName, placeholder, page, pag
           renderPanel();
           got = await MH.call('twitchWait');
         } else got = await MH.call('discordSignIn', args);
+        if (!current()) {
+          // Allowed after all, once it was called off here.
+          if (!S.signing[service]) await MH.call(`${service}SignOut`, args);
+          return;
+        }
         S.who[service] = got || '';
         S.discordAsked = false;
         toast(`Signed in to ${name}.`);
@@ -5619,7 +5674,7 @@ function claudeSection() {
       h('div', { class: 'row' }, h('div', { class: 'grow' }, h('strong', null, 'Connected')), button('Disconnect', disconnect)),
       c.off ? hint('Claude Code’s settings have all hooks switched off (disableAllHooks), so it tells MisterHUB nothing.', true) : null,
       toggle('Answer Claude from the hub', S.doc.claude.answer === true, (now) => commit((d) => { setOrDel(d.claude, 'answer', now || undefined); }, { panel: true })),
-      hint('Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Claude Code asks in its own window as well, and whichever is answered first counts.'),
+      hint('Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Changes to files, and what doesn’t fit on the key, are only allowed in Claude Code. It asks in its own window as well, and whichever is answered first counts.'),
       about);
   }
   if (!c.found && c.connected == null) return section(title, hint('Claude Code isn’t on this computer, or was never opened.'), about);
@@ -5888,9 +5943,11 @@ function backupSection() {
 }
 
 async function restoreBackup(b) {
+  await saveWaiting();
   const ok = await modal({
     title: 'Put this backup back?',
     text: `The config goes back to how it was on ${new Date(b.when).toLocaleString()}. The way it is now is kept as a backup too, so this can be undone the same way.`,
+    list: dirty() ? ['Your last changes aren’t saved, and will be lost.'] : null,
     buttons: [{ label: 'Cancel', value: false }, { label: 'Put back', value: true, kind: 'primary' }],
   });
   if (!ok) return;
@@ -6208,7 +6265,8 @@ async function catalogPlugin(e) {
     ],
   });
   if (!ok) return;
-  const r = await fetched(fresh ? `Adding ${e.name}` : `Updating ${e.name}`, `Couldn’t add ${e.name}`, () => MH.call('catalogAdd', { uuid: e.uuid, sha256: e.sha256 }));
+  const r = await fetched(fresh ? `Adding ${e.name}` : `Updating ${e.name}`, `Couldn’t add ${e.name}`, () => MH.call('catalogAdd', { uuid: e.uuid, sha256: e.sha256 }),
+    () => MH.call('catalogCancel').catch(() => {}));
   if (!r) return;
   toast(r.queued ? `Adding ${e.name}…` : `Added ${e.name}.`);
   await loadPlugins();
@@ -6253,7 +6311,8 @@ function renameProfile(from, to) {
     d.profiles[S.p].name = to;
     if (d.profile === from) d.profile = to;
     for (const q of d.profiles) if (q.base === from) q.base = to;
-    walk(d.profiles, (o) => { if (o.profile === from && typeof o.profile === 'string') o.profile = to; });
+    // Your saved actions too.
+    walk([d.profiles, d.library?.actions], (o) => { if (o.profile === from && typeof o.profile === 'string') o.profile = to; });
   }, { panel: true });
 }
 
@@ -6450,18 +6509,21 @@ async function deleteProfile() {
   commit((d) => {
     for (const [j, b] of builtOn) d.profiles[j] = b;
     const name = d.profiles[S.p].name;
+    const hadOne = new Set((d.library?.actions || []).filter((a) => JSON.stringify(a).includes(JSON.stringify({ profile: name }).slice(1, -1))));
     d.profiles.splice(S.p, 1);
     if (d.profile === name) delete d.profile;
-    walk(d.profiles, (o, parent, key) => {
+    walk([d.profiles, d.library?.actions], (o, parent, key) => {
       if (o.profile === name && parent) {
         // A direction of a two-way turn goes with its turn.
         if (key === 'clockwise' || key === 'anticlockwise') o.__drop = true;
         else delete parent[key];
       }
     });
-    walk(d.profiles, (o) => {
+    walk([d.profiles, d.library?.actions], (o) => {
       if (o.turn && (o.turn.clockwise?.__drop || o.turn.anticlockwise?.__drop)) delete o.turn;
     });
+    // A saved action that did nothing else goes with it.
+    if (d.library?.actions) d.library.actions = d.library.actions.filter((a) => !hadOne.has(a) || ['action', 'press', 'turn', 'hold', 'double'].some((k) => a[k]));
     S.p = Math.max(0, S.p - 1);
   }, { panel: true });
   S.sel = { t: 'none' };
@@ -6484,6 +6546,8 @@ async function importProfiles(call, args = {}) {
   }
   if (!r) return;
   const added = r.profiles || [];
+  // Its pictures go again if it isn't added, and only then do its plugins get their settings.
+  const done = (keep) => MH.call('importDone', { keep, settings: keep ? r.pluginSettings || [] : [] });
   // A file can come from anyone: what could change the PC or run commands is shown first.
   const danger = (r.review || []).filter((x) => x.level === 'danger');
   if (added.length && r.review?.length) {
@@ -6495,9 +6559,15 @@ async function importProfiles(call, args = {}) {
         danger.length ? h('p', { class: 'review-warn' }, `${danger.length === 1 ? 'One thing' : `${danger.length} things`} here could change your PC or run commands. Add it only if you trust whoever shared it.`) : null),
       buttons: [{ label: 'Cancel', value: false }, { label: danger.length ? 'Add anyway' : 'Add profile', value: true, kind: danger.length ? 'danger' : 'primary' }],
     });
-    if (!ok) return;
+    if (!ok) { done(false).catch(() => {}); return; }
   }
   if (added.length) {
+    try {
+      await done(true);
+    } catch (e) {
+      await modal({ title: 'Couldn’t import', text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
+      return;
+    }
     commit((d) => {
       d.profiles.push(...added);
       for (const q of added) if (q.base && !d.profiles.some((x) => x.name === q.base && x !== q)) delete q.base;
@@ -6612,7 +6682,7 @@ function modal({ title, text, list, buttons, input, body, wide, must = false }) 
 /** What `ask` gets, which may take a while: a dialog says so meanwhile. When it goes wrong it
  * says why and offers to try again. Null when the person gave up on it, or went on to something
  * else. */
-async function fetched(title, failed, ask) {
+async function fetched(title, failed, ask, giveUp = null) {
   for (;;) {
     const asked = ask().then((got) => ({ got }), (e) => ({ why: String(e.message || e) }));
     // What comes at once needs no dialog.
@@ -6624,7 +6694,7 @@ async function fetched(title, failed, ask) {
         title, body: (done) => { close = done; return h('p', { class: 'loading', role: 'status' }, 'Loading…'); }, buttons: [{ label: 'Cancel', value: 'left' }],
       });
       r = await Promise.race([asked, left]);
-      if (r === 'left') return null;
+      if (r === 'left') { giveUp?.(); return null; }
       close();
     }
     if (!r.why) return r.got;
@@ -6889,6 +6959,20 @@ async function reloadFromFile() {
 }
 
 async function requestClose() {
+  try {
+    await askToClose();
+  } catch (e) {
+    // Whatever went wrong in here, the window can be closed.
+    console.warn(e);
+    const v = await modal({
+      title: 'Close without your last changes?', must: true, text: 'Your last changes aren’t saved.',
+      buttons: [{ label: 'Keep editing', value: null, kind: 'primary' }, { label: 'Close without them', value: 'discard' }],
+    });
+    if (v === 'discard') MH.send('close');
+  }
+}
+
+async function askToClose() {
   if (dialog?.must) { toast('Answer this first: it’s about changes that aren’t saved.'); return; }
   // Any other dialog goes with the window.
   dialog?.close();
@@ -6947,10 +7031,27 @@ async function load() {
   S.defaultConfig = r.defaultConfig !== false;
   S.systemLanguage = r.systemLanguage || 'en';
   S.languages = r.languages || [];
-  if (r.syntaxError) { S.doc = null; await syncLanguage(); renderFatal(r.syntaxError); return; }
+  /** The file can't be shown: nothing here may write over it. */
+  const unreadable = async (why) => {
+    S.doc = null;
+    S.undo = [];
+    S.redo = [];
+    clearTimeout(S.autoTimer);
+    S.autoTimer = null;
+    await syncLanguage();
+    renderFatal(why);
+  };
+  if (r.syntaxError) { await unreadable(r.syntaxError); return; }
   S.doc = r.config || {};
-  if (!Array.isArray(S.doc.profiles) || !S.doc.profiles.length) S.doc.profiles = [{ name: 'Default' }];
-  S.saved = JSON.stringify(finalDoc());
+  try {
+    if (S.doc.profiles !== undefined && !Array.isArray(S.doc.profiles)) throw new Error('profiles: [[profiles]]');
+    if (!S.doc.profiles?.length) S.doc.profiles = [{ name: 'Default' }];
+    S.saved = JSON.stringify(finalDoc());
+  } catch (e) {
+    // Read as TOML, but with a list where a table goes, or the like.
+    await unreadable(r.problem || e.message);
+    return;
+  }
   // Before anything is said: the news at the top is written once.
   await syncLanguage();
   S.savedNote = '';
@@ -6973,7 +7074,12 @@ async function load() {
   }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   loadApps();
-  renderAll();
+  try {
+    renderAll();
+  } catch (e) {
+    if (!r.problem) throw e;
+    await unreadable(r.problem);
+  }
 }
 
 /** How many polls in a row a module may be missing before the board says it's gone: a busy

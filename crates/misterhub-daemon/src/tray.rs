@@ -239,6 +239,9 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
             if pin.is_checked() != st.pinned {
                 pin.set_checked(st.pinned);
             }
+            if follow.is_checked() != st.follow {
+                follow.set_checked(st.follow);
+            }
             if st.lights != lit {
                 lit = st.lights;
                 for (t, item) in &switch {

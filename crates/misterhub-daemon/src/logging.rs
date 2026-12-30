@@ -8,7 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static FILE: Mutex<Option<File>> = Mutex::new(None);
+static FILE: Mutex<Option<Log>> = Mutex::new(None);
+
+/// A log over this is moved to `<name>.old`.
+const MOST: u64 = 1 << 20;
+
+struct Log {
+    file: File,
+    path: PathBuf,
+    /// How long it is, for the program that moves it when it's too long.
+    size: Option<u64>,
+}
 /// Whether lines also go to stdout.
 static STDOUT: AtomicBool = AtomicBool::new(true);
 
@@ -33,19 +43,45 @@ pub fn default_path() -> Option<PathBuf> {
     Some(path)
 }
 
-/// Start appending to `path`. With `rotate`, a log over 1 MiB is moved to `<name>.old` first:
-/// only the service does that, as a Settings window or helper moving it would leave the
+/// Start appending to `path`. With `rotate`, a log over 1 MiB is moved to `<name>.old`, now and
+/// whenever it gets there: only the service does that, as a Settings window or helper moving it would leave the
 /// running service writing into the moved file.
 pub fn init(path: &Path, rotate: bool) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    if rotate && std::fs::metadata(path).is_ok_and(|m| m.len() > 1 << 20) {
+    if rotate && std::fs::metadata(path).is_ok_and(|m| m.len() > MOST) {
         let _ = std::fs::rename(path, path.with_extension("log.old"));
     }
-    let f = OpenOptions::new().create(true).append(true).open(path)?;
-    *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    let file = append_to(path)?;
+    let size = rotate.then(|| file.metadata().map_or(0, |m| m.len()));
+    *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Log {
+        file,
+        path: path.to_owned(),
+        size,
+    });
     Ok(())
+}
+
+fn append_to(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+impl Log {
+    fn line(&mut self, line: &str) {
+        let _ = self.file.write_all(line.as_bytes());
+        let Some(size) = &mut self.size else { return };
+        *size += line.len() as u64;
+        if *size <= MOST {
+            return;
+        }
+        // Whether it can be moved or not: next time it's tried is after as much again.
+        *size = 0;
+        let _ = std::fs::rename(&self.path, self.path.with_extension("log.old"));
+        if let Ok(f) = append_to(&self.path) {
+            self.file = f;
+        }
+    }
 }
 
 pub fn write(line: &str) {
@@ -55,7 +91,7 @@ pub fn write(line: &str) {
         let _ = writeln!(std::io::stdout(), "{t} {line}");
     }
     if let Some(f) = FILE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let _ = writeln!(f, "{t} {line}");
+        f.line(&format!("{t} {line}\n"));
     }
 }
 

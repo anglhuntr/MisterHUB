@@ -139,6 +139,7 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
@@ -159,8 +160,11 @@ mod imp {
         close: Atom,
     }
 
-    /// The connection to the X server, made once; `None` without one (Wayland, no display).
-    static X: Mutex<Option<Option<X>>> = Mutex::new(None);
+    /// The connection to the X server, `None` without one (Wayland, no display), and when it was
+    /// last tried.
+    static X: Mutex<(Option<X>, Option<Instant>)> = Mutex::new((None, None));
+    /// How often it's tried: the desktop may start after MisterHUB does, or anew.
+    const AGAIN: Duration = Duration::from_secs(15);
 
     fn connect() -> Option<X> {
         let (conn, screen) = x11rb::connect(None).ok()?;
@@ -181,11 +185,20 @@ mod imp {
     }
 
     fn with_x<T>(f: impl FnOnce(&X) -> Option<T>) -> Option<T> {
-        let mut x = X.lock().unwrap_or_else(|e| e.into_inner());
-        if x.is_none() {
-            *x = Some(connect());
+        let mut g = X.lock().unwrap_or_else(|e| e.into_inner());
+        let (x, tried) = &mut *g;
+        // Any question does to see that there's still someone to answer.
+        if (x.as_ref()).is_some_and(|x| {
+            let asked = x.conn.get_input_focus().ok();
+            asked.and_then(|c| c.reply().ok()).is_none()
+        }) {
+            *x = None;
         }
-        f(x.as_ref()?.as_ref()?)
+        if x.is_none() && tried.is_none_or(|t| t.elapsed() >= AGAIN) {
+            *tried = Some(Instant::now());
+            *x = connect();
+        }
+        f(x.as_ref()?)
     }
 
     fn windows_of(x: &X, window: XWindow, prop: Atom) -> Vec<XWindow> {
@@ -303,7 +316,31 @@ pub fn open_windows() -> Vec<Window> {
 /// The programs this one was started by, and the window of their terminal. Not looked for on
 /// macOS or Linux yet.
 pub fn started_by() -> (Vec<crate::claude::Program>, Option<u64>) {
-    (Vec::new(), None)
+    // Claude Code runs the hook itself, with nothing in between: anything else is left out, as a
+    // shell that's gone in a moment would look like a session that ended.
+    let pid = std::os::unix::process::parent_id();
+    let exe = process_name(pid).filter(|n| matches!(n.as_str(), "claude" | "node"));
+    let under = exe.map(|exe| crate::claude::Program { pid, exe });
+    (under.into_iter().collect(), None)
+}
+
+/// The name process `pid` goes by, if it runs: what it was started as, where [`exe_name`] is the
+/// file that is.
+#[cfg(not(target_os = "macos"))]
+pub fn process_name(pid: u32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim_end().to_owned())
+}
+
+/// The name process `pid` goes by, if it runs.
+#[cfg(target_os = "macos")]
+pub fn process_name(pid: u32) -> Option<String> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    let mut buf = [0u8; 256];
+    // SAFETY: it writes no more than the size it's given.
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+    Some(String::from_utf8_lossy(&buf[..n.min(buf.len())]).into_owned())
 }
 
 /// Bring a Claude Code session's window to the front. Not done on macOS or Linux yet.

@@ -46,10 +46,17 @@ fn all() -> std::io::Result<BTreeMap<String, String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         r => r?,
     };
-    Ok(unprotect(&read)
+    let open = unprotect(&read)
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default())
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    Ok(open.unwrap_or_else(|| {
+        // The next save would replace it. It may be good again: back on the PC it's from.
+        let kept = p.with_extension("old");
+        if !kept.exists() {
+            let _ = crate::desktop::write_private(&kept, &read);
+        }
+        BTreeMap::new()
+    }))
 }
 
 /// Try a few times: on Windows another program (a virus scanner, or MisterHUB's other window) may
@@ -87,8 +94,14 @@ pub fn unseal(sealed: &str) -> Option<String> {
 
 /// The secret saved under `name`, if any.
 pub fn get(name: &str) -> Option<String> {
+    read(name).ok()?
+}
+
+/// As [`get`], telling none saved from not being able to read them just now.
+pub fn read(name: &str) -> anyhow::Result<Option<String>> {
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    all().ok()?.remove(name).filter(|s| !s.is_empty())
+    let mut all = all().context("reading the saved passwords")?;
+    Ok(all.remove(name).filter(|s| !s.is_empty()))
 }
 
 /// Save `value` under `name`, or forget it (`None` or empty).

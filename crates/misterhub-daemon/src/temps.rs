@@ -153,8 +153,7 @@ impl Smi {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let out = cmd.output();
-        match out {
+        match output_within(cmd, SMI_LIMIT) {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
                 .lines()
                 .next()
@@ -168,10 +167,66 @@ impl Smi {
     }
 }
 
+/// How long nvidia-smi gets: a driver in trouble can keep it from ever ending.
+const SMI_LIMIT: Duration = Duration::from_secs(4);
+
+/// What `cmd` prints, unless it takes longer than `limit`: then it's ended. Only for a program
+/// that says little, as nothing is read until it's done.
+fn output_within(
+    mut cmd: std::process::Command,
+    limit: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let since = Instant::now();
+    while child.try_wait()?.is_none() {
+        if since.elapsed() > limit {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_program_that_hangs_is_ended() {
+        #[cfg(windows)]
+        let (mut slow, mut quick) = (
+            std::process::Command::new("ping"),
+            std::process::Command::new("cmd"),
+        );
+        #[cfg(windows)]
+        {
+            slow.args(["-n", "30", "127.0.0.1"]);
+            quick.args(["/d", "/c", "echo 41"]);
+        }
+        #[cfg(unix)]
+        let (mut slow, mut quick) = (
+            std::process::Command::new("sleep"),
+            std::process::Command::new("echo"),
+        );
+        #[cfg(unix)]
+        {
+            slow.arg("30");
+            quick.arg("41");
+        }
+        let since = Instant::now();
+        let out = output_within(slow, Duration::from_millis(200)).unwrap();
+        assert!(!out.status.success() && since.elapsed() < Duration::from_secs(5));
+        let out = output_within(quick, Duration::from_secs(10)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "41");
+    }
 
     #[test]
     fn picks_the_package_and_core_sensors() {

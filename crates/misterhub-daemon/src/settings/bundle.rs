@@ -16,6 +16,8 @@ const INDEX: &str = "misterhub-profiles.json";
 /// The kinds of picture a key, screen or scene can show.
 const PICTURE_TYPES: &[&str] = &["png", "jpg", "jpeg", "gif"];
 const MAX_PICTURE: u64 = 16 << 20;
+/// All the pictures together.
+const MAX_ALL: u64 = 64 << 20;
 /// More pictures than any real set of profiles has.
 const MAX_PICTURES: usize = 2000;
 
@@ -242,6 +244,7 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
         .unwrap_or("Imported")
         .to_owned();
     let mut outside = 0;
+    let mut total = 0;
     for p in &mut profiles {
         // Switches between the profiles follow their new names.
         rename_switches(p, &renamed);
@@ -274,6 +277,10 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
                 (&mut entry).take(MAX_PICTURE + 1).read_to_end(&mut bytes)?;
                 if bytes.len() as u64 > MAX_PICTURE {
                     bail!("{inside} is too big");
+                }
+                total += bytes.len() as u64;
+                if total > MAX_ALL {
+                    bail!("the pictures come to over {} MB", MAX_ALL >> 20);
                 }
                 if !is_picture(&inside, &bytes) {
                     bail!("it isn't a picture MisterHUB can show");
