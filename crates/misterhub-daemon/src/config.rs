@@ -352,7 +352,7 @@ pub struct Light {
 }
 
 impl Light {
-    fn or(self, other: Light) -> Light {
+    pub fn or(self, other: Light) -> Light {
         Light {
             effect: self.effect.or(other.effect),
             color: self.color.or(other.color),
@@ -371,6 +371,10 @@ pub enum LedModule {
     Base,
     Knobs,
     Sliders,
+}
+
+impl LedModule {
+    pub const ALL: [Self; 3] = [Self::Base, Self::Knobs, Self::Sliders];
 }
 
 impl Lighting {
@@ -599,6 +603,10 @@ pub struct KeyBinding {
     /// How the picture sits on the key: filling it (cut to fit), or whole inside it.
     #[serde(default)]
     pub image_fit: ImageFit,
+    /// An app to watch, by its name or program: the key has a green dot while it's open.
+    pub running: Option<String>,
+    /// `false` leaves out the dot a key for OBS has while what it does is on.
+    pub dot: Option<bool>,
     /// Other looks, each while its condition holds: the first that holds wins.
     #[serde(default)]
     pub looks: Vec<KeyLook>,
@@ -1128,9 +1136,166 @@ pub enum Action {
     /// "light.desk" }`, with any extra `data = { brightness_pct = 50 }`.
     HomeAssistant(HaCall),
     /// Tell OBS to do something: `obs = "record"`, `"stream"`, `"pause"` (the recording),
-    /// `"replay"` (save the replay buffer), `"virtualcam"`; `obs = { scene = "Gaming" }`;
-    /// `obs = { mute = "Mic/Aux" }`.
+    /// `"replay"` (save the replay buffer), `"virtualcam"`, `"replay_buffer"`, `"studio_mode"`,
+    /// `"transition"`; `obs = { scene = "Gaming" }`; `obs = { mute = "Mic/Aux" }`; see [`ObsDo`]
+    /// for the others.
     Obs(ObsDo),
+    /// Close an app: `close = "spotify"` closes its windows as their close buttons do, so it can
+    /// ask about unsaved work; `close = "app_in_front"` the window in front; `close = { app =
+    /// "spotify", force = true }` ends it there and then, unsaved work and all.
+    Close(CloseApp),
+    /// Play a sound file: `sound = "sounds/ding.mp3"`, or `{ file = "...", volume = 50 }`; a
+    /// random one with `{ folder = "sounds" }`. `sound = "stop"` stops all of them.
+    Sound(Sound),
+    /// Light the LEDs another way: `lighting = { effect = "breathing", color = "#FF0000" }`,
+    /// with `brightness` and `lights` if wanted. The same again puts the profile's lighting
+    /// back, as do `lighting = "profile"` and switching profiles.
+    Lighting(SetLighting),
+}
+
+/// See [`Action::Close`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum CloseApp {
+    Named(String),
+    How(CloseHow),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseHow {
+    pub app: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+impl CloseApp {
+    pub const IN_FRONT: &str = "app_in_front";
+
+    /// The app's name, or `None` for the one in front.
+    pub fn app(&self) -> Option<&str> {
+        let name = match self {
+            CloseApp::Named(n) => n,
+            CloseApp::How(h) => &h.app,
+        };
+        (name != Self::IN_FRONT).then_some(name.as_str())
+    }
+
+    pub fn force(&self) -> bool {
+        matches!(self, CloseApp::How(h) if h.force)
+    }
+}
+
+/// See [`Action::Sound`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Sound {
+    Do(SoundDo),
+    File(PathBuf),
+    Play(PlaySound),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundDo {
+    /// Stop every sound MisterHUB is playing.
+    Stop,
+}
+
+/// A sound to play: exactly one of `file` and `folder`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaySound {
+    pub file: Option<PathBuf>,
+    pub folder: Option<PathBuf>,
+    /// 0..=100, of the computer's own volume.
+    #[serde(default = "full_volume")]
+    pub volume: u8,
+    #[serde(default)]
+    pub again: Again,
+}
+
+impl PlaySound {
+    /// `file`, played with everything as it is when left out.
+    pub fn of(file: &Path) -> Self {
+        Self {
+            file: Some(file.to_owned()),
+            folder: None,
+            volume: full_volume(),
+            again: Again::default(),
+        }
+    }
+}
+
+fn full_volume() -> u8 {
+    100
+}
+
+/// What a press does while the same sound still plays.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Again {
+    #[default]
+    Stop,
+    Restart,
+    Overlap,
+}
+
+/// See [`Action::Lighting`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum SetLighting {
+    Do(LightingDo),
+    Set(LightSet),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightingDo {
+    /// Back to the profile's own lighting.
+    Profile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightSet {
+    pub effect: Option<LedEffect>,
+    pub color: Option<Color>,
+    /// 0..=100.
+    pub brightness: Option<u8>,
+    #[serde(default)]
+    pub lights: Lights,
+}
+
+/// Lighting set from a key, over the profile's, for each kind of LED module.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LightingOver([Option<Light>; 3]);
+
+impl LightingOver {
+    pub fn press(&mut self, set: &SetLighting) {
+        let s = match set {
+            SetLighting::Do(LightingDo::Profile) => {
+                *self = Self::default();
+                return;
+            }
+            SetLighting::Set(s) => s,
+        };
+        let light = Light {
+            // A colour on its own is a steady one, whatever effect the profile has.
+            effect: s.effect.or(s.color.map(|_| LedEffect::Static)),
+            color: s.color,
+            brightness: s.brightness,
+        };
+        let covered = || LedModule::ALL.into_iter().filter(|m| s.lights.covers(*m));
+        let on = covered().all(|m| self.0[m as usize] == Some(light));
+        for m in covered() {
+            self.0[m as usize] = (!on).then_some(light);
+        }
+    }
+
+    pub fn get(&self, m: LedModule) -> Option<Light> {
+        self.0[m as usize]
+    }
 }
 
 /// A MIDI message: see [`Action::Midi`]. Exactly one of `note`, `cc` and `program`.
@@ -1186,8 +1351,86 @@ pub enum HaValue {
 #[serde(untagged)]
 pub enum ObsDo {
     Verb(ObsVerb),
-    Scene { scene: String },
-    Mute { mute: String },
+    // These two before `Scene`, which has part of what they do.
+    Filter(ObsFilter),
+    Source(ObsSource),
+    Scene {
+        scene: String,
+    },
+    Mute {
+        mute: String,
+    },
+    /// Studio mode's preview.
+    Preview {
+        preview: String,
+    },
+    Transition(ObsTransition),
+}
+
+/// `{ source = "Webcam" }`: show or hide a source, in `scene` or else the one on air.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsSource {
+    pub source: String,
+    pub scene: Option<String>,
+    /// Always show it (or always hide it), rather than the other way each time.
+    pub show: Option<bool>,
+}
+
+/// `{ filter = "Blur", source = "Webcam" }`: turn a source's filter on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsFilter {
+    pub filter: String,
+    pub source: String,
+    /// Always on (or always off), rather than the other way each time.
+    pub on: Option<bool>,
+}
+
+/// `{ transition = "Fade", duration = 300 }`: the transition between scenes from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsTransition {
+    pub transition: String,
+    /// In milliseconds.
+    pub duration: Option<u32>,
+}
+
+impl ObsDo {
+    fn check(&self) -> Result<(), String> {
+        let named = match self {
+            ObsDo::Verb(_) => true,
+            ObsDo::Scene { scene: n } | ObsDo::Mute { mute: n } | ObsDo::Preview { preview: n } => {
+                !n.trim().is_empty()
+            }
+            ObsDo::Source(s) => {
+                !s.source.trim().is_empty() && s.scene.as_ref().is_none_or(|n| !n.trim().is_empty())
+            }
+            ObsDo::Filter(f) => !f.filter.trim().is_empty() && !f.source.trim().is_empty(),
+            ObsDo::Transition(t) => {
+                if t.duration.is_some_and(|d| !(50..=20_000).contains(&d)) {
+                    return Err("OBS: a transition takes 50 to 20000 milliseconds".into());
+                }
+                !t.transition.trim().is_empty()
+            }
+        };
+        if named {
+            Ok(())
+        } else {
+            Err("OBS: name the scene, source, filter or transition".into())
+        }
+    }
+
+    /// Whether what it turns on is worth a warning colour: the audience sees or hears it (or
+    /// doesn't hear what they should).
+    pub fn is_live(&self) -> bool {
+        matches!(
+            self,
+            ObsDo::Verb(ObsVerb::Record | ObsVerb::Stream | ObsVerb::Pause)
+                | ObsDo::Scene { .. }
+                | ObsDo::Mute { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1203,6 +1446,12 @@ pub enum ObsVerb {
     Replay,
     /// Start or stop the virtual camera.
     Virtualcam,
+    /// Start or stop the replay buffer.
+    ReplayBuffer,
+    /// Turn studio mode on or off.
+    StudioMode,
+    /// Studio mode: put the preview on air.
+    Transition,
 }
 
 /// Keys for one app, wherever it is: see [`Action::AppKeys`].
@@ -1642,6 +1891,10 @@ impl Config {
                             k.key
                         )));
                     }
+                    if let Some(app) = &k.running {
+                        crate::apps::check(app)
+                            .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
+                    }
                     if let Some(i) = k.looks.iter().position(|l| l.when == When::Always) {
                         bail!(ctx(format!(
                             "key {}: look {} is for \"always\"; set that on the key itself",
@@ -1872,10 +2125,27 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
                 ));
             }
         }
-        Action::Obs(ObsDo::Scene { scene: name } | ObsDo::Mute { mute: name })
-            if name.trim().is_empty() =>
-        {
-            return Err("OBS: name the scene or source".into());
+        Action::Obs(what) => what.check()?,
+        Action::Close(c) => {
+            if let Some(app) = c.app() {
+                crate::apps::check(app)?;
+            }
+        }
+        Action::Sound(Sound::Play(s)) => {
+            if s.file.is_some() == s.folder.is_some() {
+                return Err("sound: give either a file or a folder".into());
+            }
+            if s.volume > 100 {
+                return Err(format!("sound: volume {} is over 100", s.volume));
+            }
+        }
+        Action::Lighting(SetLighting::Set(s)) => {
+            if s.effect.is_none() && s.color.is_none() && s.brightness.is_none() {
+                return Err("lighting: give an effect, a color or a brightness".into());
+            }
+            if let Some(b) = s.brightness.filter(|&b| b > 100) {
+                return Err(format!("lighting brightness {b} is over 100"));
+            }
         }
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
@@ -2025,6 +2295,98 @@ mod tests {
         assert!(cfg.profiles.len() >= 2);
         assert_eq!(cfg.start_profile(), 0);
         assert_eq!(cfg.orientation, Orientation::Horizontal);
+    }
+
+    #[test]
+    fn closing_sounds_and_lighting() {
+        let action = |a: &str| {
+            let text =
+                format!("[[profiles]]\nname = \"a\"\n[[profiles.keys]]\nkey = 0\naction = {a}\n");
+            Config::parse(&text).map(|mut c| c.profiles.remove(0).keys.remove(0).action.unwrap())
+        };
+        let close = |a: &str| match action(a).unwrap() {
+            Action::Close(c) => (c.app().map(str::to_owned), c.force()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(close(r#"{ close = "app_in_front" }"#), (None, false));
+        assert_eq!(
+            close(r#"{ close = "Visual Studio Code" }"#),
+            (Some("Visual Studio Code".into()), false)
+        );
+        assert_eq!(
+            close(r#"{ close = { app = "spotify", force = true } }"#),
+            (Some("spotify".into()), true)
+        );
+        assert!(action(r#"{ close = "" }"#).is_err());
+        assert!(action(r#"{ close = 'C:\x\y.exe' }"#).is_err());
+
+        assert_eq!(
+            action(r#"{ sound = "stop" }"#).unwrap(),
+            Action::Sound(Sound::Do(SoundDo::Stop))
+        );
+        assert_eq!(
+            action(r#"{ sound = "a.mp3" }"#).unwrap(),
+            Action::Sound(Sound::File("a.mp3".into()))
+        );
+        assert_eq!(
+            action(r#"{ sound = { folder = "x", volume = 40, again = "overlap" } }"#).unwrap(),
+            Action::Sound(Sound::Play(PlaySound {
+                file: None,
+                folder: Some("x".into()),
+                volume: 40,
+                again: Again::Overlap,
+            }))
+        );
+        assert!(action(r#"{ sound = { volume = 40 } }"#).is_err());
+        assert!(action(r#"{ sound = { file = "a.mp3", folder = "x" } }"#).is_err());
+        assert!(action(r#"{ sound = { file = "a.mp3", volume = 101 } }"#).is_err());
+
+        assert_eq!(
+            action(r#"{ lighting = "profile" }"#).unwrap(),
+            Action::Lighting(SetLighting::Do(LightingDo::Profile))
+        );
+        assert!(action(r##"{ lighting = { color = "#FF0000", lights = "knobs" } }"##).is_ok());
+        assert!(action(r#"{ lighting = { lights = "knobs" } }"#).is_err());
+        assert!(action(r#"{ lighting = { brightness = 101 } }"#).is_err());
+    }
+
+    #[test]
+    fn a_lighting_key_goes_over_the_profile_and_back() {
+        let red = LightSet {
+            effect: None,
+            color: Some(Color([255, 0, 0])),
+            brightness: None,
+            lights: Lights::Knobs,
+        };
+        let mut over = LightingOver::default();
+        over.press(&SetLighting::Set(red));
+        assert_eq!(over.get(LedModule::Base), None);
+        let knobs = over.get(LedModule::Knobs).unwrap();
+        assert_eq!(knobs.effect, Some(LedEffect::Static));
+        // Something else for every module takes over from it.
+        let wave = LightSet {
+            effect: Some(LedEffect::Wave),
+            color: None,
+            brightness: Some(50),
+            lights: Lights::All,
+        };
+        over.press(&SetLighting::Set(wave));
+        for m in LedModule::ALL {
+            assert_eq!(over.get(m).unwrap().effect, Some(LedEffect::Wave));
+        }
+        // With the knobs red and the rest waving, the wave key isn't "on": it takes the knobs
+        // back rather than turning off.
+        over.press(&SetLighting::Set(red));
+        over.press(&SetLighting::Set(wave));
+        assert_eq!(
+            over.get(LedModule::Knobs).unwrap().effect,
+            Some(LedEffect::Wave)
+        );
+        over.press(&SetLighting::Set(wave));
+        assert_eq!(over, LightingOver::default());
+        over.press(&SetLighting::Set(red));
+        over.press(&SetLighting::Do(LightingDo::Profile));
+        assert_eq!(over, LightingOver::default());
     }
 
     #[test]
@@ -2235,6 +2597,36 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn obs_sources_filters_and_transitions() {
+        let key = |action: &str| {
+            Config::parse(&format!(
+                "[[profiles]]\nname = \"a\"\nkeys = [{{ key = 0, dot = false, action = {{ obs = {action} }} }}]"
+            ))
+        };
+        for good in [
+            r#""replay_buffer""#,
+            r#""studio_mode""#,
+            r#""transition""#,
+            r#"{ source = "Webcam" }"#,
+            r#"{ source = "Webcam", scene = "Desk", show = true }"#,
+            r#"{ filter = "Blur", source = "Webcam", on = false }"#,
+            r#"{ preview = "Desk" }"#,
+            r#"{ transition = "Fade", duration = 300 }"#,
+        ] {
+            assert!(key(good).is_ok(), "{good}: {:?}", key(good).err());
+        }
+        for bad in [
+            r#"{ source = " " }"#,
+            r#"{ source = "Webcam", scene = "" }"#,
+            r#"{ source = "Webcam", shwo = true }"#,
+            r#"{ filter = "Blur" }"#,
+            r#"{ transition = "Fade", duration = 10 }"#,
+        ] {
+            assert!(key(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

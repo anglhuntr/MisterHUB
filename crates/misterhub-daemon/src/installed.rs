@@ -57,6 +57,11 @@ pub fn list() -> Arc<Vec<App>> {
     cache().apps.clone()
 }
 
+/// The apps found by the last look, without waiting for one: none before the first.
+pub fn known() -> Arc<Vec<App>> {
+    cache().apps.clone()
+}
+
 /// Look for apps installed or removed since, without holding anything up: at start and on a
 /// config reload. If the list changed, icons are read again when next drawn.
 pub fn refresh_in_background() {

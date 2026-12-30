@@ -408,10 +408,29 @@ impl State {
                 };
                 let scenes = crate::obs::ask(at, "GetSceneList", Json::Null)?;
                 let inputs = crate::obs::ask(at, "GetInputList", Json::Null)?;
+                let transitions = crate::obs::ask(at, "GetSceneTransitionList", Json::Null)?;
                 let mut scenes = names(&scenes, "scenes", "sceneName");
                 // OBS lists scenes bottom first.
                 scenes.reverse();
-                Ok(json!({ "scenes": scenes, "inputs": names(&inputs, "inputs", "inputName") }))
+                Ok(json!({
+                    "scenes": scenes,
+                    "inputs": names(&inputs, "inputs", "inputName"),
+                    "transitions": names(&transitions, "transitions", "transitionName"),
+                }))
+            })(),
+            // What's in a scene, or the filters on a source.
+            "obsInside" => (|| -> anyhow::Result<Json> {
+                let at = self.saved_address("obs", "address", obs_address(&args["address"]))?;
+                let (request, asked, list, field) = if args["scene"].is_string() {
+                    let q = json!({ "sceneName": args["scene"] });
+                    ("GetSceneItemList", q, "sceneItems", "sourceName")
+                } else {
+                    let q = json!({ "sourceName": args["source"] });
+                    ("GetSourceFilterList", q, "filters", "filterName")
+                };
+                let got = crate::obs::ask(at, request, asked)?;
+                let names = got[list].as_array().into_iter().flatten();
+                Ok(names.map(|n| n[field].clone()).collect())
             })(),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
@@ -442,6 +461,8 @@ impl State {
             "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg", "gif"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
+            "pickSound" => Ok(self.pick(window, "Choose a sound", crate::sound::TYPES)),
+            "pickSoundFolder" => Ok(self.pick_folder(window, "Choose a folder of sounds")),
             "importProfiles" => self.import_profiles(window, args),
             "showOnHub" => Ok(json!(live::request(
                 &json!({ "t": "show", "profile": args["profile"], "page": args["page"] })
@@ -647,6 +668,14 @@ impl State {
         Json::Array(out)
     }
 
+    fn pick_folder(&self, window: &Window, title: &str) -> Json {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .set_parent(window)
+            .pick_folder()
+            .map_or(Json::Null, |p| Json::String(p.display().to_string()))
+    }
+
     fn pick(&self, window: &Window, title: &str, exts: &[&str]) -> Json {
         let dir = self.config_dir();
         let picked = rfd::FileDialog::new()
@@ -708,10 +737,12 @@ impl State {
                     );
                     all.profiles.extend(got.profiles);
                     all.notes.extend(got.notes);
+                    all.ids.extend(got.ids);
                 }
                 Err(e) => all.notes.push(format!("{name}: {e:#}")),
             }
         }
+        crate::streamdeck::link(&mut all);
         log!("settings: imported {} profiles", all.profiles.len());
         Ok(imported_json(all))
     }

@@ -16,6 +16,7 @@
 
 mod actions;
 mod api;
+mod apps;
 mod brightness;
 mod config;
 mod desktop;
@@ -39,6 +40,7 @@ mod render;
 mod secrets;
 mod service;
 mod settings;
+mod sound;
 mod state;
 mod streamdeck;
 mod temps;

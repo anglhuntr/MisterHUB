@@ -29,8 +29,25 @@
 #                                  { brightness = { monitor = 2, step = 10 } }
 #   { hub_brightness = -10 }       the keypad and dial screens 10 % darker, until MisterHUB stops
 #   { game_keys = "shift+f5" }     keys as games read them (scan codes), held a moment
+#   { close = "spotify" }          close an app, as its close button does; the one in front with
+#                                  "app_in_front"; { close = { app = "spotify", force = true } }
+#                                  ends it at once and loses unsaved work
+#   { sound = "sounds/ding.mp3" }  play a sound, from this file's folder or a full path; or
+#                                  { sound = { file = "...", volume = 50, again = "restart" } }
+#                                  (again: "stop", when left out, "restart" or "overlap");
+#                                  { sound = { folder = "sounds" } } a random one of a folder's;
+#                                  { sound = "stop" } stops them
+#   { lighting = { effect = "breathing", color = "#FF0000" } }
+#                                  light the LEDs another way, with brightness and lights (as
+#                                  for status lights) if wanted, until the same again, another
+#                                  profile or { lighting = "profile" }
 #   { obs = "record" }             OBS: "record", "stream", "pause", "replay", "virtualcam",
-#                                  { scene = "Gaming" } or { mute = "Mic/Aux" } (needs [obs])
+#                                  "replay_buffer", "studio_mode", "transition" (studio mode's),
+#                                  { scene = "Gaming" }, { mute = "Mic/Aux" }, { preview = "..." },
+#                                  { source = "Webcam", scene = "Desk", show = true } (without
+#                                  show, the other way each time; without scene, the one on air),
+#                                  { filter = "Blur", source = "Webcam", on = true },
+#                                  { transition = "Fade", duration = 300 } (all need [obs])
 #   { home_assistant = { service = "light.toggle", entity = "light.desk" } }
 #                                  a Home Assistant service (needs [home_assistant])
 #   { midi = { note = 60 } }       MIDI: a note, { cc = 7, value = 100 } or { program = 5 },
@@ -63,6 +80,7 @@
 #                                   "middle" over it faded, "over_top" and "over_bottom" over it
 #   display = "icon"                with both an icon and a label, show only the "icon" or only
 #                                   the "label" (both when left out); the other is kept
+#   running = "Firefox"            a green dot in the corner while that app has a window open
 #   label_size = 14                 in pixels; the key is 72 across
 #   image_fit = "fit"               the whole picture, rather than filling the key
 #

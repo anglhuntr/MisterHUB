@@ -51,6 +51,24 @@ pub fn borrow(_rule: &crate::config::AppRule) -> Option<Borrowed> {
     None
 }
 
+/// Close an app: the one in front (`None`), or every window of the one named. It's asked to, so
+/// it can offer to save first; with `force` it's ended there and then. How many that was.
+pub fn close(app: Option<&crate::apps::Named>, force: bool) -> anyhow::Result<usize> {
+    let ours = |w: &Window| match app {
+        Some(app) => app.owns(w, |_| None),
+        None => true,
+    };
+    Ok(imp::close(app.is_none(), &ours, force))
+}
+
+/// Which of `apps` have a window open.
+pub fn open(apps: &[&crate::apps::Named]) -> Vec<bool> {
+    let windows = open_windows();
+    apps.iter()
+        .map(|a| windows.iter().any(|w| a.owns(w, |_| None)))
+        .collect()
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
@@ -91,6 +109,31 @@ mod imp {
             .filter(|w| !w.exe.is_empty() && !w.is_passing())
             .collect()
     }
+
+    /// Quit the app in front, or the apps `ours` picks. The Finder stays: it's the desktop.
+    pub fn close(front: bool, ours: &dyn Fn(&Window) -> bool, force: bool) -> usize {
+        let space = NSWorkspace::sharedWorkspace();
+        let quit = |a: &NSRunningApplication| {
+            let w = describe(a);
+            if w.is_passing() || w.class == "com.apple.finder" || !ours(&w) {
+                return false;
+            }
+            if force {
+                a.forceTerminate()
+            } else {
+                a.terminate()
+            }
+        };
+        if front {
+            return usize::from(space.frontmostApplication().is_some_and(|a| quit(&a)));
+        }
+        space
+            .runningApplications()
+            .iter()
+            .filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular)
+            .filter(|a| quit(a))
+            .count()
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -98,7 +141,9 @@ mod imp {
     use std::sync::Mutex;
 
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, Window as XWindow};
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, Window as XWindow,
+    };
     use x11rb::rust_connection::RustConnection;
 
     use super::Window;
@@ -111,6 +156,7 @@ mod imp {
         name: Atom,
         utf8: Atom,
         clients: Atom,
+        close: Atom,
     }
 
     /// The connection to the X server, made once; `None` without one (Wayland, no display).
@@ -128,6 +174,7 @@ mod imp {
             name: atom(b"_NET_WM_NAME")?,
             utf8: atom(b"UTF8_STRING")?,
             clients: atom(b"_NET_CLIENT_LIST")?,
+            close: atom(b"_NET_CLOSE_WINDOW")?,
             root,
             conn,
         })
@@ -210,6 +257,34 @@ mod imp {
                     .filter(|w| !w.title.is_empty() && !w.is_passing())
                     .collect(),
             )
+        })
+        .unwrap_or_default()
+    }
+
+    /// Close the window in front, or the windows `ours` picks.
+    pub fn close(front: bool, ours: &dyn Fn(&Window) -> bool, force: bool) -> usize {
+        with_x(|x| {
+            let list = if front { x.active } else { x.clients };
+            let mut closed = 0;
+            for w in windows_of(x, x.root, list) {
+                let seen = describe(x, w);
+                if w == 0 || seen.is_passing() || !ours(&seen) {
+                    continue;
+                }
+                let pid = libc::pid_t::try_from(seen.pid).unwrap_or(0);
+                let done = if force && pid > 1 {
+                    // SAFETY: kill takes any process id; this one is a window's.
+                    unsafe { libc::kill(pid, libc::SIGKILL) == 0 }
+                } else {
+                    // Ask the window manager to, as a taskbar does (the 2 says who's asking).
+                    let ask = ClientMessageEvent::new(32, w, x.close, [0u32, 2, 0, 0, 0]);
+                    let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+                    x.conn.send_event(false, x.root, to, ask).is_ok()
+                };
+                closed += usize::from(done);
+            }
+            let _ = x.conn.flush();
+            Some(closed)
         })
         .unwrap_or_default()
     }

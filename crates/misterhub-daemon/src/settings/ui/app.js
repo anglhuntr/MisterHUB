@@ -532,16 +532,30 @@ const ACTIONS = [
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
-  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'],
+  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
+  ['sound', 'Play a sound'], ['close', 'Close an app'],
   ['obs', 'OBS Studio'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
   ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
+/** What pressing a sound's key again does while it plays. */
+const SOUND_AGAIN = [['stop', 'Stops it'], ['restart', 'Starts it over'], ['overlap', 'Plays it on top']];
 /** What an OBS action can do. */
 const OBS_DO = [
   ['record', 'Start or stop recording'], ['stream', 'Start or stop streaming'], ['pause', 'Pause or resume recording'],
   ['replay', 'Save the replay buffer'], ['virtualcam', 'Start or stop the virtual camera'],
-  ['scene', 'Switch scene'], ['mute', 'Mute or unmute a source'],
+  ['scene', 'Switch scene'], ['mute', 'Mute or unmute a source'], ['source', 'Show or hide a source'],
+  ['filter', 'Turn a filter on or off'], ['transition_to', 'Choose the transition'], ['replay_buffer', 'Start or stop the replay buffer'],
+  ['studio_mode', 'Studio mode on or off'], ['preview', 'Studio mode: preview a scene'], ['transition', 'Studio mode: put the preview on air'],
 ];
+/** Which of those an action is, and what each starts out as. */
+function obsKind(v) {
+  if (typeof v !== 'object') return v;
+  return ['filter', 'source', 'scene', 'mute', 'preview'].find((k) => v[k] !== undefined) || 'transition_to';
+}
+const OBS_NEW = {
+  scene: { scene: '' }, mute: { mute: '' }, source: { source: '' }, filter: { filter: '', source: '' },
+  transition_to: { transition: '' }, preview: { preview: '' },
+};
 /** Home Assistant services most keys want. */
 const HA_SERVICES = ['light.toggle', 'light.turn_on', 'light.turn_off', 'switch.toggle', 'scene.turn_on', 'script.turn_on',
   'input_boolean.toggle', 'fan.toggle', 'cover.toggle', 'media_player.media_play_pause', 'media_player.volume_up', 'media_player.volume_down'];
@@ -1126,6 +1140,18 @@ function letterTile(name, cls) {
   return h('span', { class: `letter-tile ${cls}`, style: { '--hue': String(hash) }, 'aria-hidden': 'true' }, raw([...s][0]?.toUpperCase() || '?'));
 }
 
+/** What a `sound` action plays: { file, folder, volume, again }. */
+const soundOf = (a) => (typeof a.sound === 'object' ? a.sound : { file: a.sound === 'stop' ? '' : a.sound });
+const IN_FRONT = 'app_in_front';
+/** What a `close` action closes: { app (undefined: the one in front), force }. */
+function closeOf(a) {
+  const c = typeof a.close === 'object' ? a.close : { app: a.close };
+  return { app: c.app === IN_FRONT ? undefined : c.app, force: !!c.force };
+}
+/** The app a key shows, as `close` and `running` name it: a program added by its path goes by
+ * its file's name. */
+const appName = (name) => (/^([a-z]:)?[\\/]/i.test(name) ? name.split(/[\\/]/).pop().replace(/\.[^.]+$/, '') : name);
+
 function describeAction(a) {
   if (!a) return 'Nothing';
   if (a.keys !== undefined) return a.keys || 'Shortcut';
@@ -1138,11 +1164,29 @@ function describeAction(a) {
     // An app from the Start menu: by its name.
     const shellApp = Array.isArray(a.run) && /^shell:AppsFolder\\/i.test(a.run[1] || '') ? a.run[1].slice(17) : null;
     if (shellApp !== null) return `Open ${S.apps?.find((x) => x.id === shellApp)?.name || 'an app'}`;
-    return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
+    const program = Array.isArray(a.run) ? a.run[0] : a.run;
+    return program ? `Open ${program}` : 'Open a program';
   }
   if (a.profile) return `Go to ${a.profile}`;
   if (a.page !== undefined) return a.page === 'next' ? 'Next page' : a.page === 'previous' ? 'Previous page' : `Page ${a.page}`;
   if (a.lights) return LIGHT_SWITCH_ACTIONS.find(([v]) => v === a.lights)?.[1] || 'Lights switch';
+  if (a.lighting) {
+    if (a.lighting === 'profile') return 'The profile’s lighting';
+    const l = a.lighting;
+    const effect = EFFECTS.find(([v]) => v === l.effect)?.[1];
+    return effect ? `Lighting: ${effect}` : l.color ? `Lighting: ${l.color}` : `Lighting ${l.brightness} %`;
+  }
+  if (a.sound !== undefined) {
+    if (a.sound === 'stop') return 'Stop sounds';
+    const { file, folder } = soundOf(a);
+    const name = (p) => p.split(/[\\/]/).filter(Boolean).pop();
+    return folder ? `A sound from ${name(folder)}` : file ? `Play ${name(file)}` : 'Play a sound';
+  }
+  if (a.close !== undefined) {
+    const { app, force } = closeOf(a);
+    if (!app) return force ? 'Force quit the app in front' : 'Close the app in front';
+    return force ? `Force quit ${app}` : `Close ${app}`;
+  }
   if (a.by_app) { const apps = Object.keys(a.by_app).filter((k) => k !== OTHER_APP); return apps.length ? `By app: ${apps.join(', ')}` : 'Depends on the app'; }
   if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
   if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
@@ -1164,8 +1208,21 @@ function describeAction(a) {
   if (a.timer !== undefined) return a.timer === 'stop' ? 'Stop the timer' : `Timer ${a.timer} min`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   if (a.obs !== undefined) {
-    if (typeof a.obs === 'string') return { record: 'Record', stream: 'Stream', pause: 'Pause recording', replay: 'Save replay', virtualcam: 'Virtual camera' }[a.obs] || 'OBS';
-    return a.obs.scene !== undefined ? `Scene ${a.obs.scene}` : `Mute ${a.obs.mute}`;
+    const v = a.obs;
+    if (typeof v === 'string') {
+      return {
+        record: 'Record', stream: 'Stream', pause: 'Pause recording', replay: 'Save replay', virtualcam: 'Virtual camera',
+        replay_buffer: 'Replay buffer', studio_mode: 'Studio mode', transition: 'Put the preview on air',
+      }[v] || 'OBS';
+    }
+    switch (obsKind(v)) {
+      case 'filter': return `Filter ${v.filter}`;
+      case 'source': return v.show === true ? `Show ${v.source}` : v.show === false ? `Hide ${v.source}` : `Show or hide ${v.source}`;
+      case 'scene': return `Scene ${v.scene}`;
+      case 'preview': return `Preview ${v.preview}`;
+      case 'mute': return `Mute ${v.mute}`;
+      default: return `Transition ${v.transition}`;
+    }
   }
   if (a.home_assistant) {
     const c = a.home_assistant;
@@ -1246,6 +1303,9 @@ const LIBRARY = [
     { name: 'Microphone level', icon: 'mic', turn: { mic: 2 }, press: { mic: 'mute' } },
     { name: 'Next speakers', icon: 'speaker', label: 'Speakers', action: { output: 'next' } },
     { name: 'Next microphone', icon: 'headphones', label: 'Mic in', action: { input: 'next' } },
+    { name: 'Play a sound', icon: 'music', label: 'Sound', action: { sound: '' } },
+    { name: 'A random sound', icon: 'tabler:arrows-shuffle', label: 'Random', action: { sound: { folder: '' } } },
+    { name: 'Stop sounds', icon: 'stop', label: 'Quiet', action: { sound: 'stop' } },
   ]],
   ['Windows', [
     { name: 'Copy', icon: 'copy', action: { keys: 'ctrl+c' } },
@@ -1257,6 +1317,7 @@ const LIBRARY = [
     { name: 'Screenshot', icon: 'screenshot', label: 'Snip', action: { keys: 'win+shift+s' } },
     { name: 'Show desktop', icon: 'monitor', label: 'Desktop', action: { keys: 'win+d' } },
     { name: 'Switch apps', icon: 'window', label: 'Switch', action: { keys: 'alt+tab' } },
+    { name: 'Close the app in front', icon: 'close', label: 'Close', action: { close: IN_FRONT } },
     { name: 'File Explorer', icon: 'folder', label: 'Files', action: { keys: 'win+e' } },
     { name: 'Task Manager', icon: 'settings', label: 'Tasks', action: { keys: 'ctrl+shift+esc' } },
     { name: 'Lock the PC', icon: 'lock', label: 'Lock', action: { run: ['rundll32.exe', 'user32.dll,LockWorkStation'] } },
@@ -1294,7 +1355,25 @@ function libraryGroups() {
   groups.push(['Lights', [
     { name: 'Lights off / on', icon: 'tabler:bulb', label: 'Lights', action: { lights: 'toggle' } },
     { name: 'Lights on, dim, off', icon: 'tabler:sun-low', label: 'Lights', action: { lights: 'cycle' } },
+    { name: 'Red lights', icon: 'light', label: 'Red', color: '#7F1D1D', action: { lighting: { effect: 'static', color: '#FF0000' } } },
+    { name: 'Breathing lights', icon: 'light', label: 'Breathe', action: { lighting: { effect: 'breathing', color: '#1E88E5' } } },
+    { name: 'Rainbow lights', icon: 'light', label: 'Rainbow', action: { lighting: { effect: 'rainbow' } } },
+    { name: 'Back to the profile’s lighting', icon: 'undo', label: 'Lights', action: { lighting: 'profile' } },
   ]]);
+  if (S.doc.obs) {
+    groups.push(['OBS Studio', [
+      { name: 'Record', icon: 'record', label: 'Record', action: { obs: 'record' } },
+      { name: 'Stream', icon: 'tabler:broadcast', label: 'Stream', action: { obs: 'stream' } },
+      ...(S.obsLists?.scenes || []).map((scene) => ({ name: `Scene ${scene}`, icon: 'tabler:slideshow', label: scene, action: { obs: { scene } } })),
+      { name: 'Switch scene', icon: 'tabler:slideshow', label: 'Scene', action: { obs: { scene: '' } } },
+      { name: 'Show or hide a source', icon: 'tabler:eye', label: 'Source', action: { obs: { source: '' } } },
+      { name: 'Turn a filter on or off', icon: 'tabler:filter', label: 'Filter', action: { obs: { filter: '', source: '' } } },
+      { name: 'Mute or unmute a source', icon: 'mute', label: 'Mute', action: { obs: { mute: '' } } },
+      { name: 'Save the replay buffer', icon: 'save', label: 'Replay', action: { obs: 'replay' } },
+      { name: 'Virtual camera', icon: 'video', label: 'Camera', action: { obs: 'virtualcam' } },
+      { name: 'Put the preview on air', icon: 'forward', label: 'On air', action: { obs: 'transition' } },
+    ]]);
+  }
   groups.push(['Pages', [
     { name: 'Next page', icon: 'forward', label: 'More', action: { page: 'next' } },
     { name: 'Previous page', icon: 'back', label: 'Back', action: { page: 'previous' } },
@@ -1470,7 +1549,12 @@ function applyAction(a, sel) {
         const label = a.label ?? a.name;
         if (label) k.label = label;
         if (a.icon) k.icon = a.icon;
-        if (a.appIcon) k.app_icon = a.appIcon;
+        if (a.appIcon) {
+          // A key for an app shows when it's open, and closes it when held.
+          k.app_icon = a.appIcon;
+          k.running = appName(a.appIcon);
+          k.hold = { close: k.running };
+        }
         if (a.looks) k.looks = clone(a.looks);
       }
       if (a.color) k.color = a.color;
@@ -2325,7 +2409,7 @@ function colorField({ label, value, inherit, set, tag, clearable = true }) {
   const custom = !!now && !PRESETS.includes(now);
   const dot = h('span', { class: 'fill', style: { background: custom ? now : null } });
   const picker = h('input', {
-    type: 'color', value: (now || inherit || '#000000').slice(0, 7).toLowerCase(), 'aria-label': `${label}: any colour`,
+    type: 'color', value: (now || inherit || '#000000').slice(0, 7).toLowerCase(), 'aria-label': `${label || 'Colour'}: any colour`,
     oninput: (e) => { const v = e.target.value.toUpperCase(); dot.style.background = v; set(v, false, tag); },
     onchange: () => renderPanel(),
   });
@@ -2342,7 +2426,7 @@ function colorField({ label, value, inherit, set, tag, clearable = true }) {
 function levelField({ label, value, def, set, tag, clearable = true }) {
   const shown = value ?? def;
   const num = h('input', {
-    type: 'number', min: 0, max: 100, value: shown,
+    type: 'number', min: 0, max: 100, value: shown, 'aria-label': label || 'Brightness',
     onchange: (e) => {
       const v = Math.max(0, Math.min(100, Math.round(Number(e.target.value))));
       if (Number.isNaN(v)) return;
@@ -2350,7 +2434,7 @@ function levelField({ label, value, def, set, tag, clearable = true }) {
     },
   });
   const range = h('input', {
-    type: 'range', min: 0, max: 100, value: shown, 'aria-label': label,
+    type: 'range', min: 0, max: 100, value: shown, 'aria-label': label || 'Brightness',
     oninput: (e) => { num.value = e.target.value; wrap.classList.remove('inherit'); set(Number(e.target.value), false, tag); },
     onchange: () => renderPanel(),
   });
@@ -2374,6 +2458,13 @@ function imageField({ label, value, set, what = 'image' }) {
       value ? h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': 'Remove', onclick: () => set(undefined) }, icon('x')) : null));
 }
 
+/** The programs with a window open now, to suggest. */
+function loadOpenApps() {
+  if (S.openApps) return;
+  S.openApps = [];
+  MH.call('windows').then((list) => { S.openApps = list || []; if (!busy()) renderPanel(); }).catch(() => {});
+}
+
 function actionType(a) {
   if (!a || typeof a !== 'object') return '';
   return [...ACTIONS, ['wait']].find(([t]) => t && a[t] !== undefined)?.[0] ?? '';
@@ -2390,6 +2481,9 @@ function defaultAction(t) {
     case 'profile': return { profile: S.doc.profiles.find((_, i) => i !== S.p)?.name ?? P().name };
     case 'page': return { page: 'next' };
     case 'lights': return { lights: 'toggle' };
+    case 'lighting': return { lighting: { effect: 'static', color: '#FF0000' } };
+    case 'sound': return { sound: '' };
+    case 'close': return { close: IN_FRONT };
     case 'macro': return { macro: [{ keys: '' }] };
     case 'app_volume': return { app_volume: 2 };
     case 'mic': return { mic: 'mute' };
@@ -2477,19 +2571,44 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     hint('Pressed in this app even while you’re in another: MisterHUB brings its window forward for a moment, presses the keys, and puts your window back. Name the program as in a profile’s apps (zoom, ms-teams).'));
   } else if (t === 'obs') {
     const v = a.obs;
-    const kind = typeof v === 'string' ? v : v?.scene !== undefined ? 'scene' : 'mute';
+    const kind = obsKind(v);
+    const store = (patch, structural = false) => {
+      const next = { ...v, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      set({ obs: next }, structural, structural ? null : tag);
+    };
+    /** A name of something in OBS, with those there are as suggestions. */
+    const name = (key, label, placeholder, list, { optional = false, then = false } = {}) => h('div', { class: 'field' }, h('input', {
+      type: 'text', value: v[key] || '', list: `obs-${key}-list`, placeholder, spellcheck: 'false', 'aria-label': label,
+      oninput: (e) => store({ [key]: e.target.value || (optional ? undefined : '') }),
+      // The next field's suggestions depend on this one.
+      onchange: () => { if (then) renderPanel(); },
+    }), h('datalist', { id: `obs-${key}-list` }, (list || []).map((n) => h('option', { value: n }))));
+    const L = S.obsLists || {};
     kids.push(h('div', { class: 'field' }, h('select', {
-      'aria-label': 'What OBS does',
-      onchange: (e) => { const k = e.target.value; set({ obs: k === 'scene' ? { scene: '' } : k === 'mute' ? { mute: '' } : k }, true); },
+      'aria-label': 'What OBS does', onchange: (e) => set({ obs: OBS_NEW[e.target.value] || e.target.value }, true),
     }, OBS_DO.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
-    if (kind === 'scene' || kind === 'mute') {
-      const list = kind === 'scene' ? 'scenes' : 'inputs';
-      kids.push(h('div', { class: 'field' }, h('input', {
-        type: 'text', value: v[kind] || '', list: `obs-${list}`, placeholder: kind === 'scene' ? 'Scene name' : 'Mic/Aux', spellcheck: 'false',
-        'aria-label': kind === 'scene' ? 'Scene' : 'Source',
-        oninput: (e) => set({ obs: { [kind]: e.target.value } }, false, tag),
-      }), h('datalist', { id: `obs-${list}` }, (S.obsLists?.[list] || []).map((n) => h('option', { value: n })))));
-      loadObsLists();
+    if (typeof v === 'object') loadObsLists();
+    if (kind === 'scene' || kind === 'preview') kids.push(name(kind, 'Scene', 'Scene name', L.scenes));
+    if (kind === 'mute') kids.push(name('mute', 'Source', 'Mic/Aux', L.inputs));
+    if (kind === 'source') {
+      kids.push(name('scene', 'Scene', 'The scene on air', L.scenes, { optional: true, then: true }),
+        name('source', 'Source', 'Source name', v.scene ? obsInside({ scene: v.scene }) : L.inputs));
+    }
+    if (kind === 'filter') {
+      kids.push(name('source', 'Source', 'Source name', [...(L.inputs || []), ...(L.scenes || [])], { then: true }),
+        name('filter', 'Filter', 'Filter name', v.source ? obsInside({ source: v.source }) : []));
+    }
+    if (kind === 'source' || kind === 'filter') {
+      const [key, on, off] = kind === 'source' ? ['show', 'Show', 'Hide'] : ['on', 'On', 'Off'];
+      kids.push(h('div', { class: 'field' }, seg([['flip', 'Switch'], ['yes', on], ['no', off]], v[key] === undefined ? 'flip' : v[key] ? 'yes' : 'no',
+        (x) => store({ [key]: x === 'flip' ? undefined : x === 'yes' }, true))));
+    }
+    if (kind === 'transition_to') {
+      kids.push(name('transition', 'Transition', 'Transition name', L.transitions), field('Duration (ms)', h('input', {
+        type: 'number', min: 50, max: 20000, step: 50, value: v.duration ?? '', placeholder: 'As it is', 'aria-label': 'Duration in milliseconds',
+        onchange: (e) => { const n = Math.round(Number(e.target.value)); store({ duration: n > 0 ? Math.max(50, Math.min(20000, n)) : undefined }, true); },
+      })));
     }
     kids.push(hint(S.doc.obs ? 'Sent to OBS through its WebSocket server.' : 'Turn OBS on under Settings › Connections first.', !S.doc.obs));
   } else if (t === 'home_assistant') {
@@ -2619,6 +2738,77 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       'aria-label': 'Lights switch', onchange: (e) => set({ lights: e.target.value }, true),
     }, LIGHT_SWITCH_ACTIONS.map(([v, l]) => h('option', { value: v, selected: a.lights === v }, l)))),
     hint('The switch over every profile’s lighting: profiles keep their colours and effects.'));
+  } else if (t === 'lighting') {
+    const back = a.lighting === 'profile';
+    const l = back ? {} : a.lighting;
+    const store = (patch, structural, tg) => {
+      const next = { ...l, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      if (next.lights === 'all') delete next.lights;
+      // Something has to be set: a steady light, when all of it was cleared.
+      if (!next.effect && !next.color && next.brightness === undefined) next.effect = 'static';
+      set({ lighting: next }, structural, tg);
+    };
+    kids.push(h('div', { class: 'field' }, seg([['set', 'Set it'], ['profile', 'Back to the profile’s']], back ? 'profile' : 'set',
+      (v) => set(v === 'profile' ? { lighting: 'profile' } : defaultAction('lighting'), true))));
+    if (back) {
+      kids.push(hint('Takes off what other keys set, so the profile’s own lighting shows.'));
+    } else {
+      kids.push(field('Effect', h('select', {
+        'aria-label': 'Effect', onchange: (e) => store({ effect: e.target.value || undefined }, true),
+      }, [['', 'As it is'], ...EFFECTS].map(([v, label]) => h('option', { value: v, selected: v === (l.effect || '') }, label)))),
+      !l.effect || COLOR_EFFECTS.includes(l.effect) ? colorField({ label: 'Colour', value: l.color, tag, set: (v, s, tg) => store({ color: v }, s, tg) }) : null,
+      levelField({ label: 'Brightness', value: l.brightness, def: 100, tag, set: (v, s, tg) => store({ brightness: v }, s, tg) }),
+      field('Which LEDs', h('select', {
+        'aria-label': 'Which LEDs', onchange: (e) => store({ lights: e.target.value }, true),
+      }, LIGHTS.map(([v, label]) => h('option', { value: v, selected: v === (l.lights || 'all') }, label)))),
+      hint('Goes over the profile’s lighting. The same key again takes it off, and so does switching profiles.'));
+    }
+  } else if (t === 'sound') {
+    const stop = a.sound === 'stop';
+    const s = soundOf(a);
+    const random = s.folder !== undefined;
+    const what = random ? 'folder' : 'file';
+    const store = (patch, structural = true, tg = null) => {
+      const next = { ...s, ...patch };
+      if (next.volume === undefined || next.volume === 100) delete next.volume;
+      if (next.again === 'stop') delete next.again;
+      set({ sound: Object.keys(next).length === 1 && next.file !== undefined ? next.file : next }, structural, tg);
+    };
+    kids.push(h('div', { class: 'field' }, seg([['file', 'A sound'], ['folder', 'Random'], ['stop', 'Stop sounds']], stop ? 'stop' : what,
+      (v) => set({ sound: v === 'stop' ? 'stop' : v === 'folder' ? { folder: '' } : '' }, true))));
+    if (stop) {
+      kids.push(hint('Stops every sound MisterHUB is playing.'));
+    } else {
+      kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+        h('div', { class: 'grow' }, h('input', {
+          type: 'text', value: s[what] || '', placeholder: random ? 'A folder of sounds' : 'A sound file', spellcheck: 'false',
+          'aria-label': random ? 'Folder' : 'Sound file',
+          oninput: (e) => store({ [what]: e.target.value.trim() }, false, tag),
+        })),
+        h('button', {
+          class: 'btn small', onclick: async () => {
+            const picked = await MH.call(random ? 'pickSoundFolder' : 'pickSound');
+            if (picked) store({ [what]: picked });
+          },
+        }, 'Browse…'))),
+      levelField({ label: 'Volume', value: s.volume, def: 100, tag: `${tag}:volume`, set: (v, st, tg) => store({ volume: v }, st, tg) }),
+      field('Pressed again while it plays', h('select', {
+        'aria-label': 'Pressed again while it plays', onchange: (e) => store({ again: e.target.value }),
+      }, SOUND_AGAIN.map(([v, label]) => h('option', { value: v, selected: v === (s.again || 'stop') }, label)))),
+      hint(random ? 'Plays one of the folder’s sounds, another one each time.' : 'MP3, WAV, M4A, AAC, WMA, FLAC, OGG or Opus.'));
+    }
+  } else if (t === 'close') {
+    const c = closeOf(a);
+    const store = (app, force, structural) => set({ close: force ? { app: app || IN_FRONT, force: true } : app || IN_FRONT }, structural, structural ? null : tag);
+    loadOpenApps();
+    kids.push(h('div', { class: 'field' }, h('input', {
+      type: 'text', value: c.app || '', placeholder: 'The app in front', spellcheck: 'false', 'aria-label': 'App', list: 'open-apps-close',
+      oninput: (e) => store(e.target.value.trim(), c.force, false),
+    }), h('datalist', { id: 'open-apps-close' }, (S.openApps || []).map((w) => h('option', { value: w.exe }, w.title)))),
+    h('div', { class: 'field' }, seg([['ask', 'Close'], ['force', 'Force quit']], c.force ? 'force' : 'ask', (v) => store(c.app, v === 'force', true))),
+    c.force ? hint('Ends the app at once. Anything unsaved in it is lost.', true)
+      : hint('Closes its windows as their close button does, so it can ask about unsaved work. Name a program (spotify) or leave it empty for the app in front.'));
   } else if (t === 'page') {
     const n = Math.max(pageCount(P()), typeof a.page === 'number' ? a.page : 0);
     kids.push(h('div', { class: 'field' }, h('select', {
@@ -3081,7 +3271,7 @@ function keyPanel(i) {
   const action = k.plugin ? plugin : section('When pressed', actionEditor({
     caption: null, tag: `key${i}:action`,
     get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => setOrDel(kk, 'action', a), s, t),
-  }));
+  }), live ? null : markFields(k, edit));
   return [
     head, note, look, action,
     moreOptions([
@@ -3269,6 +3459,26 @@ function appIconField(k, edit) {
       h('button', { class: 'icon-btn', title: 'Don’t use the app’s icon', 'aria-label': 'Don’t use the app’s icon', onclick: () => edit((kk) => { delete kk.app_icon; }) }, icon('x'))));
 }
 
+/** For a key that shows an app: whether it marks the app as open, and closes it when held.
+ * For one that does something in OBS: whether it marks that as on. */
+function markFields(k, edit) {
+  const obs = k.action?.obs;
+  if (obs !== undefined && !k.running) {
+    if (['replay', 'transition'].includes(obs) || k.looks?.length || k.toggle) return null;
+    return field('Dot while it’s on', seg([['yes', 'Yes'], ['no', 'No']], k.dot === false ? 'no' : 'yes', (v) => edit((kk) => setOrDel(kk, 'dot', v === 'no' ? false : undefined))),
+      hint('In the corner of the key, on the hub: red for what’s on air, recording or muted, green for the rest.'));
+  }
+  const name = k.app_icon ? appName(k.app_icon) : k.running;
+  if (!name) return null;
+  const closes = k.hold?.close !== undefined;
+  const yes = [['yes', 'Yes'], ['no', 'No']];
+  return [
+    field('Dot while it’s open', seg(yes, k.running ? 'yes' : 'no', (v) => edit((kk) => setOrDel(kk, 'running', v === 'yes' ? name : undefined))),
+      hint('A green dot in the corner of the key, on the hub.')),
+    k.hold && !closes ? null : field('Hold to close it', seg(yes, closes ? 'yes' : 'no', (v) => edit((kk) => setOrDel(kk, 'hold', v === 'yes' ? { close: name } : undefined)))),
+  ];
+}
+
 /** What a key shows (icon, title or both) and where its title goes. */
 function layoutFields(k, edit) {
   if (!k.label && !k.icon && !k.app_icon) return null;
@@ -3408,7 +3618,7 @@ async function pickIcon(current) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot'];
 
 /** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
 function keyCopy(k) {
@@ -3791,7 +4001,7 @@ function lightingPanel() {
     const text = eff
       ? `${EFFECTS.find((e) => e[0] === eff)[1]}${COLOR_EFFECTS.includes(eff) && l.color ? ` ${l.color}` : ''}, brightness ${l.brightness ?? 100}`
       : (l.brightness !== undefined ? `its own effect, brightness ${l.brightness}` : 'its own effect (rainbow out of the box)');
-    return h('div', null, h('b', null, mod[0].toUpperCase() + mod.slice(1)), `: ${text}`);
+    return h('div', null, h('b', null, LED_MODULES.find(([v]) => v === mod)[1]), ': ', text);
   });
 
   const any = !!S.doc.lighting || S.doc.profiles.some((pp) => pp.lighting);
@@ -3904,9 +4114,9 @@ function profilePanel() {
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     section('In this profile', h('div', { class: 'layers' },
       h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
-      h('div', null, h('b', null, 'Dial: '), describeAction(v.dial?.press), v.dial?.turn ? ' · turns' : ''),
-      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, `${KNOBS[k]}: `), v.knobs?.[k]?.turn || v.knobs?.[k]?.press ? 'set' : 'nothing')),
-      h('div', null, h('b', null, 'Lighting: '), p.lighting ? 'its own' : v.lighting ? `from “${p.base}”` : 'shared'))),
+      h('div', null, h('b', null, 'Dial'), ': ', describeAction(v.dial?.press), v.dial?.turn ? ' · turns' : ''),
+      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, KNOBS[k]), ': ', v.knobs?.[k]?.turn || v.knobs?.[k]?.press ? 'set' : 'nothing')),
+      h('div', null, h('b', null, 'Lighting'), ': ', p.lighting ? 'its own' : v.lighting ? `from “${p.base}”` : 'shared'))),
     h('div', { class: 'row' },
       h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),
@@ -4094,8 +4304,21 @@ function generalPanel() {
 function loadObsLists(force = false) {
   if (!S.doc.obs || (S.obsAsked && !force)) return;
   S.obsAsked = true;
+  S.obsIn = {};
   saveWaiting().then(() => MH.call('obsLists', { address: S.doc.obs.address || '' }))
-    .then((r) => { S.obsLists = r; renderPanel(); }).catch((e) => { if (force) toast(`OBS: ${e}`); });
+    .then((r) => { S.obsLists = r; renderPanel(); renderLibrary(); }).catch((e) => { if (force) toast(`OBS: ${e}`); });
+}
+/** The names of what's in a scene, or of a source's filters: none until OBS has answered. */
+function obsInside(what) {
+  if (!S.doc.obs) return [];
+  const key = JSON.stringify(what);
+  S.obsIn ||= {};
+  if (!S.obsIn[key]) {
+    S.obsIn[key] = [];
+    MH.call('obsInside', { address: S.doc.obs.address || '', ...what })
+      .then((names) => { S.obsIn[key] = names || []; if (!busy()) renderPanel(); }).catch(() => { delete S.obsIn[key]; });
+  }
+  return S.obsIn[key];
 }
 function loadHaEntities(force = false) {
   if (!S.doc.home_assistant?.url || (S.haAsked && !force)) return;
@@ -4160,7 +4383,7 @@ function connectionsPanel() {
       obsKids.push(hint('This address isn’t on your home network and isn’t wss://, so the password would cross the internet unencrypted. OBS doesn’t encrypt by itself: reach it through a TLS proxy and use wss://.', true));
     }
   }
-  obsKids.push(hint('In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes and mute sources, and look different while OBS records or streams.'));
+  obsKids.push(hint('In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes, show sources and mute them, and have a dot while what they do is on.'));
 
   const ha = S.doc.home_assistant;
   const [haToken, haInput] = secretField('Access token', 'home_assistant', 'A long-lived access token');

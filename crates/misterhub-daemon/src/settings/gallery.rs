@@ -471,10 +471,12 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                             format!("Asks Home Assistant to {}.", what.trim()),
                         );
                     }
+                    ("close", c) => review_close(c, out),
+                    ("sound", s) => review_sound(s, out),
                     ("obs", _) => push(
                         out,
                         "note",
-                        "Controls OBS (scenes, recording or streaming).".to_owned(),
+                        "Controls OBS (scenes, sources, recording or streaming).".to_owned(),
                     ),
                     ("plugin", Json::Object(pl)) => {
                         if let Some(a) = pl.get("action").and_then(|a| a.as_str()) {
@@ -581,6 +583,48 @@ fn looks_like_a_command(t: &str) -> bool {
     ]
     .iter()
     .any(|w| t.contains(w))
+}
+
+fn review_close(c: &Json, out: &mut Vec<Json>) {
+    let Some(app) = c.as_str().or_else(|| c["app"].as_str()) else {
+        return;
+    };
+    let app = if app == crate::config::CloseApp::IN_FRONT {
+        "the app in front"
+    } else {
+        app
+    };
+    if c["force"].as_bool() == Some(true) {
+        push(
+            out,
+            "danger",
+            format!("Force-quits {app}: anything unsaved there is lost."),
+        );
+    } else {
+        push(out, "note", format!("Closes {app}."));
+    }
+}
+
+fn review_sound(s: &Json, out: &mut Vec<Json>) {
+    let Some(what) = s
+        .as_str()
+        .or_else(|| s["file"].as_str())
+        .or_else(|| s["folder"].as_str())
+    else {
+        return;
+    };
+    if s.as_str() == Some("stop") {
+        return;
+    }
+    if crate::config::is_network_path(what) {
+        push(
+            out,
+            "danger",
+            format!("Plays {what}, from another computer on the network."),
+        );
+    } else {
+        push(out, "note", format!("Plays a sound on this PC: {what}."));
+    }
 }
 
 fn review_run(run: &Json, out: &mut Vec<Json>) {
@@ -742,6 +786,35 @@ mod tests {
         );
         let p = json!({ "name": "a", "keys": [{ "key": 0, "action": { "run": ["explorer.exe", "\\\\host\\s\\x.lnk"] } }] });
         assert_eq!(levels(p)[0].0, "danger");
+    }
+
+    #[test]
+    fn closing_apps_and_sounds_are_told() {
+        let one =
+            |action: Json| levels(json!({ "name": "a", "keys": [{ "key": 0, "action": action }] }));
+        assert_eq!(
+            one(json!({ "close": "spotify" })),
+            [("note".to_owned(), "Closes spotify.".to_owned())]
+        );
+        assert_eq!(
+            one(json!({ "close": "app_in_front" }))[0].1,
+            "Closes the app in front."
+        );
+        assert_eq!(
+            one(json!({ "close": { "app": "x", "force": true } }))[0].0,
+            "danger"
+        );
+        assert_eq!(one(json!({ "sound": "a.mp3" }))[0].0, "note");
+        assert_eq!(
+            one(json!({ "sound": { "folder": "\\\\host\\s" } }))[0].0,
+            "danger"
+        );
+        assert!(one(json!({ "sound": "stop" })).is_empty());
+        // Inside a macro too.
+        assert_eq!(
+            one(json!({ "macro": [{ "close": { "app": "x", "force": true } }] }))[0].0,
+            "danger"
+        );
     }
 
     /// The dangers in a profile with `steps` as a key's macro.

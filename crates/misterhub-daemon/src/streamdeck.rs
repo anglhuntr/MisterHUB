@@ -210,7 +210,20 @@ fn convert(
         .into_iter()
         .map(|n| format!("{name}: {n}"))
         .collect();
-    Ok(Imported { profiles, notes })
+    // The profile's id is its folder's name.
+    let ids = top_dir
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .and_then(|d| d.strip_suffix(".sdProfile"))
+        .map(|id| (id.to_owned(), main))
+        .into_iter()
+        .collect();
+    Ok(Imported {
+        profiles,
+        notes,
+        ids,
+    })
 }
 
 /// The pages folder keys open, by the ids their settings name.
@@ -291,6 +304,8 @@ fn base32(bytes: &[u8], alphabet: &str) -> String {
 
 const OPEN_FOLDER: &str = "com.elgato.streamdeck.profile.openchild";
 const BACK: &str = "com.elgato.streamdeck.profile.backtoparent";
+/// Stands in for the name of a profile until every file is read: see [`link`].
+const SWITCH: &str = "stream deck profile ";
 
 struct Converter<'a> {
     files: &'a BTreeMap<String, Vec<u8>>,
@@ -501,8 +516,29 @@ impl Converter<'_> {
             "com.elgato.streamdeck.page.indicator" => return None,
             u if u.starts_with("com.elgato.streamdeck.multiactions.") => self.multi(a),
             u if u.starts_with("com.elgato.streamdeck.profile.") => {
-                self.note("profile switches were left out: set them up again in MisterHUB");
-                return None;
+                match s["ProfileUUID"].as_str().filter(|id| !id.is_empty()) {
+                    // The profile may be in another file of the same import.
+                    Some(id) => Some(json!({ "profile": format!("{SWITCH}{id}") })),
+                    None => {
+                        self.note(NO_SWITCH);
+                        return None;
+                    }
+                }
+            }
+            "com.elgato.streamdeck.soundboard.playaudio" => {
+                let file = s["path"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())?;
+                Some(match s["volume"].as_u64().filter(|v| *v < 100) {
+                    Some(v) => json!({ "sound": { "file": file, "volume": v } }),
+                    None => json!({ "sound": file }),
+                })
+            }
+            "com.elgato.streamdeck.soundboard.stopaudio" => Some(json!({ "sound": "stop" })),
+            "com.elgato.streamdeck.system.close" => {
+                let path = s["path"].as_str().or(s["exec"].as_str())?;
+                crate::mhz::program_name(path).map(|app| json!({ "close": app }))
             }
             u if u.starts_with("com.elgato.streamdeck.") => {
                 let what = a["Name"].as_str().unwrap_or(u);
@@ -724,6 +760,52 @@ fn vk_name(vk: u32) -> Option<String> {
     })
 }
 
+const NO_SWITCH: &str = "some keys switch to profiles that aren't in this import: export and \
+                         import them together, or set those keys up again";
+
+/// Point keys that switch profile at the profiles that came over with them; the others lose
+/// that action, with a note.
+pub fn link(got: &mut Imported) {
+    let ids = std::mem::take(&mut got.ids);
+    let mut lost = false;
+    for p in &mut got.profiles {
+        if let Json::Object(m) = p {
+            for v in m.values_mut() {
+                link_in(v, &ids, &mut lost);
+            }
+        }
+    }
+    if lost && !got.notes.iter().any(|n| n.ends_with(NO_SWITCH)) {
+        got.notes.push(NO_SWITCH.to_owned());
+    }
+}
+
+/// See [`link`]. Whether `v` was itself an action that now goes nowhere.
+fn link_in(v: &mut Json, ids: &[(String, String)], lost: &mut bool) -> bool {
+    match v {
+        Json::Object(m) => {
+            if let Some(Json::String(to)) = m.get_mut("profile")
+                && let Some(id) = to.strip_prefix(SWITCH)
+            {
+                let Some((_, name)) = ids.iter().find(|(known, _)| same_page(known, id)) else {
+                    *lost = true;
+                    return true;
+                };
+                *to = name.clone();
+                return false;
+            }
+            m.retain(|_, x| !link_in(x, ids, lost));
+            // A macro whose every step went.
+            m.get("macro").is_some_and(|s| s == &json!([]))
+        }
+        Json::Array(a) => {
+            a.retain_mut(|x| !link_in(x, ids, lost));
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Drop what [`Converter::folder`] kept to find a folder's profile again.
 pub fn tidy(mut got: Imported) -> Imported {
     for p in &mut got.profiles {
@@ -777,6 +859,62 @@ mod tests {
         assert_eq!(packed.len(), 26);
         assert!(same_page(&packed, id));
         assert!(!same_page("SOMETHINGELSE", id));
+    }
+
+    #[test]
+    fn keys_that_switch_profile_find_the_other_file() {
+        let dir = std::env::temp_dir();
+        let one = |id: &str, name: &str, keys: Json, taken: &[String]| {
+            let doc = json!({ "Name": name, "Version": "1.0", "Actions": keys });
+            let files = [(
+                format!("{id}.sdProfile/manifest.json"),
+                doc.to_string().into_bytes(),
+            )]
+            .into();
+            convert(&files, "file", &dir, taken).unwrap()
+        };
+        let games = "0E9C1D2F-3A4B-4C5D-8E6F-708192A3B4C5";
+        let switch = |id: &str| json!({ "UUID": "com.elgato.streamdeck.profile.rotate", "Settings": { "ProfileUUID": id }, "States": [{ "Title": "Go" }] });
+        let mut all = one(
+            "AAAAAAAA-0000-0000-0000-000000000000",
+            "Work",
+            json!({
+                "0,0": switch(&games.to_lowercase()),
+                "1,0": switch("BBBBBBBB-0000-0000-0000-000000000000"),
+                "2,0": { "UUID": "com.elgato.streamdeck.multiactions.routine", "States": [{}],
+                         "Actions": [{ "Actions": [switch("BBBBBBBB-0000-0000-0000-000000000000"), switch(games)] }] },
+                "3,0": { "UUID": "com.elgato.streamdeck.soundboard.playaudio", "States": [{}],
+                         "Settings": { "path": "C:/s/a.mp3", "volume": 30 } },
+                "4,0": { "UUID": "com.elgato.streamdeck.soundboard.stopaudio", "States": [{}] },
+            }),
+            &[],
+        );
+        let other = one(games, "Games", json!({}), &["games".to_owned()]);
+        all.profiles.extend(other.profiles);
+        all.ids.extend(other.ids);
+        link(&mut all);
+        let keys = all.profiles[0]["keys"].as_array().unwrap();
+        assert_eq!(keys[0]["action"], json!({ "profile": "Games 2" }));
+        // One that isn't here keeps its look and loses the switch.
+        assert_eq!(keys[1]["label"], "Go");
+        assert!(keys[1].get("action").is_none(), "{:?}", keys[1]);
+        assert_eq!(
+            keys[2]["action"],
+            json!({ "macro": [{ "profile": "Games 2" }] })
+        );
+        assert_eq!(
+            keys[3]["action"],
+            json!({ "sound": { "file": "C:/s/a.mp3", "volume": 30 } })
+        );
+        assert_eq!(keys[4]["action"], json!({ "sound": "stop" }));
+        assert!(
+            all.notes
+                .iter()
+                .any(|n| n.contains("aren't in this import"))
+        );
+        let (text, _) =
+            crate::settings::doc::apply("", &json!({ "profiles": all.profiles })).unwrap();
+        crate::config::Config::parse(&text).unwrap();
     }
 
     #[test]

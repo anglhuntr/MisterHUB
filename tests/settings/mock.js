@@ -1,0 +1,46 @@
+// A made-up MisterHUB behind the Settings page: answers what the page asks of the program.
+(() => {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('tour')) localStorage.setItem('mh.tour', 'seen');
+  const config = {
+    profile: 'media', ...(q.get('lang') ? { language: q.get('lang') } : {}), ...(q.get('turn') ? { orientation: q.get('turn') } : {}),
+    lighting: { effect: 'static', color: '#1E88E5', brightness: 80 },
+    profiles: [
+      { name: 'media',
+        keys: [
+          { key: 0, label: 'Play\nPause', color: '#1E88E5', action: { media: 'play_pause' } },
+          { key: 1, label: 'Prev', action: { media: 'previous' } }, { key: 2, label: 'Next', action: { media: 'next' } },
+          { key: 3, show: 'cpu' }, { key: 4, label: 'Note\npad', color: '#2E7D32', action: { run: 'notepad.exe' } },
+          { key: 5, show: 'clock' }, { key: 6, show: 'app_volume' }, { key: 7, show: 'now_playing' },
+          { key: 14, label: 'Edit ›', color: '#6A1B9A', action: { profile: 'edit' } } ],
+        dial: { screen: 'volume', turn: { volume: 2 }, press: { media: 'mute' } },
+        knobs: { left: { turn: { volume: 2 } }, middle: { turn: { scroll: 3 } }, right: { label: 'Tabs', color: '#F59E0B', turn: { clockwise: { keys: 'ctrl+tab' }, anticlockwise: { keys: 'ctrl+shift+tab' } } } },
+        wheels: { left: { turn: { volume: 2 } }, right: { turn: { scroll: 3 } } } },
+      { name: 'edit', apps: ['code'], pages: [{ name: 'Tools', keys: [{ key: 0, label: 'Copy', action: { keys: 'ctrl+c' } }] }, { keys: [] }] },
+      { name: 'A profile with a rather long name', base: 'media', keys: [] },
+    ],
+  };
+  const mods = [['base', 'Base', '1'], ['keypad', '15-key LCD pad', '23'], ['dial', 'Dial', '134'], ['knobs', 'Knobs', '143'], ['roller', 'Scroll wheels', '33']];
+  if (q.has('faders')) mods.splice(1, 4, ['sliders', 'Faders', '21'], ['dial', 'Dial', '134'], ['knobs', 'Knobs', '143']);
+  const some = q.get('mods')?.split(',');
+  const answers = {
+    load: () => ({ path: 'C:\\config.toml', config: JSON.parse(JSON.stringify(config)), version: '0.1.1', os: 'windows', notices: true, exe: 'MisterHUB.exe',
+      systemLanguage: 'en', languages: [['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['ja', '日本語'], ['zh-Hans', '简体中文']],
+      update: q.has('update') ? { version: '0.2.0' } : null }),
+    save: (a) => { window.__saved = (window.__saved || 0) + 1; window.__config = a.config; if (window.__fail || q.get('save') === 'fail') throw new Error('Access is denied.'); return { saved: true, keptComments: true }; },
+    notice: () => (q.has('tilt') ? 'The base keeps this PC awake. It stands at an angle and sends tilt reports that Windows counts as you using the PC. Lay it flat, or change this in Settings.' : null),
+    getLights: () => 'on', devices: () => mods.filter(([k]) => !some || some.includes(k)).map(([kind, name, slot]) => ({ kind, name, slot, serial: `S${slot}` })),
+    icons: () => ({ common: window.__common, installed: false, version: '3.0', size: 3e6, outline: null, filled: null }),
+    installedApps: () => ['Blender', 'Discord', 'Firefox', 'GIMP', 'Notepad', 'OBS Studio', 'Spotify', 'Steam', 'Visual Studio Code'].map((name) => ({ name, id: name })),
+    windows: () => [], plugins: () => ({ plugins: [], broken: [], service: true, pending: false }), audioDevices: () => ['Headphones', 'Speakers'],
+    backups: () => [], timeZones: () => [{ key: 'Tokyo Standard Time', name: 'Tokyo' }], zoneTimes: () => ({}), masterHubApp: () => true, temps: () => ({ cpu: 54, gpu: 48 }),
+    secretHas: () => false, obsLists: () => ({ scenes: ['Desk', 'Gaming'], inputs: ['Mic/Aux', 'Webcam'], transitions: ['Cut', 'Fade'] }), obsInside: (a) => (a.scene ? ['Webcam', 'Logo'] : ['Blur']), pickSound: () => 'C:\\Sounds\\ding dong.mp3', pickSoundFolder: () => 'C:\\Sounds', midiOutputs: () => [], galleryList: () => [{ id: 'a', title: 'Blender', about: 'x', kind: 'app' }, { id: 'b', title: 'Doom', about: 'y', kind: 'game' }], updateCheck: () => ({ newer: null }),
+  };
+  window.__calls = [];
+  window.ipc = { postMessage(m) {
+    const { id, cmd, args } = JSON.parse(m);
+    window.__calls.push(cmd);
+    if (cmd === 'theme') return void setTimeout(() => window.MH.reply(id, true, null));
+    setTimeout(() => { try { window.MH.reply(id, true, (answers[cmd] || (() => null))(args)); } catch (e) { window.MH.reply(id, false, e.message); } }, 5);
+  } };
+})();
