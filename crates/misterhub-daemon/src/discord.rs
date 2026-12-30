@@ -176,7 +176,7 @@ fn dial() -> Option<Box<dyn Wire>> {
 fn dial() -> Option<Box<dyn Wire>> {
     let dir = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
         .iter()
-        .find_map(|v| std::env::var_os(v))
+        .find_map(std::env::var_os)
         .map_or_else(|| "/tmp".into(), std::path::PathBuf::from);
     // Installed from Flathub or the Snap Store, it has a folder of its own there.
     ["", "app/com.discordapp.Discord", "snap.discord"]
