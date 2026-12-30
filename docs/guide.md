@@ -306,16 +306,20 @@ from a terminal, it prints its log there too.
 ## Settings window
 
 Laid out like Elgato's Stream Deck app: a picture of the hub, a list of ready-made actions on
-the right, and what's selected in a panel under the hub.
+the right, and what's selected in a panel beside the hub (under it in a window narrower than
+1180 px).
 
 - Drag an action from the list onto a key, knob, wheel or the dial; while you drag, the places
   it fits are outlined. Or select a control and click an action. A key gets the action's
   title, icon and colour too (Microphone on / off also turns red while the mic is muted).
   Actions marked ↻ turn on a knob, wheel or the dial; dimmed ones don't fit what's selected.
+- The list's search knows everyday words too ("snip", "louder", "volume knob"). **Ctrl+F** goes
+  to it.
 - Drag a key onto another to swap them, or onto the list to clear it.
-- The panel shows the title, icon, background and action up front; hold and press twice,
-  title position and size, pictures, toggle states, looks and plugins are under
-  **More options**. Drag the panel's top edge to make it taller.
+- The panel shows the title and where it goes, the icon, background and action up front; hold
+  and press twice, title size, pictures, toggle states, looks and plugins are under
+  **More options**. Drag the panel's left edge to make it wider, or its top edge to make it
+  taller where it's under the hub.
 - The gear opens Settings (General, Profile, Lighting, Connections, Phone & Screen,
   Plugins, Advanced, About)
   over the hub; **Done** goes back. Colours are one click on a swatch, or any colour from the
