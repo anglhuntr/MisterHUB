@@ -47,6 +47,16 @@ pub fn local() -> Option<PathBuf> {
     }
 }
 
+/// Hold `name`, a file in [`local`], until what's returned is dropped: MisterHUB's other
+/// programs (the Settings window is one) wait for their turn. `None` when it can't be held.
+pub fn hold(name: &str) -> Option<std::fs::File> {
+    let dir = local()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = std::fs::File::create(dir.join(name)).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
 /// The folder for the browser data of a window that shows a page: `name` in [`local`].
 ///
 /// WebView2 can't keep files whose paths are over Windows' usual 260 characters: its storage

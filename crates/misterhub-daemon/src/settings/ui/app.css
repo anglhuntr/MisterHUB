@@ -609,6 +609,7 @@ input[type=text], input[type=password], input[type=number], select, textarea {
 }
 textarea { height: auto; min-height: 58px; padding: 8px 10px; resize: vertical; line-height: 1.35; }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.sign-code { margin: 8px 0; font: 600 22px/1.3 "Cascadia Mono", Consolas, monospace; letter-spacing: .12em; user-select: text; }
 input.mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 14px; }
 select { appearance: none; padding-right: 30px; cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, var(--text-2) 50%), linear-gradient(135deg, var(--text-2) 50%, transparent 50%);

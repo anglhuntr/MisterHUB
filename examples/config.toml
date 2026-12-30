@@ -48,6 +48,17 @@
 #                                  show, the other way each time; without scene, the one on air),
 #                                  { filter = "Blur", source = "Webcam", on = true },
 #                                  { transition = "Fade", duration = 300 } (all need [obs])
+#   { streamlabs = "record" }      Streamlabs Desktop: "record", "stream", "replay",
+#                                  "replay_buffer", "studio_mode", "transition", and scene, mute
+#                                  and source as for OBS (all need [streamlabs])
+#   { twitch = "clip" }            Twitch: "clip", "marker", "snooze_ad", "clear_chat",
+#                                  "slow_chat", "followers_only", "subscribers_only",
+#                                  "emotes_only", "shield", { marker = "Boss fight" },
+#                                  { ad = 60 }, { title = "..." }, { say = "..." }
+#                                  (all need [twitch] client_id = "..." and signing in)
+#   { discord = "mute" }           Discord: "mute", "deafen", "push_to_talk",
+#                                  "noise_suppression", "leave", { join = "<channel id>" }
+#                                  (all need [discord] client_id = "..." and signing in)
 #   { home_assistant = { service = "light.toggle", entity = "light.desk" } }
 #                                  a Home Assistant service (needs [home_assistant])
 #   { midi = { note = 60 } }       MIDI: a note, { cc = 7, value = 100 } or { program = 5 },
@@ -311,7 +322,7 @@ turn = { volume = 2 }
 # The fader module's sliders, 1 to 5 from the left. Each sets a level to where it stands (bottom
 # 0 %, top 100 %), only when moved: "volume", "app_in_front", { app_volume = "spotify" }, "mic",
 # "brightness" (every monitor) or { monitor = 2 }, "hub_brightness", { midi = { cc = 7 } }
-# (0 to 127; also device and channel), { obs = "Mic/Aux" }, { light = "light.desk" } (Home
+# (0 to 127; also device and channel), { obs = "Mic/Aux" }, { streamlabs = "Mic/Aux" }, { light = "light.desk" } (Home
 # Assistant; the bottom turns it off). color lights that slider's LED.
 [profiles.faders.1]
 label = "Volume"

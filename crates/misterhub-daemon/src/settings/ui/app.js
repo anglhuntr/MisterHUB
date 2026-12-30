@@ -568,7 +568,7 @@ const ACTIONS = [
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
   ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
   ['sound', 'Play a sound'], ['close', 'Close an app'],
-  ['obs', 'OBS Studio'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
+  ['obs', 'OBS Studio'], ['streamlabs', 'Streamlabs Desktop'], ['twitch', 'Twitch'], ['discord', 'Discord'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
   ['plugin', 'Plugin action'],
   ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
@@ -591,6 +591,24 @@ const OBS_NEW = {
   scene: { scene: '' }, mute: { mute: '' }, source: { source: '' }, filter: { filter: '', source: '' },
   transition_to: { transition: '' }, preview: { preview: '' },
 };
+/** What a Streamlabs Desktop action can do: as OBS, but for what Streamlabs lets others do. */
+const SL_DO = OBS_DO.filter(([k]) => ['record', 'stream', 'replay', 'scene', 'mute', 'source', 'replay_buffer', 'studio_mode', 'transition'].includes(k));
+/** What a Twitch action can do, a Discord one, and what those that need more start out as. */
+const TWITCH_DO = [
+  ['clip', 'Make a clip'], ['marker', 'Mark this moment'], ['say', 'Say something in your chat'], ['title', 'Change the stream’s title'],
+  ['ad', 'Play an ad'], ['snooze_ad', 'Put off the next ad'], ['slow_chat', 'Slow chat on or off'], ['followers_only', 'Followers-only chat on or off'],
+  ['subscribers_only', 'Subscribers-only chat on or off'], ['emotes_only', 'Emotes-only chat on or off'], ['shield', 'Shield mode on or off'], ['clear_chat', 'Clear the chat'],
+];
+const TWITCH_NEW = { say: { say: '' }, title: { title: '' }, ad: { ad: 60 } };
+const twitchKind = (v) => (typeof v === 'object' ? Object.keys(v)[0] : v);
+const DISCORD_DO = [
+  ['mute', 'Mute or unmute'], ['deafen', 'Deafen or hear again'], ['join', 'Join or leave a voice channel'], ['leave', 'Leave the voice channel'],
+  ['push_to_talk', 'Push to talk on or off'], ['noise_suppression', 'Noise suppression on or off'],
+];
+/** The programs and services a key can show the state of, as the config and people call them. */
+const FOLLOWED = { obs: 'OBS', streamlabs: 'Streamlabs Desktop', twitch: 'Twitch', discord: 'Discord' };
+/** What those do that is over at once: there is nothing to show as on. */
+const AT_ONCE = ['replay', 'transition', 'clip', 'marker', 'say', 'title', 'ad', 'snooze_ad', 'clear_chat', 'leave'];
 /** Home Assistant services most keys want. */
 const HA_SERVICES = ['light.toggle', 'light.turn_on', 'light.turn_off', 'switch.toggle', 'scene.turn_on', 'script.turn_on',
   'input_boolean.toggle', 'fan.toggle', 'cover.toggle', 'media_player.media_play_pause', 'media_player.volume_up', 'media_player.volume_down'];
@@ -918,7 +936,7 @@ const FADERS = [1, 2, 3, 4, 5];
 const FADER_SETS = [['', 'Nothing'], ['volume', 'Master volume'], ['app_in_front', 'Volume of the app in front'],
   ['app_volume', 'One app’s volume'], ['mic', 'Microphone level'], ['brightness', 'Monitor brightness'],
   ['hub_brightness', 'Hub screen brightness'], ['midi', 'MIDI control change'], ['obs', 'OBS source volume'],
-  ['light', 'Home Assistant light']];
+  ['streamlabs', 'Streamlabs Desktop source volume'], ['light', 'Home Assistant light']];
 /** The menu's kind for a fader's `sets`. */
 function faderKind(s) {
   if (!s) return '';
@@ -936,7 +954,7 @@ function faderLabel(f) {
   if (k === 'app_volume') return raw(s.app_volume ? `${s.app_volume[0].toUpperCase()}${s.app_volume.slice(1)}` : '');
   if (k === 'brightness' && s.monitor) return `Monitor ${s.monitor}`;
   if (k === 'midi') return `CC ${s.midi?.cc ?? ''}`;
-  if (k === 'obs') return raw(s.obs);
+  if (k === 'obs' || k === 'streamlabs') return raw(s[k]);
   if (k === 'light') return raw(String(s.light || '').split('.').pop().replace(/_/g, ' '));
   return { volume: 'Volume', app_in_front: 'App in front', mic: 'Mic level', brightness: 'Brightness', hub_brightness: 'Hub screens' }[k] || k;
 }
@@ -1274,8 +1292,20 @@ function describeAction(a) {
   if (a.seek !== undefined) return `Seek ${a.seek > 0 ? '+' : ''}${a.seek} s`;
   if (a.timer !== undefined) return a.timer === 'stop' ? 'Stop the timer' : `Timer ${a.timer} min`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
-  if (a.obs !== undefined) {
-    const v = a.obs;
+  if (a.twitch !== undefined) {
+    const v = a.twitch;
+    const kind = twitchKind(v);
+    if (kind === 'say') return `Say “${v.say}”`;
+    if (kind === 'ad') return `Play an ad (${v.ad} s)`;
+    return TWITCH_DO.find(([k]) => k === kind)?.[1] || 'Twitch';
+  }
+  if (a.discord !== undefined) {
+    const v = a.discord;
+    if (typeof v === 'object') return v.name ? `Join ${v.name}` : 'Join or leave a voice channel';
+    return DISCORD_DO.find(([k]) => k === v)?.[1] || 'Discord';
+  }
+  if (a.obs !== undefined || a.streamlabs !== undefined) {
+    const v = a.obs ?? a.streamlabs;
     if (typeof v === 'string') {
       return {
         record: 'Record', stream: 'Stream', pause: 'Pause recording', replay: 'Save replay', virtualcam: 'Virtual camera',
@@ -1440,6 +1470,40 @@ function libraryGroups() {
       { name: 'Save the replay buffer', icon: 'save', label: 'Replay', action: { obs: 'replay' } },
       { name: 'Virtual camera', icon: 'video', label: 'Camera', action: { obs: 'virtualcam' } },
       { name: 'Put the preview on air', icon: 'forward', label: 'On air', action: { obs: 'transition' } },
+    ]]);
+  }
+  if (S.doc.streamlabs) {
+    groups.push(['Streamlabs Desktop', [
+      { name: 'Record', icon: 'record', label: 'Record', action: { streamlabs: 'record' } },
+      { name: 'Stream', icon: 'stream', label: 'Stream', action: { streamlabs: 'stream' } },
+      ...(S.slLists?.scenes || []).map(({ name }) => ({ name: `Scene ${name}`, icon: 'image', label: name, action: { streamlabs: { scene: name } } })),
+      { name: 'Switch scene', icon: 'image', label: 'Scene', action: { streamlabs: { scene: '' } } },
+      { name: 'Show or hide a source', icon: 'video', label: 'Source', action: { streamlabs: { source: '' } } },
+      { name: 'Mute or unmute a source', icon: 'mute', label: 'Mute', action: { streamlabs: { mute: '' } } },
+      { name: 'Save the replay buffer', icon: 'save', label: 'Replay', action: { streamlabs: 'replay' } },
+      { name: 'Put the preview on air', icon: 'forward', label: 'On air', action: { streamlabs: 'transition' } },
+    ]]);
+  }
+  if (S.doc.twitch) {
+    groups.push(['Twitch', [
+      { name: 'Make a clip', icon: 'video', label: 'Clip', action: { twitch: 'clip' } },
+      { name: 'Mark this moment', icon: 'flag', label: 'Marker', action: { twitch: 'marker' } },
+      { name: 'Say something in your chat', icon: 'chat', label: 'Say', action: { twitch: { say: '' } } },
+      { name: 'Play an ad', icon: 'play', label: 'Ad', action: { twitch: { ad: 60 } } },
+      { name: 'Put off the next ad', icon: 'stopwatch', label: 'Snooze ad', action: { twitch: 'snooze_ad' } },
+      { name: 'Slow chat on or off', icon: 'chat', label: 'Slow chat', action: { twitch: 'slow_chat' } },
+      { name: 'Followers-only chat on or off', icon: 'heart', label: 'Followers', action: { twitch: 'followers_only' } },
+      { name: 'Shield mode on or off', icon: 'lock', label: 'Shield', action: { twitch: 'shield' } },
+      { name: 'Clear the chat', icon: 'delete', label: 'Clear chat', action: { twitch: 'clear_chat' } },
+    ]]);
+  }
+  if (S.doc.discord) {
+    groups.push(['Discord', [
+      { name: 'Mute or unmute', icon: 'mic-off', label: 'Mute', action: { discord: 'mute' } },
+      { name: 'Deafen or hear again', icon: 'headphones', label: 'Deafen', action: { discord: 'deafen' } },
+      { name: 'Join or leave a voice channel', icon: 'people', label: 'Join', action: { discord: { join: '' } } },
+      { name: 'Leave the voice channel', icon: 'phone', label: 'Leave', action: { discord: 'leave' } },
+      { name: 'Push to talk on or off', icon: 'mic', label: 'Push to talk', action: { discord: 'push_to_talk' } },
     ]]);
   }
   groups.push(['Pages', [
@@ -1634,6 +1698,17 @@ const IDEAS = [
       keys: [{ name: 'Stream', label: 'Stream', icon: 'stream', action: { obs: 'stream' } }, { name: 'Record', label: 'Record', icon: 'record', action: { obs: 'record' } },
         { name: 'Pause recording', label: 'Pause', icon: 'pause', action: { obs: 'pause' } }, { name: 'Save the replay buffer', label: 'Replay', icon: 'save', action: { obs: 'replay' } },
         { name: 'Studio mode', label: 'Studio', icon: 'camera', action: { obs: 'studio_mode' } }, { name: 'Put the preview on air', label: 'On air', icon: 'forward', action: { obs: 'transition' } }] },
+    { name: 'Streaming with Streamlabs Desktop', icon: 'stream', about: 'Go live, record and save a replay. The keys show what’s on.', needs: 'streamlabs',
+      keys: [{ name: 'Stream', label: 'Stream', icon: 'stream', action: { streamlabs: 'stream' } }, { name: 'Record', label: 'Record', icon: 'record', action: { streamlabs: 'record' } },
+        { name: 'Save the replay buffer', label: 'Replay', icon: 'save', action: { streamlabs: 'replay' } }, { name: 'Studio mode', label: 'Studio', icon: 'camera', action: { streamlabs: 'studio_mode' } }] },
+    { name: 'Your Twitch channel', icon: 'video', about: 'Clip and mark the good moments, put off an ad and calm the chat.', needs: 'twitch',
+      keys: [{ name: 'Make a clip', label: 'Clip', icon: 'video', action: { twitch: 'clip' } }, { name: 'Mark this moment', label: 'Marker', icon: 'flag', action: { twitch: 'marker' } },
+        { name: 'Put off the next ad', label: 'Snooze ad', icon: 'stopwatch', action: { twitch: 'snooze_ad' } }, { name: 'Slow chat on or off', label: 'Slow chat', icon: 'chat', action: { twitch: 'slow_chat' } },
+        { name: 'Shield mode on or off', label: 'Shield', icon: 'lock', action: { twitch: 'shield' } }] },
+    { name: 'Discord calls', icon: 'headphones', about: 'Mute, deafen and leave, whatever is in front. The keys show what’s on.', needs: 'discord',
+      keys: [{ name: 'Mute or unmute', label: 'Mute', icon: 'mic-off', action: { discord: 'mute' } }, { name: 'Deafen or hear again', label: 'Deafen', icon: 'headphones', action: { discord: 'deafen' } },
+        { name: 'Push to talk on or off', label: 'Push to talk', icon: 'mic', action: { discord: 'push_to_talk' } },
+        { name: 'Leave the voice channel', label: 'Leave', icon: 'phone', color: '#7F1D1D', action: { discord: 'leave' } }] },
   ]],
   ['Work', [
     { name: 'Edit text', icon: 'edit', about: 'Undo, copy, paste, find and save, in any app.',
@@ -1712,10 +1787,11 @@ function addIdea(idea, fresh = false) {
   }, { panel: true });
   S.sel = { t: 'none' };
   if (idea.dial) select({ t: 'dial' });
-  if (idea.needs === 'obs' && !S.doc.obs) select({ t: 'connections' });
+  const off = idea.needs && !S.doc[idea.needs];
+  if (off) select({ t: 'connections' });
   renderAll();
   showPicked();
-  toast(idea.needs === 'obs' && !S.doc.obs ? 'Added. Turn OBS on here to use the keys.'
+  toast(off ? `Added. Turn ${FOLLOWED[idea.needs]} on here to use the keys.`
     : fresh ? `“${P().name}” is a profile of its own now.`
       : idea.dial ? 'The dial has a menu now. Undo (Ctrl+Z) takes it back.'
         : stuck ? `Added page ${page + 1}. Put “Next page” (under Pages in the list) on a key or knob of each page, so the hub can turn to it.`
@@ -2739,6 +2815,9 @@ function defaultAction(t) {
     case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
     case 'obs': return { obs: 'record' };
+    case 'streamlabs': return { streamlabs: 'record' };
+    case 'twitch': return { twitch: 'clip' };
+    case 'discord': return { discord: 'mute' };
     case 'plugin': return { plugin: { action: pluginSteps()[0]?.[1][0].uuid || '', id: newId() } };
     case 'home_assistant': return { home_assistant: { service: 'light.toggle' } };
     case 'midi': return { midi: { note: 60 } };
@@ -2854,6 +2933,84 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       })));
     }
     kids.push(hint(S.doc.obs ? 'Sent to OBS through its WebSocket server.' : 'Turn OBS on under Settings › Connections first.', !S.doc.obs));
+  } else if (t === 'streamlabs') {
+    const v = a.streamlabs;
+    const kind = obsKind(v);
+    const store = (patch, structural = false) => {
+      const next = { ...v, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      set({ streamlabs: next }, structural, structural ? null : tag);
+    };
+    const name = (key, label, placeholder, list, optional = false) => h('div', { class: 'field' }, h('input', {
+      type: 'text', value: v[key] || '', list: `sl-${key}-list`, placeholder, spellcheck: 'false', 'aria-label': label,
+      oninput: (e) => store({ [key]: e.target.value || (optional ? undefined : '') }),
+      // What's in the scene are the source's suggestions.
+      onchange: () => { if (optional) renderPanel(); },
+    }), h('datalist', { id: `sl-${key}-list` }, (list || []).map((n) => h('option', { value: n }))));
+    const scenes = S.slLists?.scenes || [];
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'What Streamlabs Desktop does', onchange: (e) => set({ streamlabs: OBS_NEW[e.target.value] || e.target.value }, true),
+    }, SL_DO.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
+    if (typeof v === 'object') loadSlLists();
+    if (kind === 'scene') kids.push(name('scene', 'Scene', 'Scene name', scenes.map((s) => s.name)));
+    if (kind === 'mute') kids.push(name('mute', 'Source', 'Mic/Aux', S.slLists?.sounds));
+    if (kind === 'source') {
+      const inside = v.scene ? scenes.filter((s) => s.name === v.scene) : scenes;
+      kids.push(name('scene', 'Scene', 'The scene on air', scenes.map((s) => s.name), true),
+        name('source', 'Source', 'Source name', [...new Set(inside.flatMap((s) => s.items))]),
+        h('div', { class: 'field' }, seg([['flip', 'Switch'], ['yes', 'Show'], ['no', 'Hide']], v.show === undefined ? 'flip' : v.show ? 'yes' : 'no',
+          (x) => store({ show: x === 'flip' ? undefined : x === 'yes' }, true))));
+    }
+    kids.push(needsOn('streamlabs') || hint('Sent to Streamlabs Desktop on this computer.'));
+  } else if (t === 'twitch') {
+    const v = a.twitch;
+    const kind = twitchKind(v);
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'What to do on Twitch', onchange: (e) => set({ twitch: TWITCH_NEW[e.target.value] || e.target.value }, true),
+    }, TWITCH_DO.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
+    const words = (label, max, placeholder, value, store) => field(label, h('input', {
+      type: 'text', value, maxlength: max, placeholder, 'aria-label': label, oninput: (e) => set({ twitch: store(e.target.value) }, false, tag),
+    }));
+    if (kind === 'say') kids.push(words('Message', 500, 'Back in five minutes', v.say, (say) => ({ say })));
+    if (kind === 'title') kids.push(words('Title', 140, 'What’s on today', v.title, (title) => ({ title })));
+    if (kind === 'marker') kids.push(words('Description', 140, 'Can be empty', v.marker || '', (marker) => (marker.trim() ? { marker } : 'marker')));
+    if (kind === 'ad') {
+      kids.push(field('Seconds', seg([30, 60, 90, 120, 150, 180].map((n) => [n, String(n)]), v.ad, (n) => set({ twitch: { ad: Number(n) } }, true))));
+    }
+    kids.push(needsOn('twitch') || hint({
+      clip: 'Clips the last half minute. You find it among your clips on Twitch. Works only while you’re live.',
+      marker: 'Marks this moment of the stream, to find it again in the recording. Works only while you’re live, with past broadcasts stored.',
+      ad: 'For Twitch affiliates and partners, while live.',
+      snooze_ad: 'Puts the next ad off by five minutes. For affiliates and partners who have ads scheduled.',
+      shield: 'Shield mode is what you set it to do on Twitch, for when a chat is under attack.',
+      clear_chat: 'Removes every message from the chat, for everyone.',
+      say: 'Sent as you, in your own chat.',
+    }[kind] || 'For the channel you’re signed in to.'));
+  } else if (t === 'discord') {
+    const v = a.discord;
+    const kind = typeof v === 'object' ? 'join' : v;
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'What Discord does', onchange: (e) => set({ discord: e.target.value === 'join' ? { join: '' } : e.target.value }, true),
+    }, DISCORD_DO.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
+    if (kind === 'join') {
+      loadDiscordChannels();
+      const all = S.discordChannels || [];
+      const known = all.some((c) => c.id === v.join);
+      kids.push(field('Voice channel', h('select', {
+        'aria-label': 'Voice channel', onchange: (e) => {
+          const c = all.find((x) => x.id === e.target.value);
+          if (c) set({ discord: { join: c.id, name: c.name } }, true);
+        },
+      }, v.join ? null : h('option', { value: '', selected: true }, all.length ? 'Choose a channel' : 'No channels yet'),
+      v.join && !known ? h('option', { value: v.join, selected: true }, raw(v.name || v.join)) : null,
+      all.map((c) => h('option', { value: c.id, selected: c.id === v.join }, raw(`${c.name} · ${c.server}`))))),
+      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => loadDiscordChannels(true) }, 'Fetch channels')));
+    }
+    kids.push(needsOn('discord') || hint({
+      join: 'Joins the channel, also from another one. Pressed again, it leaves.',
+      mute: 'Also ends being deafened, as Discord’s own button does.',
+      push_to_talk: 'Switches between push to talk and voice activity. The key to hold is the one set in Discord.',
+    }[kind] || 'Works while Discord’s desktop app is open, whatever is in front.'));
   } else if (t === 'home_assistant') {
     const v = a.home_assistant || {};
     const store = (patch, structural = false) => {
@@ -3705,11 +3862,11 @@ function appIconField(k, edit) {
 }
 
 /** For a key that shows an app: whether it marks the app as open, and closes it when held.
- * For one that does something in OBS: whether it marks that as on. */
+ * For one that does something in OBS or the like: whether it marks that as on. */
 function markFields(k, edit) {
-  const obs = k.action?.obs;
-  if (obs !== undefined && !k.running) {
-    if (['replay', 'transition'].includes(obs) || k.looks?.length || k.toggle) return null;
+  const does = Object.keys(FOLLOWED).map((s) => k.action?.[s]).find((v) => v !== undefined);
+  if (does !== undefined && !k.running) {
+    if (AT_ONCE.includes(twitchKind(does)) || k.looks?.length || k.toggle) return null;
     return field('Dot while it’s on', seg([['yes', 'Yes'], ['no', 'No']], k.dot === false ? 'no' : 'yes', (v) => edit((kk) => setOrDel(kk, 'dot', v === 'no' ? false : undefined))),
       hint('In the corner of the key, on the hub: red for what’s on air, recording or muted, green for the rest.'));
   }
@@ -4147,7 +4304,7 @@ function faderPanel(n) {
     onchange: (e) => {
       const k = e.target.value;
       setSets(!k ? undefined : k === 'app_volume' ? { app_volume: '' } : k === 'midi' ? { midi: { cc: 7 } }
-        : k === 'obs' ? { obs: '' } : k === 'light' ? { light: '' } : k);
+        : k === 'obs' ? { obs: '' } : k === 'streamlabs' ? { streamlabs: '' } : k === 'light' ? { light: '' } : k);
     },
   }, FADER_SETS.map(([v, label]) => h('option', { value: v, selected: v === kind }, label))))];
   const tag = `fader:${n}:sets`;
@@ -4207,6 +4364,13 @@ function faderPanel(n) {
     }), h('datalist', { id: 'obs-inputs' }, (S.obsLists?.inputs || []).map((x) => h('option', { value: x })))),
     hint(S.doc.obs ? 'Sets the source’s volume in OBS’s audio mixer.' : 'Turn OBS on under Settings › Connections first.', !S.doc.obs));
     loadObsLists();
+  } else if (kind === 'streamlabs') {
+    kids.push(field(null, h('input', {
+      type: 'text', value: s.streamlabs || '', list: 'sl-sounds', placeholder: 'Mic/Aux', spellcheck: 'false', 'aria-label': 'Source',
+      oninput: (e) => setSets({ streamlabs: e.target.value }, false, tag),
+    }), h('datalist', { id: 'sl-sounds' }, (S.slLists?.sounds || []).map((x) => h('option', { value: x })))),
+    needsOn('streamlabs') || hint('Moves the source’s slider in Streamlabs Desktop’s mixer.'));
+    loadSlLists();
   } else if (kind === 'light') {
     kids.push(field(null, h('input', {
       type: 'text', class: 'mono', value: s.light || '', list: 'ha-lights', placeholder: 'light.desk', spellcheck: 'false', 'aria-label': 'Light',
@@ -4591,6 +4755,69 @@ function generalPanel() {
 
 /* ------------------------------------------------------------ connections */
 
+/**
+ * Signing in to Twitch (with a code typed on its page) or Discord (allowed in its own window):
+ * the app's ID, and who is signed in.
+ */
+function signInSection(service, onOff, { idLabel, idName, placeholder, page, pageLabel, steps }) {
+  const name = FOLLOWED[service];
+  const at = S.doc[service];
+  const kids = [field(`Use ${name}`, onOff(service, () => ({ client_id: '' })))];
+  if (at) {
+    loadWho(service);
+    const who = S.who?.[service];
+    const waiting = S.signing?.[service];
+    const signIn = async () => {
+      S.signing ||= {};
+      const mine = S.signing[service] = { code: null };
+      const current = () => S.signing[service] === mine;
+      renderPanel();
+      try {
+        await saveWaiting();
+        const args = { client_id: at.client_id || '' };
+        let got;
+        if (service === 'twitch') {
+          const { code } = await MH.call('twitchSignIn', args);
+          if (!current()) return;
+          mine.code = code;
+          renderPanel();
+          got = await MH.call('twitchWait');
+        } else got = await MH.call('discordSignIn', args);
+        S.who[service] = got || '';
+        S.discordAsked = false;
+        toast(`Signed in to ${name}.`);
+      } catch (e) {
+        if (current()) toast(`${name}: ${e.message}`);
+      } finally {
+        if (current()) { delete S.signing[service]; renderPanel(); }
+      }
+    };
+    kids.push(field(idLabel, h('input', {
+      type: 'text', class: 'mono', value: at.client_id || '', placeholder, spellcheck: 'false', autocomplete: 'off', 'aria-label': idName,
+      oninput: (e) => commit((d) => { d[service].client_id = e.target.value.trim(); }, { panel: false, tag: `${service}:id` }),
+      onchange: () => renderPanel(),
+    })));
+    if (waiting) {
+      kids.push(h('div', { class: 'field', role: 'status' }, waiting.code
+        ? [hint('Twitch’s page is open in your browser. Check that it shows this code, and allow MisterHUB there:'), h('div', { class: 'sign-code' }, raw(waiting.code))]
+        : hint(service === 'discord' ? 'Discord is asking whether to allow it: answer in Discord’s own window.' : 'Asking Twitch for a code…')),
+      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => { delete S.signing[service]; if (service === 'twitch') MH.call('twitchSignOut', { client_id: '' }).catch(() => {}); renderPanel(); } }, 'Cancel')));
+    } else if (who !== null && who !== undefined) {
+      kids.push(h('div', { class: 'row' }, h('div', { class: 'grow' }, who ? `Signed in as ${who}` : 'Signed in'),
+        h('button', {
+          class: 'btn small', 'aria-label': `Sign out of ${name}`, onclick: () => MH.call(`${service}SignOut`, { client_id: at.client_id || '' })
+            .then(() => { S.who[service] = null; S.discordChannels = null; toast(`Signed out of ${name}.`); renderPanel(); }).catch((e) => toast(`${name}: ${e.message}`)),
+        }, 'Sign out')));
+    } else {
+      kids.push(h('div', { class: 'row' },
+        h('button', { class: 'btn small primary', disabled: !at.client_id, 'aria-label': `Sign in to ${name}`, onclick: signIn }, 'Sign in'),
+        h('button', { class: 'btn small', onclick: () => MH.call('openLink', { name: page }).catch((e) => toast(e.message)) }, pageLabel)));
+    }
+  }
+  kids.push(...steps.map((s) => hint(s)));
+  return section(name, ...kids);
+}
+
 /** Asked once a session, when an editor or the Connections page first wants them. */
 function loadObsLists(force = false) {
   if (!S.doc.obs || (S.obsAsked && !force)) return;
@@ -4610,6 +4837,40 @@ function obsInside(what) {
       .then((names) => { S.obsIn[key] = names || []; if (!busy()) renderPanel(); }).catch(() => { delete S.obsIn[key]; });
   }
   return S.obsIn[key];
+}
+/** Says to turn a service on, or sign in to it, when an action for it couldn't work yet. */
+function needsOn(service) {
+  const name = FOLLOWED[service];
+  if (!S.doc[service]) return hint(`Turn ${name} on under Settings › Connections first.`, true);
+  if (service === 'streamlabs') return null;
+  loadWho(service);
+  return S.who?.[service] === null ? hint(`Sign in to ${name} under Settings › Connections first.`, true) : null;
+}
+function loadSlLists(force = false) {
+  if (!S.doc.streamlabs || (S.slAsked && !force)) return;
+  S.slAsked = true;
+  MH.call('streamlabsLists').then((r) => {
+    S.slLists = r;
+    if (force) toast('Streamlabs Desktop answered.');
+    if (force || !busy()) renderPanel();
+    renderLibrary();
+  }).catch((e) => { if (force) toast(e.message); });
+}
+function loadDiscordChannels(force = false) {
+  if (!S.doc.discord?.client_id || (S.discordAsked && !force)) return;
+  S.discordAsked = true;
+  MH.call('discordChannels', { client_id: S.doc.discord.client_id })
+    .then((r) => { S.discordChannels = r; renderPanel(); }).catch((e) => { if (force) toast(`Discord: ${e.message}`); });
+}
+/** Who is signed in to Twitch or Discord: a name, null for nobody, undefined until it's known. */
+function loadWho(service, force = false) {
+  S.who ||= {};
+  S.whoAsked ||= {};
+  const id = S.doc[service]?.client_id || '';
+  if (S.whoAsked[service] === id && !force) return;
+  S.whoAsked[service] = id;
+  MH.call(`${service}Who`, { client_id: id })
+    .then((name) => { S.who[service] = name ?? null; if (!busy()) renderPanel(); }).catch(() => {});
 }
 function loadHaEntities(force = false) {
   if (!S.doc.home_assistant?.url || (S.haAsked && !force)) return;
@@ -4702,8 +4963,22 @@ function connectionsPanel() {
   ];
 
   return [
-    panelHead('Connections', 'OBS Studio, Home Assistant and MIDI'),
+    panelHead('Connections', 'OBS, Streamlabs, Twitch, Discord, Home Assistant and MIDI'),
     section('OBS Studio', ...obsKids),
+    section('Streamlabs Desktop',
+      field('Use Streamlabs Desktop', onOff('streamlabs', () => ({}))),
+      S.doc.streamlabs ? h('div', { class: 'row' }, h('button', { class: 'btn small', 'aria-label': 'Fetch scenes from Streamlabs Desktop', onclick: () => loadSlLists(true) }, 'Fetch scenes')) : null,
+      hint('Nothing to set up: with Streamlabs Desktop open on this computer, keys can stream, record, save a replay, switch scenes, show sources and mute them, and have a dot while what they do is on.')),
+    signInSection('twitch', onOff, {
+      idLabel: 'Client ID', idName: 'Twitch client ID', placeholder: 'From Twitch’s developer console', page: 'twitch_apps', pageLabel: 'Get a client ID',
+      steps: ['Keys can clip, mark a moment, run or put off ads, talk in your chat and switch its modes.',
+        ...(S.doc.twitch ? ['To get a client ID, register an application on Twitch’s developer page: any name, http://localhost as the redirect address, any category, and Public as the client type. Then copy its client ID here. It isn’t a secret.'] : [])],
+    }),
+    signInSection('discord', onOff, {
+      idLabel: 'Application ID', idName: 'Discord application ID', placeholder: 'From Discord’s developer page', page: 'discord_apps', pageLabel: 'Get an application ID',
+      steps: ['Keys can mute, deafen, switch to push to talk and join voice channels, in Discord’s desktop app.',
+        ...(S.doc.discord ? ['To get an application ID, make a new application on Discord’s developer page. Under OAuth2, switch on Public Client, add the redirect http://localhost and save. Then copy the application ID here. It isn’t a secret.'] : [])],
+    }),
     section('Home Assistant', ...haKids),
     section('MIDI', ...midiKids),
   ];
@@ -4826,6 +5101,8 @@ const WHEN = [
   ['mic_in_use', 'An app is using a microphone (on air)'], ['camera_in_use', 'An app is using a camera'],
   ['playing', 'Something is playing'], ['timer_running', 'The timer is going'], ['timer_done', 'The timer just ran out'],
   ['obs_recording', 'OBS is recording'], ['obs_streaming', 'OBS is streaming'],
+  ['streamlabs_recording', 'Streamlabs Desktop is recording'], ['streamlabs_streaming', 'Streamlabs Desktop is streaming'],
+  ['discord_muted', 'You’re muted in Discord'], ['discord_deafened', 'You’re deafened in Discord'], ['discord_in_voice', 'You’re in a voice channel in Discord'],
   ['always', 'Always'],
 ];
 const LIGHTS = [['all', 'All LEDs'], ['base', 'The base'], ['knobs', 'The knobs'], ['sliders', 'The faders']];

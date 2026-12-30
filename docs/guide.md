@@ -67,7 +67,7 @@ from a terminal, it prints its log there too.
   stands, bottom 0 % to top 100 %: `"volume"`, `"app_in_front"`, `{ app_volume = "spotify" }`,
   `"mic"`, `"brightness"` (every monitor) or `{ monitor = 2 }`, `"hub_brightness"`,
   `{ midi = { cc = 7 } }` (0 to 127, with an optional `device` and `channel`),
-  `{ obs = "Mic/Aux" }` (a source's volume) or `{ light = "light.desk" }` (a Home Assistant
+  `{ obs = "Mic/Aux" }` or `{ streamlabs = "Mic/Aux" }` (a source's volume) or `{ light = "light.desk" }` (a Home Assistant
   light; the bottom turns it off). A fader sends only when it moves, so nothing jumps when
   MisterHUB starts or the profile changes, and no faster than what it sets takes it. A `color`
   lights that fader's LED over the fader lighting.
@@ -145,6 +145,33 @@ from a terminal, it prints its log there too.
   a key with looks or a second state of its own shows those instead. `[obs]` in
   the config turns it on (`address = "ws://127.0.0.1:4455"` is the usual one), and key looks
   can use `when = "obs_recording"` or `"obs_streaming"`.
+- Streamlabs Desktop, open on this computer: `{ streamlabs = "record" }`, `"stream"`, `"replay"`
+  (saves the replay buffer), `"replay_buffer"`, `"studio_mode"` and `"transition"`, and
+  `{ streamlabs = { scene = "Gaming" } }`, `{ streamlabs = { mute = "Mic/Aux" } }` and
+  `{ streamlabs = { source = "Webcam", scene = "Desk", show = true } }`, all as for OBS. An empty
+  `[streamlabs]` in the config turns it on; there is nothing else to set up. Key looks can use
+  `when = "streamlabs_recording"` or `"streamlabs_streaming"`.
+- Twitch, for the channel you're signed in to: `{ twitch = "clip" }`, `"marker"` (or
+  `{ twitch = { marker = "Boss fight" } }`), `"snooze_ad"`, `"clear_chat"`, `"slow_chat"`,
+  `"followers_only"`, `"subscribers_only"`, `"emotes_only"` and `"shield"` (each on or off), and
+  `{ twitch = { ad = 60 } }` (30 to 180 seconds, in steps of 30), `{ twitch = { title = "…" } }`
+  and `{ twitch = { say = "…" } }` (in your own chat). Clips, markers and ads work only while
+  you're live; ads are for affiliates and partners.
+- Discord's desktop app: `{ discord = "mute" }`, `"deafen"`, `"push_to_talk"` and
+  `"noise_suppression"` (each on or off), `"leave"`, and `{ discord = { join = "<channel id>" } }`,
+  which leaves again when pressed in that channel. Key looks can use `when = "discord_muted"`,
+  `"discord_deafened"` or `"discord_in_voice"`.
+- Keys for these three have the same dot as OBS's while what they do is on.
+- Twitch and Discord need an application of your own, which is free, and its ID, which isn't a
+  secret (`[twitch]` and `[discord]` with `client_id = "…"`, or **Settings › Connections**,
+  where you sign in too):
+  - Twitch: [register an application](https://dev.twitch.tv/console/apps/create) with
+    `http://localhost` as the redirect address and **Public** as the client type, and copy its
+    client ID. Signing in opens Twitch's page, where you allow it.
+  - Discord: make an application on the [developer page](https://discord.com/developers/applications),
+    switch on **Public Client** under OAuth2, add the redirect `http://localhost`, and copy its
+    application ID. Discord itself then asks whether to allow it. An application Discord hasn't
+    approved works only for its owner and the testers they invite.
 - Home Assistant: `{ home_assistant = { service = "light.toggle", entity = "light.desk" } }`
   calls a service, with any extra `data = { brightness_step_pct = 10 }`. `[home_assistant]`
   gives its address (`url = "http://homeassistant.local:8123"`).

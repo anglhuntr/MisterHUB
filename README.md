@@ -36,7 +36,8 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   a camera in use or a running timer.
 - **Connections:** OBS Studio (scenes, sources, filters, transitions, recording, streaming, replay
   buffer, studio mode, muting; keys show what's on air),
-  Home Assistant and MIDI.
+  Streamlabs Desktop, Twitch (clips, markers, ads, chat), Discord (mute, deafen, voice
+  channels), Home Assistant and MIDI.
 - **Ideas:** ready-made sets of keys (music, calls, Teams, Zoom, OBS, focus time, Windows
   shortcuts and more) that go on with one click.
 - **A menu on the dial:** turn to choose, press to run.
