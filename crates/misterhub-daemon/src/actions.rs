@@ -286,8 +286,10 @@ impl Runner {
             Action::GameKeys(combo) | Action::HoldKeys(combo) => {
                 let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
                 #[cfg(windows)]
-                let held: Vec<Held> = self.held.iter().flat_map(|(_, k)| k.clone()).collect();
-                game_chord(&keys, &held)?;
+                {
+                    let held: Vec<Held> = self.held.iter().flat_map(|(_, k)| k.clone()).collect();
+                    game_chord(&keys, &held)?;
+                }
                 // Elsewhere games read the same key presses as everything else.
                 #[cfg(not(windows))]
                 self.chord(&keys)?;
