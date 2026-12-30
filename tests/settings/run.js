@@ -8,9 +8,11 @@
 'use strict';
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const SRC = path.join(__dirname, '../../crates/misterhub-daemon/src');
 const LANGUAGES = fs.readdirSync(path.join(SRC, 'i18n')).filter((f) => f.endsWith('.json')).map((f) => path.basename(f, '.json'));
@@ -34,6 +36,7 @@ const HUB_FILES = {
   '/': () => ['text/html', fs.readFileSync(path.join(SRC, 'on_screen/ui/index.html'), 'utf8')
     .replace('<script src="/app.js">', '<script src="/mock.js"></script><script src="/app.js">')],
   '/app.js': () => ['text/javascript', fs.readFileSync(path.join(SRC, 'on_screen/ui/app.js'))],
+  '/seal.js': () => ['text/javascript', fs.readFileSync(path.join(SRC, 'on_screen/ui/seal.js'))],
   '/app.css': () => ['text/css', fs.readFileSync(path.join(SRC, 'on_screen/ui/app.css'))],
   '/mock.js': () => ['text/javascript', fs.readFileSync(path.join(__dirname, 'hub-mock.js'))],
   '/words.json': () => ['application/json', '{"language":"en","words":{}}'],
@@ -477,11 +480,82 @@ const TESTS = {
 };
 const LINK = '0123456789abcdef0123456789abcdef';
 Object.assign(TESTS, {
+  async 'on screen: the page seals as MisterHUB does, and as Node does'() {
+    const Seal = vm.runInNewContext(`${fs.readFileSync(path.join(SRC, 'on_screen/ui/seal.js'), 'utf8')};Seal`, { TextEncoder, crypto: crypto.webcrypto });
+    const same = (a, b, what) => { if (a !== b) throw new Error(`${what}: ${a}, not ${b}`); };
+    const hex = (b) => Buffer.from(b).toString('hex');
+    // seal.rs checks MisterHUB's side against the same file.
+    const e = JSON.parse(fs.readFileSync(path.join(__dirname, 'seal.json'), 'utf8'));
+    const both = `${e.nonce} ${e.mine}`;
+    same(Seal.proof(e.key, both), e.proof, 'proof');
+    same(Seal.ownKey(e.key, both), e.own, 'own key');
+    const keys = Seal.session(e.key, both);
+    for (const to of ['to', 'from']) {
+      const [seal, open] = [Seal.way(keys[to]), Seal.way(keys[to])];
+      for (const [plain, sealed] of e[to]) {
+        same(hex(seal.seal(Buffer.from(plain))), sealed, to);
+        same(Buffer.from(open.open(Buffer.from(sealed, 'hex'))).toString(), plain, 'back again');
+      }
+    }
+    // Whatever's in it and however long, with the numbers most likely to go wrong too.
+    for (const fill of [null, 0, 255]) {
+      const key = fill === null ? crypto.randomBytes(32) : Buffer.alloc(32, fill);
+      const [seal, open] = [Seal.way(key), Seal.way(key)];
+      for (let n = 0; n < 400; n++) {
+        const plain = fill === null ? crypto.randomBytes(n === 399 ? 70000 : n) : Buffer.alloc(n, fill);
+        const iv = Buffer.alloc(12);
+        iv.writeUInt32LE(n, 4);
+        const c = crypto.createCipheriv('chacha20-poly1305', key, iv, { authTagLength: 16 });
+        const want = Buffer.concat([c.update(plain), c.final(), c.getAuthTag()]);
+        same(hex(seal.seal(plain)), hex(want), `${n} bytes`);
+        same(hex(open.open(want)), hex(plain), `${n} bytes back`);
+      }
+    }
+    // Nothing that was touched, cut short, repeated or left out.
+    const key = crypto.randomBytes(32);
+    const from = Seal.way(key);
+    const [first, second] = [from.seal(Buffer.from('first')), from.seal(Buffer.from('second'))];
+    for (let i = 0; i < first.length; i++) {
+      const bad = Buffer.from(first);
+      bad[i] ^= 1;
+      same(Seal.way(key).open(bad), null, 'touched');
+      same(Seal.way(key).open(first.subarray(0, i)), null, 'cut short');
+    }
+    same(Seal.way(key).open(second), null, 'one left out');
+    const to = Seal.way(key);
+    same(Buffer.from(to.open(first)).toString(), 'first', 'as sent');
+    same(to.open(first), null, 'said again');
+  },
+
+  async 'on screen: only what MisterHUB sealed is believed'(page) {
+    await page.openHub(`#${LINK}`);
+    await page.run(async () => {
+      const profile = () => document.querySelector('#profile-name').textContent;
+      // Said in the open by someone else on the network.
+      const first = window.__ws;
+      first.open({ t: 'state', profile: 'wrong' });
+      first.open({ t: 'no' });
+      first.open({ t: 'hello', nonce: 'n2' });
+      await settle();
+      same([profile(), document.querySelector('#hub').hidden, window.__ws === first], ['media', false, true], 'as it was');
+      // Changed on the way: it hangs up and starts again, with other keys.
+      const bad = first.to.seal(new TextEncoder().encode('{"t":"state","profile":"wrong"}'));
+      bad[3] ^= 1;
+      const before = window.__sent.find((j) => j.proof);
+      window.__sent.length = 0;
+      first.raw(bad);
+      await until(() => window.__ws !== first && window.__sent.some((j) => j.proof), 'another connection');
+      const after = window.__sent.find((j) => j.proof);
+      same([after.nonce !== before.nonce, after.proof !== before.proof, profile()], [true, true, 'media'], 'afresh');
+    });
+  },
+
   async 'on screen: a phone links with its link, and has its own key after'(page) {
     await page.openHub(`new#${LINK}`);
-    const got = await page.run(() => ({ proof: window.__sent[0].proof, hash: location.hash, kept: localStorage.getItem('key') }));
-    // The same as in phones.rs, which checks them.
-    const want = { proof: '069d218b5346b8837f7a9389d45b102caa23ce70c7a981ec0caa31edc416533c', hash: '#3a0336391a7b1574531cb42759ba385b', kept: '3a0336391a7b1574531cb42759ba385b' };
+    const got = await page.run(() => ({ mine: window.__sent[0].nonce, proof: window.__sent[0].proof, hash: location.hash, kept: localStorage.getItem('key') }));
+    const mac = (what) => crypto.createHmac('sha256', LINK).update(`MisterHUB ${what} n1 ${got.mine}`).digest('hex');
+    const own = mac('phone').slice(0, 32);
+    const want = { mine: got.mine, proof: mac('page'), hash: `#${own}`, kept: own };
     if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got));
     // It comes back by itself, with its own key, and stops when that's no good any more.
     await page.run(async () => {

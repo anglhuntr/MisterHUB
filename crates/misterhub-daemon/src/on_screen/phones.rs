@@ -3,6 +3,8 @@
 //! Settings makes an invitation: a random key, shown as a QR code holding the page's address
 //! with the key after a `#`, which browsers never send. The page proves it has the key by
 //! answering a random number with an HMAC of it, so the key itself never crosses the network.
+//! The number is really two, one from each side, and the keys that seal the rest of what's said
+//! come from the same two ([`super::seal`]).
 //! An invitation is good once and for ten minutes: the phone and MisterHUB each work out the
 //! phone's own key from it, which is what the phone uses from then on.
 //!
@@ -53,6 +55,8 @@ pub struct Known {
     pub name: String,
     /// It used an invitation, so it's new.
     pub new: bool,
+    /// The key it proved it has.
+    pub key: String,
 }
 
 /// What the page signs for `nonce`.
@@ -60,8 +64,16 @@ pub fn proof(key: &str, nonce: &str) -> String {
     hmac(key, &format!("MisterHUB page {nonce}"))
 }
 
+/// The keys that seal one connection: to the page, and from it. `nonce` holds both sides' numbers.
+pub fn session(key: &str, nonce: &str) -> ([u8; 32], [u8; 32]) {
+    (
+        mac(key, &format!("MisterHUB to page {nonce}")),
+        mac(key, &format!("MisterHUB from page {nonce}")),
+    )
+}
+
 /// The key a phone goes on with after using the invitation `key`, answering `nonce`.
-fn own_key(key: &str, nonce: &str) -> String {
+pub fn own_key(key: &str, nonce: &str) -> String {
     let mut k = hmac(key, &format!("MisterHUB phone {nonce}"));
     k.truncate(32);
     k
@@ -69,6 +81,10 @@ fn own_key(key: &str, nonce: &str) -> String {
 
 /// HMAC-SHA256 of `text`, as hex.
 fn hmac(key: &str, text: &str) -> String {
+    mac(key, text).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn mac(key: &str, text: &str) -> [u8; 32] {
     let mut block = [0u8; 64];
     if key.len() > block.len() {
         block[..32].copy_from_slice(&Sha256::digest(key.as_bytes()));
@@ -84,9 +100,7 @@ fn hmac(key: &str, text: &str) -> String {
         .chain_update(pad(0x5c))
         .chain_update(inner)
         .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+        .into()
 }
 
 /// A name for a phone as its page gives it: short, on one line, with nothing odd in it.
@@ -122,6 +136,7 @@ impl Book {
                     id: p.id.clone(),
                     name: p.name.clone(),
                     new: false,
+                    key: p.key.clone(),
                 });
             }
         }
@@ -134,7 +149,7 @@ impl Book {
             return None;
         }
         let key = own_key(&invite.key, nonce);
-        self.invite = None;
+        let used = self.invite.take()?.key;
         let mut id = hmac(&key, "id");
         id.truncate(12);
         let p = Phone {
@@ -149,6 +164,7 @@ impl Book {
             id: p.id,
             name: p.name,
             new: true,
+            key: used,
         })
     }
 }
@@ -283,7 +299,8 @@ mod tests {
             Known {
                 id: got.id,
                 name: "Myphone".into(),
-                new: false
+                new: false,
+                key: own.clone(),
             }
         );
         assert_eq!(b.phones[0].seen, 2000);

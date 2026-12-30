@@ -14,15 +14,34 @@
   };
   window.__state = (change = {}) => { Object.assign(state, change); window.__ws.say(state); };
   window.WebSocket = class {
-    constructor(url) { this.url = url; this.readyState = 0; window.__ws = this; setTimeout(() => { this.readyState = 1; this.say({ t: 'hello', nonce: 'n1' }); }, 5); }
+    constructor(url) { this.url = url; this.readyState = 0; window.__ws = this; setTimeout(() => { this.readyState = 1; this.open({ t: 'hello', nonce: 'n1' }); }, 5); }
 
-    say(j) { this.onmessage?.({ data: j instanceof ArrayBuffer ? j : JSON.stringify(j) }); }
+    /** Said in the open. */
+    open(j) { this.onmessage?.({ data: JSON.stringify(j) }); }
 
-    send(text) {
-      const j = JSON.parse(text);
+    /** Said sealed, as everything is once the page has proved who it is. */
+    say(j) { this.raw(this.to.seal(j instanceof ArrayBuffer ? new Uint8Array(j) : new TextEncoder().encode(JSON.stringify(j)))); }
+
+    raw(bytes) { this.onmessage?.({ data: bytes.slice().buffer }); }
+
+    send(data) {
+      if (typeof data !== 'string') {
+        if (data.length % 64 !== 16) throw new Error('its length tells what it says');
+        const said = this.from.open(data);
+        if (!said) throw new Error('not sealed as it should be');
+        window.__sent.push(JSON.parse(new TextDecoder().decode(said)));
+        return;
+      }
+      const j = JSON.parse(data);
       window.__sent.push(j);
-      if (!j.proof) return;
-      if (window.__refuse) { this.say({ t: 'no' }); this.close(); return; }
+      if (!j.proof || this.to) throw new Error('said in the open');
+      if (window.__refuse) { this.open({ t: 'no' }); this.close(); return; }
+      const both = `n1 ${j.nonce}`;
+      const key = [location.hash.slice(1), localStorage.getItem('key')].find((k) => k && Seal.proof(k, both) === j.proof);
+      if (!key) throw new Error('no key of ours');
+      const s = Seal.session(key, both);
+      this.to = Seal.way(s.to);
+      this.from = Seal.way(s.from);
       this.say({ t: 'in', new: new URLSearchParams(location.search).has('new'), window: false });
       this.say(state);
     }

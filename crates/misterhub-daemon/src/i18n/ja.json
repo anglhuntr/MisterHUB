@@ -1341,7 +1341,7 @@
     "Last used {0}": "最終使用: {0}",
     "When Windows asks whether MisterHUB may use the network, allow private networks. Without that, phones can’t reach it.": "MisterHUB のネットワーク使用について Windows に尋ねられたら、プライベートネットワークを許可してください。許可しないとスマートフォンから届きません。",
     "If a firewall runs on this computer, it has to let MisterHUB be reached.": "このコンピューターでファイアウォールが動いている場合は、MisterHUB への接続を許可する必要があります。",
-    "A linked phone can press every key, and what’s shown and pressed isn’t encrypted on the way. Use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.": "リンクしたスマートフォンはすべてのキーを押せます。表示や操作の内容は通信中に暗号化されません。信頼できるネットワークでのみ使い、公衆 Wi-Fi では使わないでください。使わなくなったスマートフォンは削除してください。",
+    "A linked phone can press every key. What’s shown and pressed is encrypted on the way, but still use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.": "リンクしたスマートフォンはすべてのキーを押せます。表示や操作の内容は通信中に暗号化されますが、それでも信頼できるネットワークでのみ使い、公衆 Wi-Fi では使わないでください。使わなくなったスマートフォンは削除してください。",
     "The hub on this computer’s screen, or on a phone or tablet": "このコンピューターの画面や、スマートフォン・タブレットに表示するハブ",
     "On this screen": "この画面で",
     "On a phone": "スマートフォンで",

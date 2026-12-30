@@ -7,6 +7,7 @@
 
 pub mod phones;
 pub mod port;
+mod seal;
 mod server;
 pub mod sheet;
 pub mod window;
@@ -73,6 +74,10 @@ fn file(path: &str) -> Option<(&'static str, Cow<'static, [u8]>)> {
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("ui/app.js").into(),
+        ),
+        "/seal.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("ui/seal.js").into(),
         ),
         "/words.json" => {
             let words: serde_json::Map<String, Json> = WORDS

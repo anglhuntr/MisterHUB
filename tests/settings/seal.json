@@ -1,0 +1,32 @@
+{
+  "about": "One connection, sealed by Node's own cipher. seal.rs and run.js check MisterHUB's side and the page's against it.",
+  "key": "0123456789abcdef0123456789abcdef",
+  "nonce": "00112233445566778899aabbccddeeff",
+  "mine": "ffeeddccbbaa99887766554433221100",
+  "proof": "bce65009daeb13bba20f1fe45af0e6d9a86094c96f1a306cbe22ea76e7a1eb28",
+  "own": "5654b4aea7cf64bc913e69a6626f0ad4",
+  "to": [
+    [
+      "{\"t\":\"in\",\"new\":false,\"window\":false}",
+      "454c481a5b9cc558c844d1a48f1075c88ac9cc22d698f7300e1d722c5d90135a11fc11649266682c44a688337e27569ac440754809"
+    ],
+    [
+      "",
+      "0d8fdf846aea4d97f5ba6507a5bc99b1"
+    ],
+    [
+      "{\"t\":\"state\",\"profile\":\"Médias ▶\"}{\"t\":\"state\",\"profile\":\"Médias ▶\"}{\"t\":\"state\",\"profile\":\"Médias ▶\"}{\"t\":\"state\",\"profile\":\"Médias ▶\"}{\"t\":\"state\",\"profile\":\"Médias ▶\"}",
+      "ead636df2d63720bd3802550e2bbeec57ba8e33c1c957566e98279247f9125856ebcb02d55527d8233b4d40a4bdab62242d4d2e0c598ce4e4cf48461517947f490f944bba748b716b69a045d6569dcab37a9e813c0ad624afa0e2f48e77cd813f0080b4c0f148dc9acf35eb92d1f82bc5d3e2c337bd8784992d8191a73c2c1a932c2f507c253856b2079fd23cbbbbb9030f1832197f809c6b725893976f5a18078ec49cfdbd8afcfba88431ad5a687474f5a26e4f9af04eede607f9b58d897bccdd8a3b1650c1a2e8e"
+    ]
+  ],
+  "from": [
+    [
+      "{\"down\":\"key:2\"}                                                ",
+      "b0986509b4f9605d7b488f690b5bba5f75e67e865543149c510efcec69e8c312823f9215be6341c36fb7d11980ace5dc57fd5b3efe2bd5032cff4813e5db8b6e3211be19fe11b6ab03392c33434e6e6b"
+    ],
+    [
+      "{\"up\":\"key:2\"}                                                  ",
+      "77d97a37d58effc4a7ecd02fc6bfbbed08b458fd0fb6768f682d0a4b463fd9e951e5ceaf8bdbf2af67f68b3ad3172e7ab7ca3dc2173ec5442250c705d24dc66868470fc2cc45d66e2a48ea6b8c4aef07"
+    ]
+  ]
+}

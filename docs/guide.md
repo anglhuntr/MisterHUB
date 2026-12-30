@@ -452,9 +452,12 @@ What to know before turning it on:
 
 - A linked phone can do whatever your keys do. Phones prove who they are with a key of their
   own, which is never sent, and pages from other sites can't connect.
-- The connection isn't encrypted: someone else on the network could see the key pictures and what
-  you press, and someone able to change its traffic could press keys. Use it on a network you
-  trust, never on public Wi-Fi, and don't forward its port to the internet.
+- What's shown and pressed is encrypted, with new keys each time a phone connects, so others on
+  the network can't read it or press keys. They can still tell that a phone is connected.
+- The page itself loads without encryption, as a home network has nobody to vouch for an https
+  address. Someone able to change the network's traffic could give the phone a page of their own.
+  So use it on a network you trust, never on public Wi-Fi, and don't forward its port to the
+  internet.
 - With phones off, only this computer can reach the page.
 
 In the config it's `[on_screen]` with `phones = true` and, if port 4748 is taken, another
