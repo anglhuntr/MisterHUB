@@ -5,6 +5,7 @@
 //! ones, readings are gauges or graphs, and the weather is a picture. Everything is laid out for
 //! a key 72 across and a dial 240 across, and drawn as SVG, which the plugins' pictures use too.
 
+use ab_glyph::{Font, FontVec, OutlineCurve};
 use image::{Rgb, RgbImage, imageops};
 
 use crate::config::{Color, Gauge, KeyStyle};
@@ -272,15 +273,83 @@ pub fn draw_solid(
     color: Color,
     alpha: f32,
 ) {
+    lay_square(img, &icon_svg(s, centre, size, color, alpha));
+}
+
+/// Draw character `ch` of `font`, an icon made of lines, with the lines made thicker to go with
+/// the solid icons, `size` pixels across and centred on `centre`.
+pub fn draw_lines(
+    img: &mut RgbImage,
+    font: &FontVec,
+    ch: char,
+    centre: (f32, f32),
+    size: f32,
+    color: Color,
+    alpha: f32,
+) {
+    if let Some(svg) = lines_svg(font, ch, centre, size, color, alpha) {
+        lay_square(img, &svg);
+    }
+}
+
+/// How much thicker Tabler's lines get, in ems: theirs are 2 of 24 wide.
+pub const THICKER: f32 = 0.6 / 24.0;
+
+fn lines_svg(
+    font: &FontVec,
+    ch: char,
+    centre: (f32, f32),
+    size: f32,
+    color: Color,
+    alpha: f32,
+) -> Option<String> {
+    let outline = font.outline(font.glyph_id(ch))?;
+    let em = font.units_per_em()?;
+    let mut d = String::new();
+    let mut at = None;
+    let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    let mut go = |d: &mut String, how: &str, points: &[ab_glyph::Point]| {
+        *d += how;
+        for p in points {
+            // A font's y goes up.
+            let (x, y) = (p.x / em, -p.y / em);
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+            *d += &format!("{x:.4} {y:.4} ");
+        }
+    };
+    for curve in &outline.curves {
+        let (from, how, points) = match *curve {
+            OutlineCurve::Line(a, b) => (a, "L", vec![b]),
+            OutlineCurve::Quad(a, b, c) => (a, "Q", vec![b, c]),
+            OutlineCurve::Cubic(a, b, c, e) => (a, "C", vec![b, c, e]),
+        };
+        if at != Some(from) {
+            go(&mut d, if at.is_some() { "zM" } else { "M" }, &[from]);
+        }
+        go(&mut d, how, &points);
+        at = points.last().copied();
+    }
+    let extent = (max.0 - min.0).max(max.1 - min.1) + THICKER;
+    if at.is_none() || extent <= THICKER || size <= 0.0 {
+        return None;
+    }
+    let k = size / extent;
+    let x = centre.0 - (min.0 + max.0) / 2.0 * k;
+    let y = centre.1 - (min.1 + max.1) / 2.0 * k;
+    let c = hex(color);
+    Some(format!(
+        r#"<g transform="translate({x} {y}) scale({k})" opacity="{alpha}"><path d="{d}z" fill="{c}" stroke="{c}" stroke-width="{THICKER}" stroke-linejoin="round"/></g>"#
+    ))
+}
+
+/// Draw `body`, SVG in `img`'s own pixels, over `img`.
+fn lay_square(img: &mut RgbImage, body: &str) {
     // Drawn on a square, so a wider picture doesn't stretch it.
     let side = img.width().max(img.height());
     let mut square = RgbImage::new(side, side);
     imageops::overlay(&mut square, img, 0, 0);
-    lay(
-        &mut square,
-        side as f32,
-        &icon_svg(s, centre, size, color, alpha),
-    );
+    lay(&mut square, side as f32, body);
     imageops::overlay(img, &square, 0, 0);
 }
 
@@ -749,19 +818,23 @@ mod tests {
     }
 
     #[test]
-    fn every_common_icon_has_a_solid_one() {
+    fn every_solid_icon_draws_and_common_ones_all_have_one() {
+        let all: std::collections::HashMap<String, Vec<String>> =
+            serde_json::from_str(crate::icons::SOLID_JSON).unwrap();
         for c in crate::icons::COMMON {
-            let s = Solid::named(c.name).unwrap_or_else(|| panic!("{}", c.name));
-            assert!(s.fill.is_some() || s.stroke.is_some(), "{}", c.name);
+            assert!(all.contains_key(c.name), "{}", c.name);
+        }
+        for name in all.keys() {
+            let s = Solid::named(name).unwrap();
+            assert!(s.fill.is_some() || s.stroke.is_some(), "{name}");
             let mut img = RgbImage::new(64, 64);
             draw_solid(&mut img, s, (32.0, 32.0), 54.0, WHITE, 1.0);
             let lit = img.pixels().filter(|p| p.0[0] > 128).count();
-            assert!(lit > 150, "{} has only {lit} pixels", c.name);
+            assert!(lit > 150, "{name} has only {lit} pixels");
             // Inside its square.
             assert!(
                 (0..64).all(|i| img.get_pixel(i, 0).0[0] < 60 && img.get_pixel(i, 63).0[0] < 60),
-                "{} runs over",
-                c.name
+                "{name} runs over"
             );
         }
     }

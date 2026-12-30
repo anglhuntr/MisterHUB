@@ -909,6 +909,8 @@ fn icon_list(config_dir: &Path) -> Json {
                 })
             })
             .collect::<Vec<_>>(),
+        // What a style draws in place of Tabler's own, by name.
+        "drawn": icons::Solid::tabler_ones(),
         "installed": installed,
         "version": icons::TABLER_VERSION,
         "size": icons::pack_size(),
