@@ -2870,7 +2870,8 @@ impl Service {
 
     fn act(&mut self, action: &Action) {
         if let Err(e) = self.try_act(action) {
-            log!("{action:?}: {e:#}");
+            // Not what it types or runs: that could be a password.
+            log!("{}: {e:#}", action.kind());
         }
     }
 
