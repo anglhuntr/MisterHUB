@@ -1067,18 +1067,21 @@ mod tests {
 
     #[test]
     fn a_typed_password_is_the_one_tried() {
+        let some = || crate::api::random_hex(8).unwrap();
+        let (typed, salt, challenge) = (some(), some(), some());
         let at = || {
-            server(|s| {
+            let (typed, salt, challenge) = (typed.clone(), salt.clone(), challenge.clone());
+            server(move |s| {
                 let mut ws = tungstenite::accept(s).unwrap();
                 let say = |ws: &mut WebSocket<TcpStream>, m: Json| {
                     ws.send(Message::text(m.to_string())).unwrap();
                 };
-                let asks = json!({ "salt": "s", "challenge": "c" });
+                let asks = json!({ "salt": salt, "challenge": challenge });
                 say(&mut ws, json!({ "op": 0, "d": { "authentication": asks } }));
                 let read = |ws: &mut WebSocket<TcpStream>| -> Json {
                     serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
                 };
-                if read(&mut ws)["d"]["authentication"] != auth("typed", "s", "c") {
+                if read(&mut ws)["d"]["authentication"] != auth(&typed, &salt, &challenge) {
                     let _ = ws.close(None);
                     while ws.read().is_ok() {}
                     return;
@@ -1094,9 +1097,9 @@ mod tests {
                 while ws.read().is_ok() {}
             })
         };
-        let v = ask_with(&format!("ws://{}", at()), "typed", "GetVersion").unwrap();
+        let v = ask_with(&format!("ws://{}", at()), &typed, "GetVersion").unwrap();
         assert_eq!(v["obsVersion"], "31.0");
-        let e = ask_with(&format!("ws://{}", at()), "wrong", "GetVersion").unwrap_err();
+        let e = ask_with(&format!("ws://{}", at()), &some(), "GetVersion").unwrap_err();
         assert!(e.to_string().contains("turned the password down"), "{e}");
     }
 
