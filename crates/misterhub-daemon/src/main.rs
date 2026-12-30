@@ -38,6 +38,7 @@ mod midi;
 mod module_info;
 mod oauth;
 mod obs;
+mod on_screen;
 mod plugins;
 mod render;
 mod secrets;
@@ -131,6 +132,9 @@ struct Args {
     /// Serve MCP on stdin/stdout for AI assistants, passing calls to the running MisterHUB.
     #[arg(long, conflicts_with_all = ["settings", "preview"])]
     mcp: bool,
+    /// Show the running MisterHUB's hub in a small window on this screen.
+    #[arg(long, conflicts_with_all = ["settings", "preview", "mcp"])]
+    on_screen: bool,
     /// Ask the running MisterHUB to quit, and wait until it has (as the installer does).
     #[arg(long, conflicts_with_all = ["settings", "preview", "mcp"])]
     quit: bool,
@@ -240,13 +244,16 @@ fn run(args: Args) -> anyhow::Result<()> {
         return mcp::run(&path);
     }
     let log_path = args.log.clone().or_else(logging::default_path);
-    let service = !args.settings && args.preview.is_none();
+    let service = !args.settings && !args.on_screen && args.preview.is_none();
     if let Some(p) = &log_path
         && let Err(e) = logging::init(p, service)
     {
         log!("cannot write the log file {}: {e}", p.display());
     }
 
+    if args.on_screen {
+        return on_screen::window::run();
+    }
     let explicit = match &args.config {
         Some(p) => Some(std::path::absolute(p)?),
         None => None,
@@ -348,6 +355,11 @@ fn run(args: Args) -> anyhow::Result<()> {
                 && let Some(s) = m["mode"].as_str().and_then(config::LightSwitch::from_name)
             {
                 let _ = commands.send(service::Command::Lights(s));
+            }
+            if m["t"] == "on_screen"
+                && let Some(ask) = m["ask"].as_str()
+            {
+                let _ = commands.send(service::Command::OnScreen(ask.to_owned()));
             }
         })
     };

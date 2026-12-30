@@ -101,7 +101,12 @@ pub struct Face<'a> {
     pub size: Option<u8>,
     /// A dot in the corner.
     pub dot: Option<Dot>,
+    /// How many times larger than a key of the hub it's drawn: its text grows with it.
+    pub scale: f32,
 }
+
+/// The side of a key on the hub, in pixels, which sizes on keys are given for.
+const KEY_PX: f32 = 72.0;
 
 /// What draws a key's icon.
 #[derive(Clone, Copy)]
@@ -131,6 +136,7 @@ impl Face<'_> {
             position: None,
             size: None,
             dot: None,
+            scale: 1.0,
         }
     }
 }
@@ -298,6 +304,7 @@ impl Renderer {
             &Face {
                 image,
                 label,
+                scale: size.0 as f32 / KEY_PX,
                 ..Face::plain(bg, fg)
             },
         )
@@ -332,7 +339,7 @@ impl Renderer {
                 }
                 middle_label = Some(text);
             } else {
-                let max_px = f.size.map_or(18.0, f32::from);
+                let max_px = f.size.map_or(18.0, f32::from) * f.scale;
                 let px = self.fit_px(text, wf - 2.0 * pad, hf * 0.45, max_px);
                 let band = (self.measure(text, px).1 + pad).ceil().min(hf);
                 let (y0, y1) = if position == LabelPosition::Top {
@@ -369,13 +376,13 @@ impl Renderer {
             }
         }
         if let Some(text) = middle_label {
-            let max_px = f.size.map_or(40.0, f32::from);
+            let max_px = f.size.map_or(40.0, f32::from) * f.scale;
             let px = self.fit_px(text, wf - 2.0 * pad, hf - 2.0 * pad, max_px);
             self.draw_text_at(&mut img, text, wf / 2.0, hf / 2.0, px, f.fg);
         }
         if let Some(text) = over_label {
             // Over the icon, on a darkened band so it reads.
-            let max_px = f.size.map_or(16.0, f32::from);
+            let max_px = f.size.map_or(16.0, f32::from) * f.scale;
             let px = self.fit_px(text, wf - 2.0 * pad, hf * 0.4, max_px);
             let band = (self.measure(text, px).1 + pad).ceil().min(hf);
             let (y0, y1) = if position == LabelPosition::OverTop {
@@ -431,6 +438,8 @@ impl Renderer {
         let bg = Rgb([5, 5, 6]);
         let mut img = RgbImage::from_pixel(w, h, bg);
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        // How many times larger than the dial's own screen.
+        let k = w as f32 / 240.0;
         match view {
             View::Reading {
                 value,
@@ -461,15 +470,16 @@ impl Renderer {
                         ARC_CAPTION,
                     );
                 } else {
-                    self.draw_text_in(&mut img, value, cx, cy - 10.0, w as f32 * 0.8, 64.0, fg);
+                    let big = w as f32 * 0.8;
+                    self.draw_text_in(&mut img, value, cx, cy - 10.0 * k, big, 64.0 * k, fg);
                     let caption = crate::i18n::tr(caption);
                     self.draw_text_in(
                         &mut img,
                         &caption,
                         cx,
-                        cy + 42.0,
+                        cy + 42.0 * k,
                         w as f32 * 0.7,
-                        22.0,
+                        22.0 * k,
                         GREY,
                     );
                 }
@@ -500,18 +510,18 @@ impl Renderer {
                         &mut img,
                         title,
                         cx,
-                        cy + 52.0,
+                        cy + 52.0 * k,
                         w as f32 * 0.68,
-                        22.0,
+                        22.0 * k,
                         Color([255, 255, 255]),
                     );
                     self.draw_text_in(
                         &mut img,
                         artist,
                         cx,
-                        cy + 78.0,
+                        cy + 78.0 * k,
                         w as f32 * 0.5,
-                        16.0,
+                        16.0 * k,
                         Color([210, 212, 218]),
                     );
                 } else {
@@ -520,17 +530,18 @@ impl Renderer {
                     } else {
                         GREY
                     };
-                    self.draw_text_in(&mut img, title, cx, cy - 6.0, w as f32 * 0.78, 30.0, fg);
-                    self.draw_text_in(&mut img, artist, cx, cy + 30.0, w as f32 * 0.66, 20.0, GREY);
+                    let (wide, narrow) = (w as f32 * 0.78, w as f32 * 0.66);
+                    self.draw_text_in(&mut img, title, cx, cy - 6.0 * k, wide, 30.0 * k, fg);
+                    self.draw_text_in(&mut img, artist, cx, cy + 30.0 * k, narrow, 20.0 * k, GREY);
                 }
                 if !playing {
                     self.draw_text_in(
                         &mut img,
                         &crate::i18n::tr("PAUSED"),
                         cx,
-                        cy - 70.0,
+                        cy - 70.0 * k,
                         w as f32 * 0.5,
-                        18.0,
+                        18.0 * k,
                         Color([255, 255, 255]),
                     );
                 }
@@ -604,6 +615,7 @@ impl Renderer {
         let mut img = RgbImage::from_pixel(w, h, Rgb(bg.0));
         let (cx, wf, hf) = (w as f32 / 2.0, w as f32, h as f32);
         let pad = wf / 12.0;
+        let k = wf / KEY_PX;
         let dimmed = |c: Color| Color(c.0.map(|v| (v as u16 * 3 / 5) as u8));
         match view {
             View::Reading {
@@ -613,15 +625,16 @@ impl Renderer {
                 dim,
             } => {
                 let vfg = if *dim { dimmed(fg) } else { fg };
-                let bar_h = if level.is_some() { 5.0 } else { 0.0 };
-                self.draw_text_in(&mut img, value, cx, hf * 0.38, wf - 2.0 * pad, 30.0, vfg);
+                let bar_h = if level.is_some() { 5.0 * k } else { 0.0 };
+                let wide = wf - 2.0 * pad;
+                self.draw_text_in(&mut img, value, cx, hf * 0.38, wide, 30.0 * k, vfg);
                 self.draw_text_in(
                     &mut img,
                     &crate::i18n::tr(caption),
                     cx,
-                    hf - pad - bar_h - 9.0,
-                    wf - 2.0 * pad,
-                    13.0,
+                    hf - pad - bar_h - 9.0 * k,
+                    wide,
+                    13.0 * k,
                     dimmed(fg),
                 );
                 if let Some(level) = level {
@@ -656,11 +669,12 @@ impl Renderer {
                         for p in img.pixels_mut() {
                             p.0 = p.0.map(|c| (c as u16 * 2 / 5) as u8);
                         }
-                        pause_bars(&mut img, cx, hf / 2.0, 22.0);
+                        pause_bars(&mut img, cx, hf / 2.0, 22.0 * k);
                     }
                 } else {
                     let tfg = if *playing { fg } else { dimmed(fg) };
-                    self.draw_text_fit(&mut img, title, wf - 2.0 * pad, hf - 2.0 * pad, 18.0, tfg);
+                    let (w, h) = (wf - 2.0 * pad, hf - 2.0 * pad);
+                    self.draw_text_fit(&mut img, title, w, h, 18.0 * k, tfg);
                 }
             }
         }

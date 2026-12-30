@@ -1,0 +1,823 @@
+//! The page's web server: a few files, and one WebSocket for each page that's open.
+//!
+//! It listens on this computer only until phones are turned on. Nobody gets anywhere without
+//! proving they have a key (see [`super::phones`]), and nothing here is encrypted, so it's for
+//! networks you trust: the guide says so.
+//!
+//! Over the WebSocket, the page gets JSON texts (`hello`, `in`, `no`, `state`, `sent`, `bye`)
+//! and pictures as binary: the place, the kind (0 nothing, 1 a colour, 2 a JPEG), then the
+//! colour or JPEG. It sends JSON: `{"down":"key:3"}`, `{"up":"key:3"}`, `{"turn":"dial","by":1}`,
+//! `{"fader":2,"level":40}`, `{"profile":"Media"}`, `{"page":1}`, `{"got":n}` and `{"hi":1}`.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::Context;
+use serde_json::{Value as Json, json};
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::{Message, WebSocket};
+
+use super::phones::{self, Store};
+use super::sheet::{Ask, Look, On, PLACES, Shared};
+use crate::api::{random_hex, same};
+use crate::log;
+
+/// The longest message a page sends.
+const MAX_MESSAGE: usize = 4096;
+/// The most a request's headers take.
+const MAX_HEAD: usize = 8192;
+/// Connections from other computers that haven't proved who they are, at once, and how many of
+/// them may be one computer's.
+const MOST_WAITING: usize = 8;
+const MOST_WAITING_EACH: usize = 3;
+/// Pages open at once.
+const MOST_VIEWERS: usize = 12;
+/// A page says something every two seconds; one not heard from for this long is gone.
+const SILENT: Duration = Duration::from_secs(8);
+/// How long someone has to send a request, or to prove who they are.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+struct Ctx {
+    shared: Arc<Shared>,
+    phones: Store,
+    /// Whether other computers may connect.
+    open: bool,
+    /// The key of the window on this computer, once there is one.
+    window: Arc<std::sync::Mutex<Option<String>>>,
+    stop: AtomicBool,
+    /// It stops because MisterHUB is quitting, so there's no point in trying again.
+    quitting: AtomicBool,
+    /// Where the connections that haven't proved who they are come from.
+    waiting: std::sync::Mutex<Vec<IpAddr>>,
+}
+
+/// The running server. Dropping it stops it; the pages then try again until there's another.
+pub struct Server {
+    ctx: Arc<Ctx>,
+    pub port: u16,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Stop, and tell every page that MisterHUB is quitting.
+    pub fn quit(self) {
+        self.ctx.quitting.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.ctx.stop.store(true, Ordering::SeqCst);
+        // Wake the thread waiting for connections.
+        let here = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        let _ = TcpStream::connect_timeout(&here, Duration::from_millis(500));
+        // Its port must be free again before the next one starts. The service waits here, so
+        // never for long.
+        let since = Instant::now();
+        while self.thread.as_ref().is_some_and(|t| !t.is_finished())
+            && since.elapsed() < Duration::from_millis(500)
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let since = Instant::now();
+        while self.ctx.shared.viewers.load(Ordering::SeqCst) > 0
+            && since.elapsed() < Duration::from_millis(400)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// Start listening on `port` (0: any that's free), for other computers too when `open`.
+pub fn start(
+    port: u16,
+    open: bool,
+    shared: Arc<Shared>,
+    window: Arc<std::sync::Mutex<Option<String>>>,
+    phones: Store,
+) -> anyhow::Result<Server> {
+    let at = if open {
+        Ipv4Addr::UNSPECIFIED
+    } else {
+        Ipv4Addr::LOCALHOST
+    };
+    let listener = bind(at, port).with_context(|| format!("listening on {at}:{port}"))?;
+    start_on(listener, open, shared, window, phones)
+}
+
+/// Listen on `port` for this program alone. Windows otherwise lets one program have it on every
+/// address and another on 127.0.0.1, where the on-screen window would then give the other its key.
+#[cfg(windows)]
+fn bind(at: Ipv4Addr, port: u16) -> std::io::Result<TcpListener> {
+    use std::os::windows::io::FromRawSocket;
+    use windows::Win32::Networking::WinSock::{
+        AF_INET, IN_ADDR, IN_ADDR_0, INVALID_SOCKET, IPPROTO_TCP, SO_EXCLUSIVEADDRUSE, SOCK_STREAM,
+        SOCKADDR, SOCKADDR_IN, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED,
+        WSAGetLastError, WSASocketW, bind, listen, setsockopt,
+    };
+    let last = || std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }.0);
+    // The standard library gets Windows' sockets ready on its first one.
+    drop(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?);
+    unsafe {
+        let flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT;
+        let s = WSASocketW(
+            AF_INET.0.into(),
+            SOCK_STREAM.0,
+            IPPROTO_TCP.0,
+            None,
+            0,
+            flags,
+        )
+        .map_err(|_| last())?;
+        if s == INVALID_SOCKET {
+            return Err(last());
+        }
+        // Closes it if anything below fails.
+        let listener = TcpListener::from_raw_socket(s.0 as _);
+        let on = 1i32.to_ne_bytes();
+        if setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, Some(&on)) != 0 {
+            return Err(last());
+        }
+        let addr = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: port.to_be(),
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes(at.octets()),
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        let len = size_of::<SOCKADDR_IN>() as i32;
+        if bind(s, (&raw const addr).cast::<SOCKADDR>(), len) != 0 || listen(s, 64) != 0 {
+            return Err(last());
+        }
+        Ok(listener)
+    }
+}
+
+#[cfg(unix)]
+fn bind(at: Ipv4Addr, port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind((at, port))
+}
+
+fn start_on(
+    listener: TcpListener,
+    open: bool,
+    shared: Arc<Shared>,
+    window: Arc<std::sync::Mutex<Option<String>>>,
+    phones: Store,
+) -> anyhow::Result<Server> {
+    let port = listener.local_addr()?.port();
+    let ctx = Arc::new(Ctx {
+        shared,
+        phones,
+        open,
+        window,
+        stop: AtomicBool::new(false),
+        quitting: AtomicBool::new(false),
+        waiting: std::sync::Mutex::default(),
+    });
+    let mine = ctx.clone();
+    let thread = std::thread::Builder::new()
+        .name("on-screen".into())
+        .spawn(move || listen(&listener, &mine))?;
+    Ok(Server {
+        ctx,
+        port,
+        thread: Some(thread),
+    })
+}
+
+fn listen(listener: &TcpListener, ctx: &Arc<Ctx>) {
+    for stream in listener.incoming() {
+        if ctx.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(stream) = stream else {
+            // Such as too many files open: don't spin.
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let Ok(peer) = stream.peer_addr() else {
+            continue;
+        };
+        let local = peer.ip().is_loopback();
+        // Strangers on the network can't use up every thread, or keep this computer's own
+        // window out.
+        let Some(waiting) = Waiting::new(ctx, (!local).then_some(peer.ip())) else {
+            continue;
+        };
+        let _ = std::thread::Builder::new()
+            .name("on-screen-page".into())
+            .spawn(move || serve(stream, peer.ip(), waiting));
+    }
+}
+
+/// Counts a connection that hasn't proved who it is, until it does or ends.
+struct Waiting {
+    ctx: Arc<Ctx>,
+    counted: Option<IpAddr>,
+}
+
+impl Waiting {
+    /// None when too many wait already. This computer's own (`from` None) aren't counted.
+    fn new(ctx: &Arc<Ctx>, from: Option<IpAddr>) -> Option<Self> {
+        if let Some(ip) = from {
+            let mut waiting = ctx.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            if waiting.len() >= MOST_WAITING
+                || waiting.iter().filter(|w| **w == ip).count() >= MOST_WAITING_EACH
+            {
+                return None;
+            }
+            waiting.push(ip);
+        }
+        Some(Self {
+            ctx: ctx.clone(),
+            counted: from,
+        })
+    }
+
+    fn done(&mut self) {
+        if let Some(ip) = self.counted.take() {
+            let mut waiting = self.ctx.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = waiting.iter().position(|w| *w == ip) {
+                waiting.swap_remove(i);
+            }
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.done();
+    }
+}
+
+fn serve(mut stream: TcpStream, peer: IpAddr, waiting: Waiting) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(PATIENCE));
+    let _ = stream.set_write_timeout(Some(PATIENCE));
+    let Some(head) = peek_head(&stream) else {
+        return;
+    };
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let wants_socket =
+        header(&head, "upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
+    if wants_socket {
+        page(stream, peer, waiting);
+        return;
+    }
+    // Read what was only looked at, so closing doesn't cut the answer off.
+    let mut read = vec![0; head_len(&head)];
+    if stream.read_exact(&mut read).is_err() {
+        return;
+    }
+    let _ = stream.write_all(&answer(&head));
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    // The browser closes when it has it all.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.read(&mut [0; 64]);
+}
+
+/// A request's first line and headers, left in the stream for whoever reads it next.
+fn peek_head(stream: &TcpStream) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    let mut buf = vec![0; MAX_HEAD];
+    let mut had = 0;
+    while started.elapsed() < PATIENCE {
+        let n = stream.peek(&mut buf).ok().filter(|&n| n > 0)?;
+        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+            buf.truncate(n);
+            return Some(buf);
+        }
+        if n == MAX_HEAD {
+            return None;
+        }
+        if n == had {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        had = n;
+    }
+    None
+}
+
+fn head_len(head: &str) -> usize {
+    head.find("\r\n\r\n").map_or(head.len(), |i| i + 4)
+}
+
+/// The header `name` (in lower case) of a request.
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head[..head_len(head)]
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find(|(n, _)| n.trim().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+}
+
+/// The answer to a plain request: one of the page's files.
+fn answer(head: &str) -> Vec<u8> {
+    let mut first = head.lines().next().unwrap_or("").split(' ');
+    let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let host = header(head, "host")
+        .filter(|h| {
+            h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".:-[]".contains(&b))
+        })
+        .unwrap_or("");
+    let found = if method == "GET" {
+        super::file(path)
+    } else {
+        None
+    };
+    let (status, mime, body) = match found {
+        Some((mime, body)) => ("200 OK", mime, body),
+        None => ("404 Not Found", "text/plain", (&b"Not here"[..]).into()),
+    };
+    // Only its own files, and its own socket (some browsers want that spelled out).
+    let policy = format!(
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; \
+         connect-src 'self' ws://{host}; base-uri 'none'; form-action 'none'; \
+         frame-ancestors 'none'"
+    );
+    let mut out = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+         Content-Security-Policy: {policy}\r\nX-Content-Type-Options: nosniff\r\n\
+         Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Whether a page at `origin` is one this server gave out, not some other site's.
+fn own_page(origin: Option<&str>, host: Option<&str>) -> bool {
+    match (origin, host) {
+        (Some(o), Some(h)) => o.eq_ignore_ascii_case(&format!("http://{h}")),
+        _ => false,
+    }
+}
+
+type Socket = WebSocket<TcpStream>;
+
+fn send(ws: &mut Socket, j: &Json) -> bool {
+    ws.send(Message::text(j.to_string())).is_ok()
+}
+
+/// One page, from its handshake until it closes.
+fn page(stream: TcpStream, peer: IpAddr, mut waiting: Waiting) {
+    let ctx = waiting.ctx.clone();
+    let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+        let get = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok());
+        if own_page(get("Origin"), get("Host")) {
+            return Ok(resp);
+        }
+        let mut e = ErrorResponse::new(Some("not allowed".into()));
+        *e.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+        Err(e)
+    };
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, check, Some(config)) else {
+        return;
+    };
+    let Some(who) = let_in(&mut ws, peer, &ctx) else {
+        send(&mut ws, &json!({ "t": "no" }));
+        let _ = ws.close(None);
+        return;
+    };
+    waiting.done();
+    if ctx.shared.viewers.load(Ordering::SeqCst) >= MOST_VIEWERS {
+        send(&mut ws, &json!({ "t": "full" }));
+        return;
+    }
+    let what = match &who {
+        Who::Window => "the on-screen hub".to_owned(),
+        Who::Phone(k) => format!("phone {:?}", k.name),
+    };
+    log!("{what}: connected");
+    let new = matches!(&who, Who::Phone(k) if k.new);
+    if send(
+        &mut ws,
+        &json!({ "t": "in", "new": new, "window": matches!(who, Who::Window) }),
+    ) {
+        let _viewer = Viewer::new(&ctx.shared);
+        let mut held = Vec::new();
+        show(&mut ws, &who, &ctx, &mut held);
+        // Whatever it held down is let go with it.
+        for on in held {
+            ctx.shared.press(on, false);
+        }
+    }
+    log!("{what}: gone");
+}
+
+/// Counts a page while it's open.
+struct Viewer<'a>(&'a Shared);
+
+impl<'a> Viewer<'a> {
+    fn new(s: &'a Shared) -> Self {
+        s.viewers.fetch_add(1, Ordering::SeqCst);
+        Self(s)
+    }
+}
+
+impl Drop for Viewer<'_> {
+    fn drop(&mut self) {
+        self.0.viewers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+enum Who {
+    /// The window on this computer.
+    Window,
+    Phone(phones::Known),
+}
+
+/// Ask the page to prove it has a key.
+fn let_in(ws: &mut Socket, peer: IpAddr, ctx: &Ctx) -> Option<Who> {
+    let nonce = random_hex(16).ok()?;
+    if !send(ws, &json!({ "t": "hello", "nonce": nonce })) {
+        return None;
+    }
+    let asked = Instant::now();
+    let text = loop {
+        // Pings don't buy more time.
+        if asked.elapsed() > PATIENCE {
+            return None;
+        }
+        match ws.read().ok()? {
+            Message::Text(t) => break t,
+            Message::Ping(_) | Message::Pong(_) => {}
+            _ => return None,
+        }
+    };
+    let got: Json = serde_json::from_str(text.as_str()).ok()?;
+    let proof = got["proof"].as_str()?;
+    if peer.is_loopback() {
+        let key = ctx.window.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if key.is_some_and(|k| same(&phones::proof(&k, &nonce), proof)) {
+            return Some(Who::Window);
+        }
+    }
+    if !ctx.open {
+        return None;
+    }
+    match ctx
+        .phones
+        .check(&nonce, proof, got["name"].as_str().unwrap_or(""))
+    {
+        Ok(k) => k.map(Who::Phone),
+        Err(e) => {
+            log!("letting a phone in: {e:#}");
+            None
+        }
+    }
+}
+
+/// Send the page what changes and pass on what's pressed on it, until either side goes.
+fn show(ws: &mut Socket, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
+    let _ = ws
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(10)));
+    let mut seen = [None; PLACES];
+    let mut state = 0;
+    let mut heard = Instant::now();
+    let mut checked = Instant::now();
+    // Pictures go out in batches; the next waits until the page has the last, so on a slow
+    // network it skips pictures rather than fall behind.
+    let (mut batch, mut got) = (0u64, 0u64);
+    loop {
+        if ctx.stop.load(Ordering::SeqCst) {
+            if ctx.quitting.load(Ordering::SeqCst) {
+                send(ws, &json!({ "t": "bye" }));
+            }
+            let _ = ws.close(None);
+            return;
+        }
+        loop {
+            match ws.read() {
+                Ok(Message::Text(t)) => {
+                    heard = Instant::now();
+                    if let Ok(j) = serde_json::from_str::<Json>(t.as_str()) {
+                        if let Some(n) = j["got"].as_u64() {
+                            got = n;
+                        }
+                        take(&j, &ctx.shared, held);
+                    }
+                }
+                Ok(Message::Close(_)) => return,
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    break;
+                }
+                Err(_) => return,
+            }
+            // Someone who never stops sending doesn't keep the pictures from going out.
+            if checked.elapsed() > Duration::from_secs(2) {
+                break;
+            }
+        }
+        if heard.elapsed() > SILENT {
+            return;
+        }
+        if checked.elapsed() > Duration::from_secs(2) {
+            checked = Instant::now();
+            if let Who::Phone(k) = who
+                && !ctx.phones.has(&k.id)
+            {
+                // Removed in Settings.
+                send(ws, &json!({ "t": "no" }));
+                let _ = ws.close(None);
+                return;
+            }
+        }
+        if let Some(s) = ctx.shared.state(&mut state)
+            && ws.send(Message::text(s)).is_err()
+        {
+            return;
+        }
+        if got < batch {
+            continue;
+        }
+        let pictures = ctx.shared.changed(&mut seen);
+        if pictures.is_empty() {
+            continue;
+        }
+        for (place, look) in pictures {
+            let mut data = vec![place];
+            match look {
+                Look::Clear => data.push(0),
+                Look::Color(rgb) => {
+                    data.push(1);
+                    data.extend(rgb);
+                }
+                Look::Jpeg(jpeg) => {
+                    data.push(2);
+                    data.extend_from_slice(&jpeg);
+                }
+            }
+            if ws.send(Message::binary(data)).is_err() {
+                return;
+            }
+        }
+        batch += 1;
+        if !send(ws, &json!({ "t": "sent", "n": batch })) {
+            return;
+        }
+    }
+}
+
+/// Do what a message from the page says.
+fn take(j: &Json, shared: &Shared, held: &mut Vec<On>) {
+    let on = |field: &str| j[field].as_str().and_then(On::parse);
+    if let Some(on) = on("down")
+        && !held.contains(&on)
+        && shared.press(on, true)
+    {
+        held.push(on);
+    }
+    if let Some(on) = on("up")
+        && let Some(i) = held.iter().position(|h| *h == on)
+    {
+        held.remove(i);
+        shared.press(on, false);
+    }
+    if let Some(on) = on("turn")
+        && let Some(by) = j["by"].as_i64()
+    {
+        shared.turn(on, by);
+    }
+    if let (Some(n), Some(level)) = (j["fader"].as_u64(), j["level"].as_u64())
+        && (1..=5).contains(&n)
+    {
+        shared.slide(n as usize - 1, level.min(100) as u8);
+    }
+    if let Some(name) = j["profile"].as_str() {
+        shared.ask(Ask::Profile(name.to_owned()));
+    }
+    if let Some(n) = j["page"].as_u64() {
+        shared.ask(Ask::Page(n.min(1000) as usize));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use misterhub_proto::input::Event;
+    use tungstenite::client::IntoClientRequest;
+    use tungstenite::stream::MaybeTlsStream;
+
+    type Client = WebSocket<MaybeTlsStream<TcpStream>>;
+
+    /// On this computer only: phones aren't let in.
+    fn server(window: Option<&str>) -> (Server, Arc<Shared>) {
+        let (shared, _asks) = Shared::new();
+        let window = Arc::new(std::sync::Mutex::new(window.map(str::to_owned)));
+        let phones = Store::Memory(Default::default());
+        let s = start(0, false, shared.clone(), window, phones).unwrap();
+        (s, shared)
+    }
+
+    fn connect(port: u16, origin: &str) -> Option<Client> {
+        let mut req = format!("ws://127.0.0.1:{port}/ws")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert("Origin", origin.parse().unwrap());
+        let (ws, _) = tungstenite::connect(req).ok()?;
+        if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        }
+        Some(ws)
+    }
+
+    fn json_of(ws: &mut Client) -> Json {
+        loop {
+            match ws.read().unwrap() {
+                Message::Text(t) => return serde_json::from_str(t.as_str()).unwrap(),
+                Message::Close(_) => panic!("closed"),
+                _ => {}
+            }
+        }
+    }
+
+    fn prove(ws: &mut Client, key: &str) -> Json {
+        let hello = json_of(ws);
+        let nonce = hello["nonce"].as_str().unwrap();
+        let answer = json!({ "proof": phones::proof(key, nonce), "name": "Test" });
+        ws.send(Message::text(answer.to_string())).unwrap();
+        json_of(ws)
+    }
+
+    fn get(port: u16, path: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+            .unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn gives_out_its_own_files_only() {
+        let (s, _) = server(None);
+        let home = get(s.port, "/?x");
+        assert!(home.starts_with("HTTP/1.1 200"), "{home}");
+        assert!(home.contains("<html"));
+        assert!(home.contains(&format!("ws://127.0.0.1:{}", s.port)));
+        assert!(get(s.port, "/app.js").contains("text/javascript"));
+        assert!(get(s.port, "/../Cargo.toml").starts_with("HTTP/1.1 404"));
+        assert!(get(s.port, "/config.toml").starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn a_phone_is_let_in_until_it_is_removed() {
+        // Listening on this computer only, which is all a test may do without a firewall asking.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (shared, _asks) = Shared::new();
+        let phones = Store::Memory(Default::default());
+        let s = start_on(listener, true, shared, Default::default(), phones).unwrap();
+        let origin = format!("http://127.0.0.1:{}", s.port);
+        let link = s.ctx.phones.invite().unwrap();
+        let mut phone = connect(s.port, &origin).unwrap();
+        let answer = prove(&mut phone, &link);
+        assert_eq!(answer["t"], "in", "{answer}");
+        assert_eq!(answer["new"], true);
+        assert_eq!(answer["window"], false);
+        // The link was for one phone.
+        let mut other = connect(s.port, &origin).unwrap();
+        assert_eq!(prove(&mut other, &link)["t"], "no");
+        let Store::Memory(book) = &s.ctx.phones else {
+            unreachable!()
+        };
+        let id = book.lock().unwrap().phones[0].id.clone();
+        s.ctx.phones.remove(&id).unwrap();
+        while json_of(&mut phone)["t"] != "no" {}
+    }
+
+    #[test]
+    fn one_computer_cant_keep_others_waiting() {
+        let (s, _) = server(None);
+        let (a, b) = (IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2]));
+        let mut from_a: Vec<_> = (0..5).map(|_| Waiting::new(&s.ctx, Some(a))).collect();
+        assert_eq!(from_a.iter().flatten().count(), MOST_WAITING_EACH);
+        assert!(Waiting::new(&s.ctx, Some(b)).is_some());
+        from_a.clear();
+        assert!(Waiting::new(&s.ctx, Some(a)).is_some());
+        assert!(s.ctx.waiting.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_port_someone_else_has_isnt_shared() {
+        let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = theirs.local_addr().unwrap().port();
+        // Refused before it listens, so no firewall asks about it.
+        assert!(bind(Ipv4Addr::UNSPECIFIED, port).is_err());
+        assert!(bind(Ipv4Addr::LOCALHOST, port).is_err());
+    }
+
+    #[test]
+    fn another_sites_page_is_turned_away() {
+        assert!(own_page(Some("http://10.0.0.2:1"), Some("10.0.0.2:1")));
+        assert!(!own_page(Some("https://10.0.0.2:1"), Some("10.0.0.2:1")));
+        assert!(!own_page(None, Some("10.0.0.2:1")));
+        let (s, _) = server(Some("k"));
+        assert!(connect(s.port, "https://evil.example").is_none());
+        assert!(connect(s.port, &format!("http://127.0.0.1:{}", s.port)).is_some());
+    }
+
+    #[test]
+    fn the_window_needs_its_key() {
+        let (s, _) = server(Some("right"));
+        let origin = format!("http://127.0.0.1:{}", s.port);
+        let mut ws = connect(s.port, &origin).unwrap();
+        assert_eq!(prove(&mut ws, "wrong")["t"], "no");
+        let mut ws = connect(s.port, &origin).unwrap();
+        assert_eq!(
+            prove(&mut ws, "right"),
+            json!({ "t": "in", "new": false, "window": true })
+        );
+    }
+
+    #[test]
+    fn a_page_sees_and_presses_and_lets_go_when_it_closes() {
+        let (s, shared) = server(Some("k"));
+        let (pad, _dial) = shared.plug_in();
+        shared.draw(2, Look::Jpeg((*b"jpeg").into()));
+        shared.set_state(json!({ "t": "state" }).to_string());
+        let mut ws = connect(s.port, &format!("http://127.0.0.1:{}", s.port)).unwrap();
+        assert_eq!(prove(&mut ws, "k")["t"], "in");
+        assert_eq!(json_of(&mut ws)["t"], "state");
+        let mut pictures = Vec::new();
+        loop {
+            match ws.read().unwrap() {
+                Message::Binary(b) => pictures.push(b.to_vec()),
+                Message::Text(t) if t.as_str().contains("sent") => break,
+                _ => {}
+            }
+        }
+        assert!(pictures.contains(&b"\x02\x02jpeg".to_vec()));
+        assert_eq!(shared.viewers.load(Ordering::SeqCst), 1);
+        ws.send(Message::text(r#"{"down":"key:2"}"#)).unwrap();
+        let mut down = [false; 15];
+        down[2] = true;
+        let wait = Duration::from_secs(5);
+        assert_eq!(pad.recv_timeout(wait).unwrap(), Event::Keys(down));
+        // Gone without letting go: the key comes up.
+        drop(ws);
+        assert_eq!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+    }
+
+    #[test]
+    fn quitting_says_goodbye() {
+        let (s, _shared) = server(Some("k"));
+        let mut ws = connect(s.port, &format!("http://127.0.0.1:{}", s.port)).unwrap();
+        assert_eq!(prove(&mut ws, "k")["t"], "in");
+        s.quit();
+        loop {
+            if json_of(&mut ws)["t"] == "bye" {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn phones_are_let_in_only_when_they_may_be() {
+        let (shared, _asks) = Shared::new();
+        let phones = Store::Memory(Default::default());
+        let key = phones.invite().unwrap();
+        let ctx = |open| Ctx {
+            shared: shared.clone(),
+            phones: Store::Memory(std::sync::Mutex::new(phones.read())),
+            open,
+            window: Default::default(),
+            stop: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            waiting: std::sync::Mutex::default(),
+        };
+        for (open, answer) in [(false, "no"), (true, "in")] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let ctx = Arc::new(ctx(open));
+            let thread = std::thread::spawn(move || {
+                let (stream, peer) = listener.accept().unwrap();
+                let waiting = Waiting::new(&ctx, Some(peer.ip())).unwrap();
+                serve(stream, peer.ip(), waiting);
+            });
+            let mut ws = connect(port, &format!("http://127.0.0.1:{port}")).unwrap();
+            assert_eq!(prove(&mut ws, &key)["t"], answer, "open: {open}");
+            drop(ws);
+            thread.join().unwrap();
+        }
+    }
+}

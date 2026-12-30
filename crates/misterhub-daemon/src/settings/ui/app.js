@@ -3534,7 +3534,7 @@ function panelHead(title, sub, extra) {
 /* ------------------------------------------------------------------ panels */
 
 /** What opens as a sheet over the hub, like a settings window, rather than under it. */
-const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['connections', 'Connections'], ['plugins', 'Plugins'], ['advanced', 'Advanced'], ['about', 'About']];
+const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['connections', 'Connections'], ['screens', 'Phone & Screen'], ['plugins', 'Plugins'], ['advanced', 'Advanced'], ['about', 'About']];
 
 const isSheet = (sel) => SHEETS.some(([t]) => t === sel.t);
 
@@ -3554,6 +3554,7 @@ function renderPanel(reset = false) {
     case 'lighting': kids = lightingPanel(); break;
     case 'general': kids = generalPanel(); break;
     case 'connections': kids = connectionsPanel(); break;
+    case 'screens': kids = screensPanel(); break;
     case 'plugins': kids = pluginsPanel(); break;
     case 'advanced': kids = advancedPanel(); break;
     case 'about': kids = aboutPanel(); break;
@@ -4984,6 +4985,95 @@ function connectionsPanel() {
   ];
 }
 
+/** Look for phones that were linked or connected, now and every two seconds while they're on show. */
+function watchPhones() {
+  if (S.phonesTimer) return;
+  const look = async () => {
+    const r = await MH.call('phones').catch(() => null);
+    const on = S.sel.t === 'screens' && S.doc.on_screen?.phones;
+    S.phonesTimer = on ? setTimeout(look, 2000) : null;
+    if (!on) { S.phones = S.invite = null; return; }
+    if (!r) return;
+    const had = S.phones;
+    const fresh = had && r.phones.find((p) => !had.phones.some((x) => x.id === p.id));
+    const late = S.invite && Date.now() > S.invite.until;
+    if (fresh) toast(`${tr(fresh.name)} is linked.`);
+    if (fresh || late) S.invite = null;
+    S.phones = r;
+    if ((fresh || late || JSON.stringify(had) !== JSON.stringify(r)) && !busy()) renderPanel();
+  };
+  S.phonesTimer = setTimeout(look, 0);
+}
+
+async function invitePhone(address) {
+  try {
+    const r = await MH.call('phoneInvite', { address });
+    S.invite = { ...r, address, until: Date.now() + r.seconds * 1000 };
+  } catch (e) { toast(e.message); }
+  renderPanel();
+}
+
+/** The hub in a window on this computer, and on phones. */
+function screensPanel() {
+  const on = !!S.doc.on_screen?.phones;
+  const kids = [field('Phones and tablets', seg([['off', 'Off'], ['on', 'On']], on ? 'on' : 'off', (v) => commit((d) => {
+    d.on_screen ||= {};
+    setOrDel(d.on_screen, 'phones', v === 'on' || undefined);
+    if (!Object.keys(d.on_screen).length) delete d.on_screen;
+  }, { panel: true })))];
+  if (on) {
+    watchPhones();
+    const { phones, addresses, listening, problem } = S.phones || { phones: [], addresses: [] };
+    const invite = S.invite;
+    if (problem) kids.push(hint(`Phones can’t connect: ${problem}`, true));
+    else if (S.phones && !addresses.length) kids.push(hint('This computer isn’t on a home network now, so a phone can’t reach it.', true));
+    else if (!listening) kids.push(hint('Waiting for MisterHUB to listen for phones…'));
+    const address = addresses.includes(S.phoneAddress) ? S.phoneAddress : addresses[0];
+    if (addresses.length > 1) {
+      kids.push(field('This computer’s address', h('select', { 'aria-label': 'This computer’s address', onchange: (e) => { S.phoneAddress = e.target.value; if (invite) invitePhone(e.target.value); else renderPanel(); } },
+        addresses.map((a) => h('option', { value: a, selected: a === address }, raw(a)))),
+      hint('It’s on more than one network: pick the address on the phone’s.')));
+    }
+    if (invite) {
+      const code = document.createElement('template');
+      code.innerHTML = `<svg viewBox="-3 -3 ${invite.size + 6} ${invite.size + 6}" shape-rendering="crispEdges" aria-hidden="true"><path fill="#fff" d="M-3-3h${invite.size + 6}v${invite.size + 6}h-${invite.size + 6}z"/><path d="${invite.path}"/></svg>`;
+      const link = h('div', { class: 'path' }, raw(invite.url));
+      kids.push(h('div', { class: 'invite' }, h('div', { class: 'qr' }, code.content.firstChild),
+        h('div', { class: 'grow' },
+          hint('Point the phone’s camera at this and open the link. The phone must be on the same network, such as the same Wi-Fi.'),
+          h('div', { class: 'image-field' }, link),
+          h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(invite.url, link) }, 'Copy link'),
+            h('button', { class: 'btn small', onclick: () => { S.invite = null; MH.call('phoneCancel').catch((e) => toast(e.message)); renderPanel(); } }, 'Cancel')),
+          hint('It works once, within 10 minutes. After that the phone stays linked: add the page to its home screen to open it like an app.'))));
+    } else {
+      kids.push(h('div', { class: 'row' }, h('button', { class: 'btn small primary', disabled: !listening || !address, onclick: () => invitePhone(address) }, 'Link a phone')));
+    }
+    const day = (s) => new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
+    kids.push(...phones.map((p) => h('div', { class: 'row backup' },
+      h('div', { class: 'grow' }, p.name, h('span', { class: 'hint', style: { marginTop: 0, marginLeft: '8px' } }, `Last used ${day(p.seen)}`)),
+      h('button', {
+        class: 'btn small', 'aria-label': `Remove ${tr(p.name)}`,
+        onclick: async () => {
+          await MH.call('phoneRemove', { id: p.id }).catch((e) => toast(e.message));
+          if (S.phones) S.phones.phones = S.phones.phones.filter((x) => x.id !== p.id);
+          renderPanel();
+        },
+      }, 'Remove'))));
+    kids.push(hint(S.os === 'windows'
+      ? 'When Windows asks whether MisterHUB may use the network, allow private networks. Without that, phones can’t reach it.'
+      : 'If a firewall runs on this computer, it has to let MisterHUB be reached.'));
+  }
+  kids.push(hint('A linked phone can press every key, and what’s shown and pressed isn’t encrypted on the way. Use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.'));
+  return [
+    panelHead('Phone & Screen', 'The hub on this computer’s screen, or on a phone or tablet'),
+    section('On this screen',
+      h('div', { class: 'row' }, h('button', { class: 'btn small primary', onclick: () => MH.call('onScreen').catch((e) => toast(e.message)) }, 'Show the hub on screen')),
+      hint('A small window with the keys, the dial and the knobs, which works with or without a hub. It stays on top of other windows, and typing still goes to the app you’re in.'),
+      hint('It’s in the tray icon’s menu too.')),
+    section('On a phone', ...kids),
+  ];
+}
+
 /** What most people never need: scripts and AI assistants, backups, the config file. */
 function advancedPanel() {
   return [
@@ -5927,7 +6017,7 @@ async function load() {
   const want = r.startProfile ?? S.doc.profile;
   const i = S.doc.profiles.findIndex((p) => p.name === want);
   S.p = i >= 0 ? i : 0;
-  if (['key', 'dial', 'knob', 'wheel', 'fader', 'general', 'profile', 'lighting', 'connections', 'plugins', 'advanced', 'about'].includes(S.sel.t)) { /* keep */ } else S.sel = { t: 'none' };
+  if (['key', 'dial', 'knob', 'wheel', 'fader'].includes(S.sel.t) || isSheet(S.sel)) { /* keep */ } else S.sel = { t: 'none' };
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   S.update = r.update || null;

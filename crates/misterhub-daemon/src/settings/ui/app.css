@@ -758,6 +758,13 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .status-light { padding: 10px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); margin-bottom: 10px; }
 .status-light .row { align-items: center; gap: 6px; }
 
+/* Linking a phone: the QR code, always black on white so cameras read it. */
+.invite { display: flex; flex-wrap: wrap; gap: 16px; margin: 10px 0; }
+.invite .grow { min-width: 240px; }
+.invite .row { margin-top: 10px; }
+.qr { flex: none; width: 220px; height: 220px; border-radius: 10px; overflow: hidden; }
+.qr svg { display: block; width: 100%; height: 100%; fill: #000; }
+
 /* What an import couldn't bring over, and the backups list. */
 .modal ul.notes { margin: 4px 0 14px; padding-left: 18px; max-height: 260px; overflow: auto; color: var(--text-2); font-size: 14px; line-height: 1.45; }
 .row.backup { align-items: center; padding: 4px 0; font-size: 14px; }

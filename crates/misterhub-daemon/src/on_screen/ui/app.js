@@ -1,0 +1,591 @@
+'use strict';
+// The hub on a screen: draws the pictures MisterHUB sends and sends back what's pressed and
+// turned. What goes over the wire is described in server.rs.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const make = (tag, cls, ...inside) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    e.append(...inside);
+    return e;
+  };
+
+  // ---- Words: MisterHUB's language, whatever the phone's.
+
+  let words = {};
+  const say = (en, ...parts) =>
+    parts.reduce((s, p, i) => s.replace(`{${i}}`, p), words[en] || en);
+  const learn = () =>
+    fetch('/words.json')
+      .then((r) => r.json())
+      .then((j) => {
+        words = j.words;
+        document.documentElement.lang = j.language;
+      })
+      .catch(() => {});
+
+  // ---- Proving who we are. Browsers offer their own SHA-256 to encrypted pages only.
+
+  const K = [];
+  const H0 = [];
+  for (let n = 2; K.length < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+    if (!prime) continue;
+    const part = (x) => ((x - Math.floor(x)) * 2 ** 32) | 0;
+    if (H0.length < 8) H0.push(part(Math.sqrt(n)));
+    K.push(part(Math.cbrt(n)));
+  }
+  function sha256(bytes) {
+    const len = bytes.length;
+    const all = new Uint8Array(((len + 72) >> 6) << 6);
+    all.set(bytes);
+    all[len] = 0x80;
+    const view = new DataView(all.buffer);
+    view.setUint32(all.length - 4, len * 8);
+    const h = [...H0];
+    const w = new Int32Array(64);
+    const turn = (x, n) => (x >>> n) | (x << (32 - n));
+    for (let at = 0; at < all.length; at += 64) {
+      for (let i = 0; i < 64; i++) {
+        if (i < 16) w[i] = view.getInt32(at + i * 4);
+        else {
+          const a = w[i - 15], b = w[i - 2];
+          w[i] = w[i - 16] + w[i - 7] + (turn(a, 7) ^ turn(a, 18) ^ (a >>> 3)) + (turn(b, 17) ^ turn(b, 19) ^ (b >>> 10));
+        }
+      }
+      let [a, b, c, d, e, f, g, k] = h;
+      for (let i = 0; i < 64; i++) {
+        const t1 = (k + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+        const t2 = ((turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        [k, g, f, e, d, c, b, a] = [g, f, e, (d + t1) | 0, c, b, a, (t1 + t2) | 0];
+      }
+      [a, b, c, d, e, f, g, k].forEach((x, i) => { h[i] = (h[i] + x) | 0; });
+    }
+    const out = new DataView(new ArrayBuffer(32));
+    h.forEach((x, i) => out.setInt32(i * 4, x));
+    return new Uint8Array(out.buffer);
+  }
+  /** HMAC-SHA256 of `text`, as hex. The key is always shorter than a block. */
+  function hmac(key, text) {
+    const enc = new TextEncoder();
+    const pad = (x) => {
+      const b = new Uint8Array(64).fill(x);
+      enc.encode(key).forEach((c, i) => { b[i] ^= c; });
+      return [...b];
+    };
+    const inner = sha256(new Uint8Array([...pad(0x36), ...enc.encode(text)]));
+    const outer = sha256(new Uint8Array([...pad(0x5c), ...inner]));
+    return [...outer].map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  /** What to call this device in Settings' list. */
+  function device() {
+    const ua = navigator.userAgent;
+    if (/iPhone/.test(ua)) return 'iPhone';
+    // An iPad says it's a Mac, but a Mac has no touch screen.
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android phone' : 'Android tablet';
+    return /Windows/.test(ua) ? 'Windows PC' : /Macintosh/.test(ua) ? 'Mac' : 'Browser';
+  }
+
+  // ---- The connection.
+
+  const store = {
+    get: () => { try { return localStorage.getItem('key'); } catch { return null; } },
+    set: (k) => { try { localStorage.setItem('key', k); } catch { /* private browsing */ } },
+  };
+  const isKey = (k) => /^[0-9a-f]{32}$/.test(k || '');
+  // The link's key first, then the one this phone was last let in with.
+  let keys = [location.hash.slice(1), store.get()].filter(isKey);
+  let ws = null;
+  let inside = false;
+  let refused = false;
+  let nonce = '';
+  let isWindow = false;
+  let lostSince = 0;
+  let retry = 0;
+
+  const send = (j) => { if (inside && ws.readyState === 1) ws.send(JSON.stringify(j)); };
+  const note = (text) => { if ($('note').textContent !== text) $('note').textContent = text; };
+  const toWindow = (what) => { if (isWindow && window.ipc) window.ipc.postMessage(what); };
+
+  function connect() {
+    clearTimeout(retry);
+    if (refused || (ws && ws.readyState < 2)) return;
+    if (!keys.length) return noKey();
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.binaryType = 'arraybuffer';
+    const mine = ws;
+    ws.onmessage = (e) => { if (ws === mine) (typeof e.data === 'string' ? heard(JSON.parse(e.data)) : picture(e.data)); };
+    ws.onclose = () => { if (ws === mine) closed(); };
+  }
+
+  function noKey() {
+    // MisterHUB started again since: the window gets a new key from it.
+    if (isWindow) return toWindow('lost');
+    refused = true;
+    $('hub').hidden = $('bar').hidden = true;
+    note(say('This link no longer works. In MisterHUB\'s Settings, under Phone & Screen, make a new one.'));
+  }
+
+  function closed() {
+    inside = false;
+    letGo();
+    if (refused) return;
+    lostSince ||= Date.now();
+    const gone = Date.now() - lostSince;
+    if (gone > 1500) {
+      $('hub').classList.add('off');
+      note(say('MisterHUB isn\'t answering. Trying again…'));
+    }
+    // It may listen elsewhere now: the window can ask it.
+    if (gone > 3000) toWindow('lost');
+    // Nobody's looking, and browsers slow a hidden page down until it counts as gone: back when
+    // it's on show again.
+    if (document.hidden) return;
+    retry = setTimeout(connect, gone > 20000 ? 3000 : 700);
+  }
+
+  function heard(j) {
+    if (j.t === 'hello') {
+      nonce = j.nonce;
+      ws.send(JSON.stringify({ proof: hmac(keys[0], `MisterHUB page ${nonce}`), name: device() }));
+    } else if (j.t === 'in') {
+      inside = true;
+      isWindow = j.window;
+      lostSince = 0;
+      if (j.new) {
+        // The link was good once: this phone has its own key from here on.
+        keys = [hmac(keys[0], `MisterHUB phone ${nonce}`).slice(0, 32)];
+      }
+      if (!isWindow) {
+        store.set(keys[0]);
+        history.replaceState(null, '', `#${keys[0]}`);
+      }
+      note('');
+    } else if (j.t === 'no') {
+      inside = false;
+      keys.shift();
+      if (!keys.length) noKey();
+    } else if (j.t === 'full') {
+      refused = true;
+      note(say('Too many screens are showing the hub. Close one of them, then reload this page.'));
+    } else if (j.t === 'state') {
+      show(j);
+    } else if (j.t === 'sent') {
+      send({ got: j.n });
+    } else if (j.t === 'bye') {
+      toWindow('close');
+    }
+  }
+  setInterval(() => send({ hi: 1 }), 2000);
+  const back = () => {
+    if (document.hidden) return;
+    if (!inside) lostSince = 0;
+    connect();
+  };
+  document.addEventListener('visibilitychange', back);
+  addEventListener('pageshow', back);
+  // A new link opened over this page only changes what's after the #.
+  addEventListener('hashchange', () => {
+    const k = location.hash.slice(1);
+    if (!isKey(k) || k === keys[0]) return;
+    keys = [k, ...keys];
+    refused = false;
+    const old = ws;
+    ws = null;
+    if (old) old.close();
+    inside = false;
+    note(say('Connecting…'));
+    connect();
+  });
+
+  // ---- Pictures: 0 to 14 the keys, 15 what's behind them, 16 the dial.
+
+  const BEHIND = 15, DIAL = 16;
+  const canvases = [];
+  const newest = [];
+  /** The last picture in each place, to turn when the hub is stood up. */
+  const images = [];
+  let tall = false;
+
+  function picture(data) {
+    const b = new Uint8Array(data);
+    const [place, kind] = b;
+    const canvas = canvases[place];
+    if (!canvas) return;
+    const n = (newest[place] = (newest[place] || 0) + 1);
+    if (kind === 2) {
+      createImageBitmap(new Blob([b.subarray(2)], { type: 'image/jpeg' }))
+        .then((img) => {
+          if (newest[place] !== n) return img.close();
+          if (images[place]) images[place].close();
+          images[place] = img;
+          paint(canvas, img);
+        })
+        .catch(() => {});
+      return;
+    }
+    if (images[place]) images[place].close();
+    images[place] = null;
+    canvas.width = canvas.height = 1;
+    if (kind === 1) {
+      const c = canvas.getContext('2d');
+      c.fillStyle = `rgb(${b[2]} ${b[3]} ${b[4]})`;
+      c.fillRect(0, 0, 1, 1);
+    }
+  }
+
+  /** Standing up, the hub is a quarter turn anticlockwise, and its pictures are made for that. */
+  function paint(canvas, img) {
+    const c = canvas.getContext('2d');
+    canvas.width = tall ? img.height : img.width;
+    canvas.height = tall ? img.width : img.height;
+    if (tall) {
+      c.translate(0, canvas.height);
+      c.rotate(-Math.PI / 2);
+    }
+    c.drawImage(img, 0, 0);
+  }
+
+  function stand(up) {
+    if (tall === up) return;
+    tall = up;
+    images.forEach((img, place) => { if (img) paint(canvases[place], img); });
+  }
+
+  // ---- Pressing and turning.
+
+  /** What's held down here, by control, and how to let go of it. */
+  const held = new Map();
+  const buzz = () => { if (navigator.vibrate) navigator.vibrate(8); };
+  function down(on, el) {
+    if (held.has(on)) return;
+    held.set(on, el);
+    el.classList.add('down');
+    buzz();
+    send({ down: on });
+  }
+  function up(on) {
+    const el = held.get(on);
+    if (!el) return;
+    held.delete(on);
+    el.classList.remove('down');
+    send({ up: on });
+  }
+  function letGo() { for (const on of [...held.keys()]) up(on); }
+  addEventListener('blur', letGo);
+  addEventListener('contextmenu', (e) => e.preventDefault());
+
+  /** Enter and Space press `el`, as does a screen reader's tap. */
+  function byKeyboard(el, on, extra = () => false) {
+    el.addEventListener('keydown', (e) => {
+      if (extra(e)) return e.preventDefault();
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      if (!e.repeat) down(on(), el);
+    });
+    el.addEventListener('keyup', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); up(on()); }
+    });
+    el.addEventListener('blur', () => up(on()));
+    el.addEventListener('click', (e) => {
+      if (e.detail === 0 && !held.has(on())) { down(on(), el); setTimeout(() => up(on()), 60); }
+    });
+  }
+
+  function key(k) {
+    const canvas = make('canvas');
+    const el = make('button', 'key', canvas);
+    el.type = 'button';
+    canvases[k] = canvas;
+    const on = `key:${k}`;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      try { el.setPointerCapture(e.pointerId); } catch { /* already up */ }
+      down(on, el);
+    });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, () => up(on));
+    byKeyboard(el, () => on);
+    return el;
+  }
+
+  const NOTCH = 15; // degrees
+  const arrows = (turn) => (e) => {
+    const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    if (by) turn(by);
+    return !!by;
+  };
+  /** Turning the mouse wheel over `el`: `turn` gets whole notches. */
+  function byWheel(el, turn) {
+    let rolled = 0;
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      // A mouse sends about 100 a notch, a touchpad many small ones.
+      rolled += e.deltaMode ? e.deltaY * 33 : e.deltaY;
+      const by = Math.trunc(rolled / 90);
+      if (by) { rolled -= by * 90; turn(by); }
+    }, { passive: false });
+  }
+  const step = (d, label, act) => {
+    const el = make('button', 'step');
+    el.type = 'button';
+    el.innerHTML = `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="${d}"/></svg>`;
+    el.setAttribute('aria-label', label);
+    el.addEventListener('click', act);
+    return el;
+  };
+
+  /**
+   * A dial or knob. Dragging round it turns it; a tap in the middle presses it and staying
+   * there holds it. The arrows beside it turn it a notch.
+   */
+  function round(on, what, title) {
+    const mark = make('div', 'mark');
+    const el = make('button', 'round');
+    el.type = 'button';
+    let angle = 0;
+    const turn = (by) => {
+      angle += by * NOTCH;
+      mark.style.transform = `rotate(${angle}deg)`;
+      buzz();
+      send({ turn: on, by });
+    };
+    if (what.turn) el.append(mark);
+    let drag = null;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || drag) return;
+      try { el.setPointerCapture(e.pointerId); } catch { /* already up */ }
+      const r = el.getBoundingClientRect();
+      const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
+      const away = Math.hypot(e.clientX - cx, e.clientY - cy) / (r.width / 2);
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx, cy, last: null, sum: 0, turned: !what.press || (what.turn && away > 0.78) };
+      // A finger that stays put is a press being held; one that's about to turn it moves on.
+      if (!drag.turned) drag.wait = setTimeout(() => down(on, el), what.turn ? 220 : 0);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id || !what.turn || held.has(on)) return;
+      const moved = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
+      if (!drag.turned && moved < 10) return;
+      drag.turned = true;
+      clearTimeout(drag.wait);
+      const [dx, dy] = [e.clientX - drag.cx, e.clientY - drag.cy];
+      // Right at the middle, the least movement would spin it.
+      if (Math.hypot(dx, dy) < 8) { drag.last = null; return; }
+      const now = (Math.atan2(dy, dx) * 180) / Math.PI;
+      if (drag.last !== null) {
+        drag.sum += ((now - drag.last + 540) % 360) - 180;
+        const by = Math.trunc(drag.sum / NOTCH);
+        if (by) { drag.sum -= by * NOTCH; turn(by); }
+      }
+      drag.last = now;
+    });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      clearTimeout(drag.wait);
+      const tap = e.type === 'pointerup' && !drag.turned && !held.has(on);
+      drag = null;
+      if (tap) { down(on, el); setTimeout(() => up(on), 40); } else up(on);
+    };
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, end);
+    byKeyboard(el, () => on, what.turn ? arrows(turn) : undefined);
+    if (what.turn) byWheel(el, (by) => turn(-by));
+    el.setAttribute('aria-label', what.name ? `${title}: ${what.name}` : title);
+    const row = make('div', 'turner', el);
+    if (what.turn) {
+      row.prepend(step('M7.5 2.5 4 6l3.5 3.5', `${say('Turn left')}: ${what.name || title}`, () => turn(-1)));
+      row.append(step('M4.5 2.5 8 6 4.5 9.5', `${say('Turn right')}: ${what.name || title}`, () => turn(1)));
+    }
+    return [row, el];
+  }
+
+  function wheel(side, what, title) {
+    const on = `wheel:${side}`;
+    const el = make('div', 'wheel');
+    let rolled = 0;
+    const turn = (by) => { buzz(); send({ turn: on, by }); };
+    let drag = null;
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      try { el.setPointerCapture(e.pointerId); } catch { /* already up */ }
+      drag = { y: e.clientY, sum: 0 };
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      drag.sum += e.clientY - drag.y;
+      rolled += e.clientY - drag.y;
+      drag.y = e.clientY;
+      el.style.setProperty('--roll', `${rolled}px`);
+      const by = Math.trunc(drag.sum / 14);
+      if (by) { drag.sum -= by * 14; turn(by); }
+    });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, () => { drag = null; });
+    byWheel(el, turn);
+    // Up is away from you, as on the hub's own wheel.
+    const name = what.name || title;
+    return make('div', 'turner',
+      step('M2.5 7.5 6 4l3.5 3.5', `${say('Turn left')}: ${name}`, () => turn(-1)),
+      el,
+      step('M2.5 4.5 6 8l3.5-3.5', `${say('Turn right')}: ${name}`, () => turn(1)));
+  }
+
+  /** The sliders here, by number, to move as what they set changes. */
+  const faders = new Map();
+  function fader(f) {
+    const name = f.name || say('Slider {0}', f.n);
+    const input = make('input');
+    Object.assign(input, { type: 'range', min: 0, max: 100, value: f.level ?? 50 });
+    input.setAttribute('aria-label', name);
+    const out = make('output', '', f.level ?? '–');
+    let timer = 0, busy = 0;
+    const go = () => { timer = 0; send({ fader: f.n, level: Number(input.value) }); };
+    input.addEventListener('input', () => {
+      busy = Date.now();
+      out.textContent = input.value;
+      timer ||= setTimeout(go, 35);
+    });
+    faders.set(f.n, (level) => {
+      if (level === null || Date.now() - busy < 800) return;
+      input.value = level;
+      out.textContent = level;
+    });
+    return make('label', 'fader', make('span', '', name), input, out);
+  }
+
+  // ---- Laying it out.
+
+  let state = null;
+  let built = '';
+
+  function show(j) {
+    const first = !state;
+    const spoke = state && state.language;
+    state = j;
+    stand(j.vertical);
+    if (spoke !== j.language) {
+      learn().then(() => { built = ''; if (state) lay(state); });
+      if (first) return;
+    }
+    lay(j);
+  }
+
+  function lay(j) {
+    document.title = `${j.profile} · MisterHUB`;
+    $('hub').hidden = $('bar').hidden = false;
+    $('profile-name').textContent = j.profile;
+    $('profile').setAttribute('aria-label', `${say('Profile')}: ${j.profile}`);
+    $('pages').hidden = j.pages < 2;
+    $('page').textContent = `${j.page + 1}/${j.pages}`;
+    $('page').setAttribute('aria-label', say('Page {0} of {1}', j.page + 1, j.pages));
+    $('before').disabled = j.page === 0;
+    $('after').disabled = j.page + 1 >= j.pages;
+    $('before').setAttribute('aria-label', say('Previous page'));
+    $('after').setAttribute('aria-label', say('Next page'));
+
+    $('pad').classList.toggle('tall', tall);
+    pads.forEach((el, k) => {
+      const [col, row] = [k % 5, Math.floor(k / 5)];
+      el.style.gridArea = tall ? `${5 - col} / ${row + 1}` : `${row + 1} / ${col + 1}`;
+      const b = j.keys[k];
+      // A button that's off hears nothing more, not even the finger leaving.
+      if (!b) up(`key:${k}`);
+      el.disabled = !b;
+      el.setAttribute('aria-label', b ? b.name || say('Key {0}', k + 1) : say('Empty key'));
+    });
+
+    // Rebuilding what's being dragged would drop it, so only when something about it changed.
+    const parts = JSON.stringify([j.language, j.dial, j.knobs, j.wheels, j.faders.map((f) => [f.n, f.name])]);
+    if (parts !== built) {
+      built = parts;
+      for (const on of [...held.keys()]) if (!on.startsWith('key:')) up(on);
+      const seen = canvases[DIAL];
+      const d = j.dial;
+      $('dial').hidden = !(d.turn || d.press || d.screen);
+      const [row, face] = round('dial', d, say('Dial'));
+      // The picture on it stays: it's sent only when it changes.
+      canvases[DIAL] = seen || make('canvas');
+      face.prepend(canvases[DIAL]);
+      $('dial').replaceChildren(row);
+
+      const named = (row, name) => {
+        const el = make('div', 'knob', row);
+        if (name) el.append(make('div', 'name', name));
+        return el;
+      };
+      const titles = { left: say('Left knob'), middle: say('Middle knob'), right: say('Right knob') };
+      const knobs = Object.keys(titles).filter((at) => j.knobs[at])
+        .map((at) => named(round(`knob:${at}`, j.knobs[at], titles[at])[0], j.knobs[at].name));
+      const sides = { left: say('Left wheel'), right: say('Right wheel') };
+      const wheels = Object.keys(sides).filter((at) => j.wheels[at])
+        .map((at) => named(wheel(at, j.wheels[at], sides[at]), j.wheels[at].name));
+      $('knobs').replaceChildren(...knobs, ...wheels);
+      $('knobs').hidden = !(knobs.length + wheels.length);
+      faders.clear();
+      $('faders').replaceChildren(...j.faders.map(fader));
+      $('faders').hidden = !j.faders.length;
+    }
+    for (const f of j.faders) faders.get(f.n)(f.level);
+
+    $('hub').classList.toggle('off', j.asleep);
+    // With the screens out on the hub, the page only goes dim: a phone's is lit anyway.
+    $('hub').style.filter = j.dim === null || j.asleep ? '' : `brightness(${Math.max(j.dim, 20) / 100})`;
+    if (inside) note(j.asleep ? say('The hub is dark while the computer sleeps or its monitors are off.') : '');
+    if (!$('profiles').hidden) list();
+    size();
+  }
+
+  /** As large as there's room for, with the keys square. */
+  function size() {
+    if (!state) return;
+    const w = document.body.clientWidth - 24;
+    const h = innerHeight - $('bar').offsetHeight - 20;
+    const [cols, rows] = tall ? [3, 5] : [5, 3];
+    const others = !$('dial').hidden || !$('knobs').hidden || !$('faders').hidden;
+    // Side by side only where the keys stay large enough to hit.
+    const wide = others && w > h * 1.05 && w > 278 + cols * 44;
+    document.body.classList.toggle('wide', wide);
+    const room = wide ? w - $('controls').offsetWidth - 14 : w;
+    const tallest = others && !wide ? h * 0.62 : h;
+    // A key, with what's between and around them a twelfth of one.
+    const across = (n) => n + (n + 1) / 12;
+    const one = Math.floor(Math.max(36, Math.min(room / across(cols), tallest / across(rows), 180)));
+    $('pad').style.setProperty('--gap', `${one / 12}px`);
+    $('pad').style.width = `${one * across(cols)}px`;
+    $('pad').style.height = `${one * across(rows)}px`;
+  }
+  addEventListener('resize', size);
+
+  // ---- Profiles and pages.
+
+  function list(open = !$('profiles').hidden) {
+    $('profiles').hidden = !open;
+    $('profile').setAttribute('aria-expanded', open);
+    if (!open) return;
+    $('profiles').replaceChildren(...state.profiles.map((name) => {
+      const b = make('button', '', name);
+      b.type = 'button';
+      if (name === state.profile) b.setAttribute('aria-current', 'true');
+      b.addEventListener('click', () => { send({ profile: name }); list(false); $('profile').focus(); });
+      return b;
+    }));
+  }
+  $('profile').addEventListener('click', () => {
+    list($('profiles').hidden);
+    const now = $('profiles').querySelector('[aria-current]');
+    if (now) now.focus();
+  });
+  addEventListener('pointerdown', (e) => { if (!e.target.closest('#profiles, #profile')) list(false); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('profiles').hidden) { list(false); $('profile').focus(); } });
+  $('before').addEventListener('click', () => send({ page: state.page - 1 }));
+  $('after').addEventListener('click', () => send({ page: state.page + 1 }));
+
+  // ---- Off we go.
+
+  canvases[BEHIND] = $('behind');
+  canvases[DIAL] = make('canvas');
+  const pads = Array.from({ length: 15 }, (_, k) => key(k));
+  $('pad').append(...pads);
+  learn().then(() => { if (!inside && !refused) note(say('Connecting…')); });
+  connect();
+})();

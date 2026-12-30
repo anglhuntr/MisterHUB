@@ -12,6 +12,7 @@ its icon to open the settings window, which opens where it was last, at the same
 The right-click menu shows how many modules are connected and has:
 
 - **Settings…**: the settings window (below).
+- **Show the hub on screen**: the hub in a small window (see The hub on screen and on phones).
 - **Profile**: switch profiles.
 - **Follow the app in front**: turns app profiles (below) on or off. While one has taken over,
   the menu shows which program it is for.
@@ -315,7 +316,8 @@ the right, and what's selected in a panel under the hub.
 - The panel shows the title, icon, background and action up front; hold and press twice,
   title position and size, pictures, toggle states, looks and plugins are under
   **More options**. Drag the panel's top edge to make it taller.
-- The gear opens Settings (General, Profile, Lighting, Connections, Plugins, Advanced, About)
+- The gear opens Settings (General, Profile, Lighting, Connections, Phone & Screen,
+  Plugins, Advanced, About)
   over the hub; **Done** goes back. Colours are one click on a swatch, or any colour from the
   rainbow swatch.
 - **Language** (General › Appearance) sets the language of Settings, the tray menu and the words
@@ -427,6 +429,36 @@ where ours came from.
 
 It is the same exe (`MisterHUB --settings`) in a window of its own, so the hub keeps working
 while it is open. It uses the WebView2 runtime that comes with Windows 10 and 11.
+
+## The hub on screen and on phones
+
+**Show the hub on screen** (the tray menu, or Settings › Phone & Screen) opens a small window
+with the profile's keys, dial and knobs, and its wheels and faders where they do something. It
+works beside a hub or without one: press the keys, drag round the dial or a knob to turn it (or
+use the mouse wheel, the arrows beside it or the arrow keys), and tap it to press it. The
+profile's name at the top switches profiles. The window stays on top and doesn't take the
+keyboard, so a shortcut on a key still goes to the app you're in. It opens where it was last.
+
+The same page works on a phone or tablet on the same network:
+
+1. In Settings › Phone & Screen, turn **Phones and tablets** on. When Windows asks, allow
+   MisterHUB on private networks.
+2. Pick **Link a phone** and point the phone's camera at the code, or open the link by hand.
+   The link works once, for 10 minutes.
+3. Add the page to the phone's home screen to open it like an app. A phone stays linked until
+   you remove it from the list; up to 12 screens can show the hub at once.
+
+What to know before turning it on:
+
+- A linked phone can do whatever your keys do. Phones prove who they are with a key of their
+  own, which is never sent, and pages from other sites can't connect.
+- The connection isn't encrypted: someone else on the network could see the key pictures and what
+  you press, and someone able to change its traffic could press keys. Use it on a network you
+  trust, never on public Wi-Fi, and don't forward its port to the internet.
+- With phones off, only this computer can reach the page.
+
+In the config it's `[on_screen]` with `phones = true` and, if port 4748 is taken, another
+`port`. The linked phones' keys are kept with the other secrets, not in the config.
 
 ## Scripts and AI assistants
 

@@ -14,7 +14,7 @@ pub(crate) mod doc;
 mod gallery;
 pub(crate) mod live;
 pub(crate) mod page;
-mod place;
+pub(crate) mod place;
 mod plugins;
 mod services;
 
@@ -137,7 +137,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         .with_min_inner_size(LogicalSize::new(980.0, 640.0))
         .with_theme(window_theme(choice))
         .with_window_icon(Icon::from_rgba(crate::tray::icon_rgba(64), 64, 64).ok());
-    let window = place::restore(builder, &event_loop)
+    let window = place::restore(place::SETTINGS, builder, &event_loop)
         .build(&event_loop)
         .context("creating the settings window")?;
     // Where the window was before it was maximized, to go back there next time.
@@ -217,7 +217,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
                     .url()
                     .is_ok_and(|u| u.starts_with(&format!("{PAGE_ORIGIN}/")));
                 if !on_page || webview.evaluate_script("MH.requestClose()").is_err() {
-                    place::save(&window, last_place);
+                    place::save(place::SETTINGS, &window, last_place);
                     *flow = ControlFlow::Exit;
                 }
             }
@@ -254,7 +254,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 let close = state.handle(&body, &window, &webview);
                 if close {
-                    place::save(&window, last_place);
+                    place::save(place::SETTINGS, &window, last_place);
                     log!("settings: closed");
                     *flow = ControlFlow::Exit;
                 }
@@ -447,6 +447,16 @@ impl State {
                 let names = got[list].as_array().into_iter().flatten();
                 Ok(names.map(|n| n[field].clone()).collect())
             })(),
+            // Phones that show the hub, and the hub on this screen.
+            "phones" => Ok(crate::on_screen::for_settings()),
+            "phoneInvite" => crate::on_screen::invite(args["address"].as_str().unwrap_or("")),
+            "phoneCancel" => crate::on_screen::phones::Store::Secret
+                .uninvite()
+                .map(|()| Json::Null),
+            "phoneRemove" => crate::on_screen::phones::Store::Secret
+                .remove(args["id"].as_str().unwrap_or(""))
+                .map(|()| Json::Null),
+            "onScreen" => crate::on_screen::window::open().map(|()| Json::Null),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),
             "getLights" => Ok(json!(crate::state::lights().name())),

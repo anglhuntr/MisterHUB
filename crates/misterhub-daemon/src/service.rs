@@ -22,14 +22,17 @@ use misterhub_proto::{Family, Model};
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
-    Action, Color, Config, FaderNo, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect, LedModule,
-    Level, Light, LightSwitch, LightingOver, Live, MenuDo, Orientation, Profile, SaverShow, Screen,
-    Screensaver, WheelSide, When,
+    Action, Color, Config, FaderNo, FaderSets, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect,
+    LedModule, Level, Light, LightSwitch, LightingOver, Live, MenuDo, Orientation, Profile,
+    SaverShow, Screen, Screensaver, Turn, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
 use crate::live::Sampler;
 use crate::log;
+use crate::on_screen::port::Port;
+use crate::on_screen::sheet::{Ask, UNMOVED};
+use crate::on_screen::{Hub, Need};
 use crate::plugins::deck::{Deck, Place};
 use crate::render::{Dot, Face, IconArt, Picture, Renderer, View, load_picture};
 use misterhub_proto::packet::m0::ALL_LEDS;
@@ -57,6 +60,8 @@ pub enum Command {
     Wake,
     /// The lights switch, from the tray or Settings.
     Lights(LightSwitch),
+    /// The on-screen window is opening: listen for it, and leave it a key with this number.
+    OnScreen(String),
 }
 
 /// What the tray shows.
@@ -179,7 +184,7 @@ const MESSAGE_COLOR: Color = Color([0x1E, 0x88, 0xE5]);
 
 /// One opened module and what the service remembers about it.
 struct Attached {
-    module: Module,
+    module: Port,
     /// Keypad: key state from the previous report, to fire on press only.
     held: [bool; 15],
     /// Keypad: what each live key shows now ([`View::signature`]), to redraw only on change.
@@ -343,13 +348,43 @@ struct LedState {
 }
 
 impl Attached {
+    fn new(module: Port) -> Self {
+        Self {
+            module,
+            held: [false; 15],
+            shown: Default::default(),
+            shown_dial: None,
+            leds_before: None,
+            status: None,
+            anims: Vec::new(),
+            keys_anim: None,
+            drawn: Drawn::default(),
+            asked_info: false,
+            faders: None,
+        }
+    }
+
+    /// The size of a key's picture on it.
+    fn key_size(&self) -> (u32, u32) {
+        let (w, h) = imaging::KEY;
+        (w * self.module.scale(), h * self.module.scale())
+    }
+
+    /// The size of the dial's screen on it.
+    fn dial_size(&self) -> (u32, u32) {
+        let (w, h) = imaging::DIAL_SCREEN;
+        (w * self.module.scale(), h * self.module.scale())
+    }
+
     /// Take the screen over from the module's own display, once.
     fn take_screen(&mut self) -> anyhow::Result<()> {
         if !self.drawn.host {
             self.module.set_host_mode(true)?;
             if !self.asked_info {
                 self.asked_info = true;
-                crate::module_info::note(&self.module);
+                if let Some(m) = self.module.module() {
+                    crate::module_info::note(m);
+                }
             }
             self.drawn.host = true;
         }
@@ -569,6 +604,10 @@ pub struct Service {
     /// When a plugin switched the profile: the one that was on before, and the one it chose.
     by_plugin: Option<(String, String)>,
     mods: Vec<Attached>,
+    /// The hub on screens: this computer's and phones'.
+    on_screen: Hub,
+    /// The volume and the mic level, for a page's sliders that set them.
+    page_levels: [Option<u8>; 2],
 }
 
 /// How long a menu line stays lit after a press.
@@ -639,6 +678,8 @@ impl Service {
             menu_changed: false,
             by_plugin: None,
             mods: Vec::new(),
+            on_screen: Hub::new(),
+            page_levels: [None; 2],
         })
     }
 
@@ -651,11 +692,16 @@ impl Service {
         self.tilt.warning().filter(|_| self.cfg.tilt_warning)
     }
 
+    /// The hub's modules plugged in, not counting a page's.
+    fn module_count(&self) -> usize {
+        self.mods.iter().filter(|a| !a.module.is_page()).count()
+    }
+
     fn status(&self) -> Status {
         Status {
             profiles: self.cfg.profiles.iter().map(|p| p.name.clone()).collect(),
             active: self.profile().name.clone(),
-            modules: self.mods.len(),
+            modules: self.module_count(),
             app: self.app.clone(),
             error: self.config_error.clone(),
             warning: self.shown_warning(),
@@ -692,7 +738,7 @@ impl Service {
             }
             self.tilt.tick(Instant::now());
             let before = (
-                self.mods.len(),
+                self.module_count(),
                 self.active,
                 self.app.clone(),
                 self.shown_warning(),
@@ -702,6 +748,7 @@ impl Service {
                 last_scan = Some(Instant::now());
                 self.attach_new(&mut api);
             }
+            self.tick_on_screen();
             self.poll_input();
             self.flush_faders();
             self.tick_saver();
@@ -737,9 +784,12 @@ impl Service {
             if last_volume_poll.elapsed() >= Duration::from_millis(400) {
                 last_volume_poll = Instant::now();
                 self.refresh_live(false);
+                if self.on_screen.shared.viewers.load(Ordering::SeqCst) > 0 {
+                    self.read_page_levels();
+                }
             }
             if (
-                self.mods.len(),
+                self.module_count(),
                 self.active,
                 self.app.clone(),
                 self.shown_warning(),
@@ -757,6 +807,7 @@ impl Service {
         }
 
         self.api = None;
+        self.on_screen.stop();
         // Settings windows close with MisterHUB.
         if let Some(w) = &self.watchers {
             w.quit();
@@ -809,6 +860,7 @@ impl Service {
             Command::Reload => self.reload(status),
             Command::FollowApps(on) => self.set_follow(on),
             Command::Lights(s) => self.set_lights(s),
+            Command::OnScreen(ask) => self.on_screen.open_window(&ask, &self.cfg.on_screen),
             Command::Api(call, reply) => {
                 let answer = self.answer(call);
                 let _ = reply.send(answer);
@@ -831,6 +883,7 @@ impl Service {
                 log!("putting out {}: {e:#}", a.label());
             }
         }
+        self.tell_pages();
     }
 
     fn wake(&mut self) {
@@ -848,6 +901,191 @@ impl Service {
             a.drawn = Drawn::default();
         }
         self.setup_all();
+        self.tell_pages();
+    }
+
+    /// Listen for pages as the config says, attach their keypad and dial while there are any,
+    /// and keep them told.
+    fn tick_on_screen(&mut self) {
+        self.on_screen.sync(&self.cfg.on_screen);
+        let here = self.mods.iter().any(|a| a.module.is_page());
+        match self.on_screen.need(here) {
+            Need::Nothing => {}
+            Need::Attach => {
+                // Someone's there: the screens wake.
+                self.touched = Instant::now();
+                if self.saver.is_some() {
+                    self.end_saver();
+                }
+                self.settle_looks();
+                self.read_page_levels();
+                self.tell_pages();
+                for port in self.on_screen.plug_in() {
+                    let mut a = Attached::new(port);
+                    if let Err(e) = self.setup(&mut a) {
+                        log!("setting up {}: {e:#}", a.label());
+                    }
+                    self.mods.push(a);
+                }
+            }
+            Need::Remove => {
+                self.on_screen.shared.unplug();
+                self.mods.retain(|a| !a.module.is_page());
+            }
+        }
+        for ask in self.on_screen.asks() {
+            self.touched = Instant::now();
+            if self.saver.is_some() {
+                self.end_saver();
+            }
+            match ask {
+                Ask::Profile(name) => self.switch_profile(&name),
+                Ask::Page(n) => self.show_page(n),
+            }
+        }
+        if self.on_screen.due() {
+            self.tell_pages();
+        }
+    }
+
+    /// Read the levels the page's sliders show. On macOS and Linux that starts a program each
+    /// time, so not as often as the pages are told.
+    fn read_page_levels(&mut self) {
+        let sets = |s: FaderSets| {
+            let mut all = self.profile().faders.values();
+            all.any(|f| f.sets.as_ref() == Some(&s))
+        };
+        let (volume, mic) = (sets(FaderSets::Volume), sets(FaderSets::Mic));
+        let v = self.runner.volume();
+        self.page_levels = [
+            v.filter(|_| volume).and_then(|v| v.get().ok()),
+            v.filter(|_| mic).and_then(|v| v.mic_get().ok()),
+        ]
+        .map(|l| l.map(|(l, _)| l));
+    }
+
+    /// Tell the pages what they show besides pictures.
+    fn tell_pages(&self) {
+        let shared = &self.on_screen.shared;
+        shared.asleep.store(self.asleep, Ordering::SeqCst);
+        shared.set_state(self.page_state().to_string());
+    }
+
+    /// The profile and its controls, as the page needs them: which there are, and their names
+    /// for a screen reader and beside the knobs.
+    fn page_state(&self) -> Json {
+        let p = self.profile();
+        let name = |label: &Option<String>, does: Option<&Action>| {
+            label
+                .as_deref()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|l| !l.is_empty())
+                .or_else(|| Some(crate::i18n::tr(does.and_then(action_word)?).into_owned()))
+        };
+        let turned = |t: &Option<Turn>| t.as_ref().map(|t| t.action(true));
+        let keys: Vec<Json> = (0..15u8)
+            .map(|k| match p.key(k) {
+                None => Json::Null,
+                Some(b) => {
+                    let toggled = self.is_toggled(k);
+                    let now = b.look_now(toggled, self.looks[usize::from(k)]);
+                    let label = now.label.map(str::to_owned);
+                    json!({ "name": name(&label, b.action.as_ref()) })
+                }
+            })
+            .collect();
+        let d = &p.dial;
+        let presses = |press: &Option<Action>, hold: &Option<Action>, double: &Option<Action>| {
+            press.is_some() || hold.is_some() || double.is_some()
+        };
+        let dial = json!({
+            "name": name(&d.label, turned(&d.turn).as_ref()),
+            "turn": d.turn.is_some() || !d.menu.is_empty() || d.plugin.is_some(),
+            "press": presses(&d.press, &d.hold, &d.double)
+                || !d.menu.is_empty()
+                || d.plugin.is_some(),
+            "screen": d.screen.is_some() || !d.menu.is_empty() || d.plugin.is_some(),
+        });
+        let knobs: serde_json::Map<String, Json> = [
+            ("left", KnobPos::Left),
+            ("middle", KnobPos::Middle),
+            ("right", KnobPos::Right),
+        ]
+        .into_iter()
+        .filter_map(|(at, pos)| {
+            let k = p.knobs.get(&pos)?;
+            let press = presses(&k.press, &k.hold, &k.double) || k.plugin.is_some();
+            let turn = k.turn.is_some() || k.plugin.is_some();
+            let name = name(&k.label, turned(&k.turn).as_ref().or(k.press.as_ref()));
+            (press || turn).then(|| {
+                let what = json!({ "name": name, "turn": turn, "press": press });
+                (at.to_owned(), what)
+            })
+        })
+        .collect();
+        let wheels: serde_json::Map<String, Json> =
+            [("left", WheelSide::Left), ("right", WheelSide::Right)]
+                .into_iter()
+                .filter_map(|(at, side)| {
+                    let w = p.wheels.get(&side).filter(|w| w.turn.is_some())?;
+                    let name = name(&w.label, turned(&w.turn).as_ref());
+                    Some((at.to_owned(), json!({ "name": name })))
+                })
+                .collect();
+        let faders: Vec<Json> = p
+            .faders
+            .iter()
+            .filter_map(|(no, f)| {
+                let sets = f.sets.as_ref()?;
+                let (word, level) = self.fader_now(sets);
+                let word = Some(crate::i18n::tr(word).into_owned());
+                Some(json!({
+                    "n": no.index() + 1,
+                    "name": name(&f.label, None).or(word),
+                    "level": level,
+                }))
+            })
+            .collect();
+        let dim = match (&self.saver, &self.cfg.screensaver) {
+            (Some(_), Some(s)) => match s.show {
+                SaverShow::Off => Some(0),
+                SaverShow::Dim => Some(s.brightness.unwrap_or(10)),
+                SaverShow::Clock | SaverShow::Picture => s.brightness,
+            },
+            _ => None,
+        };
+        json!({
+            "t": "state",
+            "language": crate::i18n::current(),
+            "profile": p.name,
+            "profiles": self.cfg.profiles.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            "page": p.page,
+            "pages": p.page_count(),
+            "vertical": self.cfg.orientation == Orientation::Vertical,
+            "asleep": self.asleep,
+            "dim": dim,
+            "keys": keys,
+            "dial": dial,
+            "knobs": knobs,
+            "wheels": wheels,
+            "faders": faders,
+        })
+    }
+
+    /// What a slider sets, in a word, and where that stands now, when that's known.
+    fn fader_now(&self, sets: &FaderSets) -> (&'static str, Option<u8>) {
+        match sets {
+            FaderSets::Volume => ("Volume", self.page_levels[0]),
+            FaderSets::Mic => ("Microphone", self.page_levels[1]),
+            FaderSets::AppInFront | FaderSets::AppVolume(_) => ("App volume", None),
+            FaderSets::Brightness
+            | FaderSets::Monitor(_)
+            | FaderSets::HubBrightness
+            | FaderSets::Light(_) => ("Brightness", None),
+            FaderSets::Midi(_) => ("MIDI", None),
+            FaderSets::Obs(_) => ("OBS", None),
+            FaderSets::Streamlabs(_) => ("Streamlabs Desktop", None),
+        }
     }
 
     /// Re-read the config file. On error keep the current config and report the problem.
@@ -877,6 +1115,7 @@ impl Service {
                 self.touched = Instant::now();
                 log!("config reloaded; profile: {}", self.profile().name);
                 crate::installed::refresh_in_background();
+                self.tell_pages();
                 self.setup_all();
             }
             Err(e) => {
@@ -938,19 +1177,7 @@ impl Service {
             let Ok(module) = Module::open(api, &f) else {
                 continue;
             };
-            let mut a = Attached {
-                module,
-                held: [false; 15],
-                shown: Default::default(),
-                shown_dial: None,
-                leds_before: None,
-                status: None,
-                anims: Vec::new(),
-                keys_anim: None,
-                drawn: Drawn::default(),
-                asked_info: false,
-                faders: None,
-            };
+            let mut a = Attached::new(module.into());
             log!("connected: {}", a.label());
             if a.module.model == Model::Keypad15 {
                 self.settle_looks();
@@ -1390,7 +1617,7 @@ impl Service {
         if let Some(m) = &self.messages[key as usize] {
             let face =
                 self.renderer
-                    .key_face(imaging::KEY, m.color, None, Some(&m.text), DEFAULT_FG);
+                    .key_face(a.key_size(), m.color, None, Some(&m.text), DEFAULT_FG);
             a.shown[key as usize] = None;
             self.send_key(a, key, &DynamicImage::ImageRgb8(face))?;
             return Ok(());
@@ -1410,7 +1637,7 @@ impl Service {
         let scene = a.keys_anim.as_ref().and_then(|ka| ka.scene.clone());
         if let Some(tiles) = scene {
             let faces = if on_scene(p, key, state) {
-                Some(self.scene_faces(&tiles, p, key, state)?)
+                Some(self.scene_faces(&tiles, p, key, state, a.key_size())?)
             } else {
                 None
             };
@@ -1428,7 +1655,7 @@ impl Service {
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false, Some(key))),
             None => {
-                let frames = key_frames(&self.renderer, p, key, state, None)?;
+                let frames = key_frames(&self.renderer, p, key, state, None, a.key_size())?;
                 self.show_frames(a, AnimAt::Key(key), frames)
             }
         }
@@ -1460,12 +1687,9 @@ impl Service {
             })
             .collect();
         let at = self.menu_at.min(lines.len().saturating_sub(1));
-        let img = self.renderer.menu_screen(
-            imaging::DIAL_SCREEN,
-            &lines,
-            at,
-            self.menu_pressed.is_some(),
-        );
+        let img = self
+            .renderer
+            .menu_screen(a.dial_size(), &lines, at, self.menu_pressed.is_some());
         self.send_dial(a, &DynamicImage::ImageRgb8(img))
     }
 
@@ -1656,7 +1880,7 @@ impl Service {
             "home_profile": self.cfg.profiles[self.home].name,
             "app_in_front": self.app,
             "follow_apps": self.follow,
-            "modules": self.mods.iter().map(|a| json!({
+            "modules": self.mods.iter().filter(|a| !a.module.is_page()).map(|a| json!({
                 "model": a.module.model.name(),
                 "serial": a.module.serial,
             })).collect::<Vec<_>>(),
@@ -1746,14 +1970,14 @@ impl Service {
 
     fn draw_live_key(&self, a: &mut Attached, key: u8, view: &View) -> anyhow::Result<()> {
         let (bg, fg) = key_colors(self.profile(), key);
-        let img = DynamicImage::ImageRgb8(self.renderer.live_key(imaging::KEY, bg, fg, view));
+        let img = DynamicImage::ImageRgb8(self.renderer.live_key(a.key_size(), bg, fg, view));
         self.send_key(a, key, &img)?;
         a.shown[key as usize] = Some(view.signature());
         Ok(())
     }
 
     fn draw_dial(&self, a: &mut Attached, view: &View) -> anyhow::Result<()> {
-        let img = DynamicImage::ImageRgb8(self.renderer.live_screen(imaging::DIAL_SCREEN, view));
+        let img = DynamicImage::ImageRgb8(self.renderer.live_screen(a.dial_size(), view));
         self.send_dial(a, &img)?;
         a.shown_dial = Some(view.signature());
         Ok(())
@@ -1784,7 +2008,7 @@ impl Service {
         {
             return Ok(());
         }
-        a.key_jpeg(key, &self.jpeg(img, imaging::KEY)?)
+        a.key_jpeg(key, &self.jpeg(img, a.key_size())?)
     }
 
     fn send_dial(&self, a: &mut Attached, img: &DynamicImage) -> anyhow::Result<()> {
@@ -1793,7 +2017,7 @@ impl Service {
         {
             return Ok(());
         }
-        a.screen_jpeg(&self.jpeg(img, imaging::DIAL_SCREEN)?)
+        a.screen_jpeg(&self.jpeg(img, a.dial_size())?)
     }
 
     /// A key or dial picture as the module takes it: square, upright, JPEG.
@@ -1809,8 +2033,8 @@ impl Service {
         frames: Vec<(DynamicImage, Duration)>,
     ) -> anyhow::Result<()> {
         let size = match at {
-            AnimAt::Key(_) => imaging::KEY,
-            AnimAt::Dial => imaging::DIAL_SCREEN,
+            AnimAt::Key(_) => a.key_size(),
+            AnimAt::Dial => a.dial_size(),
         };
         let mut ready = Vec::with_capacity(frames.len());
         for (img, delay) in &frames {
@@ -1851,6 +2075,7 @@ impl Service {
         let has_screens = self
             .mods
             .iter()
+            .filter(|a| !a.module.is_page())
             .any(|a| matches!(a.module.model, Model::Keypad15 | Model::DialEncoder));
         let clock = self.live.get().time.clone();
         let redraw = match &self.saver {
@@ -2092,12 +2317,13 @@ impl Service {
         p: &Profile,
         key: u8,
         state: KeyState,
+        size: (u32, u32),
     ) -> anyhow::Result<Vec<Vec<u8>>> {
         // Only what the threads need: the service itself stays on this one.
         let (renderer, orientation) = (&self.renderer, self.cfg.orientation);
         let one = |tile: &DynamicImage| -> anyhow::Result<Vec<u8>> {
-            let mut f = key_frames(renderer, p, key, state, Some(tile))?;
-            jpeg_for(orientation, &f.swap_remove(0).0, imaging::KEY)
+            let mut f = key_frames(renderer, p, key, state, Some(tile), size)?;
+            jpeg_for(orientation, &f.swap_remove(0).0, size)
         };
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let per = tiles.frames.len().div_ceil(threads).max(1);
@@ -2546,7 +2772,11 @@ impl Service {
                         if matches!(e, Event::Orientation { .. }) {
                             self.tilt.note(Instant::now());
                         }
-                        if let Some(w) = &self.watchers {
+                        let slid = matches!(e, Event::Sliders(_));
+                        if slid && a.module.is_page() {
+                            // It tells only of the slider that moved, not where the rest are.
+                            a.faders = Some([UNMOVED; 5]);
+                        } else if let Some(w) = &self.watchers {
                             w.tell(&e);
                         }
                         todo.extend(bindings(&self.cfg.profiles[self.active], a, &e));
@@ -2973,6 +3203,24 @@ fn dot_for(action: &Action) -> Option<Dot> {
     on.then_some(if live { Dot::Red } else { Dot::Green })
 }
 
+/// What an action does, in a word (in English), for a control with no label.
+fn action_word(a: &Action) -> Option<&'static str> {
+    Some(match a {
+        Action::Volume(_) => "Volume",
+        Action::AppVolume(_) => "App volume",
+        Action::Mic(_) => "Microphone",
+        Action::Scroll(_) => "Scroll",
+        Action::Brightness(_) | Action::HubBrightness(_) => "Brightness",
+        Action::Page(_) => "Page",
+        Action::Timer(_) => "Timer",
+        Action::Media(_) | Action::Seek(_) => "Media",
+        Action::Lights(_) | Action::Lighting(_) => "Lights",
+        Action::Sound(_) => "Sound",
+        Action::Profile(_) => "Profile",
+        _ => return None,
+    })
+}
+
 /// The kind of LED module a model is (for the base, knobs and sliders).
 fn led_module(model: Model) -> LedModule {
     match model {
@@ -3179,6 +3427,7 @@ pub fn key_frames(
     key: u8,
     state: KeyState,
     backdrop: Option<&DynamicImage>,
+    size: (u32, u32),
 ) -> anyhow::Result<Vec<(DynamicImage, Duration)>> {
     let b = p.key(key);
     let now = b
@@ -3188,13 +3437,13 @@ pub fn key_frames(
     let (bg, fg) = (now.color.unwrap_or(bg), now.text_color.unwrap_or(fg));
     let still = |img: RgbImage| Ok(vec![(DynamicImage::ImageRgb8(img), Duration::ZERO)]);
     if b.is_some_and(|b| b.plugin.is_some()) {
-        return still(renderer.key_face(imaging::KEY, bg, None, Some("Plugin"), fg));
+        return still(renderer.key_face(size, bg, None, Some("Plugin"), fg));
     }
     if let Some(kind) = b.and_then(|b| b.show) {
-        return still(renderer.live_key(imaging::KEY, bg, fg, &sample_view(kind, false)));
+        return still(renderer.live_key(size, bg, fg, &sample_view(kind, false)));
     }
     let picture = match now.image {
-        Some(path) => Some(load_picture(path, imaging::KEY)?),
+        Some(path) => Some(load_picture(path, size)?),
         None => None,
     };
     // The app's own icon when it's installed here, unless the key's second state or a look
@@ -3219,7 +3468,7 @@ pub fn key_frames(
             _ => b.map(|b| b.image_fit).unwrap_or_default(),
         };
         DynamicImage::ImageRgb8(renderer.face(
-            imaging::KEY,
+            size,
             &Face {
                 bg,
                 fg,
@@ -3231,6 +3480,7 @@ pub fn key_frames(
                 position: b.and_then(|b| b.label_position),
                 size: b.and_then(|b| b.label_size),
                 dot: state.dot,
+                scale: size.0 as f32 / imaging::KEY.0 as f32,
             },
         ))
     };
@@ -3454,7 +3704,7 @@ pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<(
             image::Rgb([90, 90, 90]),
         );
         for key in 0..15u8 {
-            let face = key_frames(&renderer, p, key, KeyState::default(), None)?
+            let face = key_frames(&renderer, p, key, KeyState::default(), None, imaging::KEY)?
                 .swap_remove(0)
                 .0
                 .to_rgb8();

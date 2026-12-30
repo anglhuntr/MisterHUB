@@ -199,6 +199,12 @@
 #   [api]
 #   enabled = true
 #   port = 4746        (the default)
+#
+# [on_screen] lets phones and tablets on your network show the hub and use it, once linked in
+# Settings (Phone & Screen). Not encrypted, so for networks you trust. Off unless turned on:
+#   [on_screen]
+#   phones = true
+#   port = 4748        (the default)
 
 profile = "media"
 # font = "C:/Windows/Fonts/segoeuib.ttf"
