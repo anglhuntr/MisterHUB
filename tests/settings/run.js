@@ -79,7 +79,13 @@ async function openBrowser() {
   const sessions = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); return; }
+    if (m.id) {
+      const answer = waiting.get(m.id);
+      waiting.delete(m.id);
+      // An answer nothing asked for is left alone.
+      if (typeof answer === 'function') answer(m);
+      return;
+    }
     const errors = sessions.get(m.sessionId);
     if (!errors) return;
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
