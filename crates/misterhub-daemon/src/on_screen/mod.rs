@@ -245,10 +245,10 @@ impl Hub {
             }
         }
         if window && self.server.is_none() {
-            // On its usual port, so the window finds it again after a restart; or any other.
-            let here = self
-                .start(cfg.port(), false)
-                .or_else(|_| self.start(0, false));
+            // On its usual port, so the window finds it again after a restart; or any other. Never
+            // on the one the phones wait for, which it would keep from them.
+            let usual = if cfg.phones { 0 } else { cfg.port() };
+            let here = self.start(usual, false).or_else(|_| self.start(0, false));
             if let Err(e) = here {
                 log!("on-screen hub: {e:#}");
             }

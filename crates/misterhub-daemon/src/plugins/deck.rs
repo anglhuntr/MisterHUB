@@ -379,6 +379,8 @@ impl Deck {
                 .any(|p| p.uuid == old.uuid && p.manifest.version == old.manifest.version);
             if !still {
                 host.stop(&old.uuid);
+                // What was wrong with that one needn't be wrong with the next.
+                host.problems.remove(&old.uuid);
                 self.conns.remove(&old.uuid);
             }
         }

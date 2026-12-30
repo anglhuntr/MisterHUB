@@ -503,6 +503,75 @@ const TESTS = {
     });
   },
 
+  async 'a switch with nothing beside it is saved too'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit((d) => { d.obs = {}; });
+      await until(() => window.__config?.obs, 'OBS on');
+      commit((d) => { d.streamlabs = {}; d.screensaver = {}; });
+      await until(() => window.__config.streamlabs && window.__config.screensaver, 'the others on');
+      commit((d) => { delete d.obs; });
+      await until(() => !window.__config.obs, 'OBS off');
+    });
+  },
+
+  async 'a page turned on the hub leaves what’s being typed alone'(page) {
+    await page.open();
+    await page.run(async () => {
+      const key = (label) => [{ key: 3, label, action: { keys: 'f1' } }];
+      S.p = 1;
+      P().pages = [{ name: 'One', keys: key('First') }, { name: 'Two', keys: key('Second') }];
+      setCurPage(0);
+      renderAll();
+      select({ t: 'key', i: 3 });
+      window.MH.input({ t: 'profile', name: P().name });
+      await settle();
+      const box = [...document.querySelectorAll('#panel textarea, #panel input')].find((x) => x.value === 'First');
+      box.focus();
+      window.MH.input({ t: 'page', page: 1 });
+      box.value = 'First!';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      same(P().pages.map((g) => g.keys[0].label), ['First!', 'Second'], 'the labels');
+    });
+  },
+
+  async 'a file that can’t be shown is never written over, and the window closes'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => putKey(P(), 9, { key: 9, label: 'One' }));
+      await until(() => window.__saved > 0, 'a save');
+      window.__broken = 'expected a value at line 3';
+      await load();
+      const saves = window.__saved;
+      undo();
+      await new Promise((r) => setTimeout(r, 1200));
+      same([S.doc, window.__saved], [null, saves], 'nothing to undo there');
+      window.__calls.length = 0;
+      MH.requestClose();
+      await until(() => window.__calls.includes('close'), 'closing');
+    });
+    await page.open();
+    await page.run(async () => {
+      // A table where a list goes: it can't even be made into what's saved.
+      S.doc.profiles[0].keys = { key: 1, label: 'x' };
+      window.__calls.length = 0;
+      MH.requestClose();
+      await until(() => window.__calls.includes('close') || document.querySelector('#modal .modal'), 'closing, or the question');
+      if (!window.__calls.includes('close')) [...document.querySelectorAll('#modal button')].find((b) => /without/i.test(b.textContent)).click();
+      await until(() => window.__calls.includes('close'), 'closing');
+    });
+  },
+
+  async 'a profile takes no more pages than the hub does'(page) {
+    await page.open();
+    await page.run(async () => {
+      S.p = 0;
+      for (let i = 0; i < MAX_PAGES + 2; i++) await addPage();
+      same([pageCount(P()), problems().length], [MAX_PAGES, 0], 'pages, and problems');
+    });
+  },
+
   async 'every idea goes on in one click, and comes off again'(page) {
     await page.open();
     await page.run(async () => {
@@ -630,6 +699,7 @@ const TESTS = {
       same(shown().includes('Add it only if you trust'), false, 'no alarm for a note');
       await press('cancel');
       same(S.doc.profiles.length, count, 'profiles after Cancel');
+      same(window.__importDone.pop(), { keep: false, settings: [] }, 'what came with them goes');
       const long = `Types “${'x'.repeat(900)} and the end”`;
       window.__import = file([{ level: 'danger', text: long }]);
       importProfiles('importProfiles');
@@ -638,6 +708,7 @@ const TESTS = {
       same(box.scrollWidth <= box.clientWidth, true, 'long text wraps');
       await press('add anyway');
       same(S.doc.profiles.length, count + 1, 'profiles after adding');
+      same(window.__importDone.pop().keep, true, 'what came with them stays');
     });
   },
 

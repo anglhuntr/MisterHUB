@@ -164,14 +164,35 @@ impl Wire for std::os::unix::net::UnixStream {
 /// takes the next number.
 #[cfg(windows)]
 fn dial() -> Option<Box<dyn Wire>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
     (0..10).find_map(|n| {
         let f = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
+            // Whoever has the pipe may see who MisterHUB is, not act as it.
+            .security_qos_flags(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0)
             .open(format!(r"\\.\pipe\discord-ipc-{n}"))
             .ok()?;
-        Some(Box::new(f) as Box<dyn Wire>)
+        ours(&f).then(|| Box::new(f) as Box<dyn Wire>)
     })
+}
+
+/// Whether the program behind the pipe runs for whoever is signed in here: anyone else on this
+/// computer could have made one by that name first, and would be given the sign-in.
+#[cfg(windows)]
+fn ours(pipe: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::GetNamedPipeServerSessionId;
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let (mut theirs, mut mine) = (0u32, 0u32);
+    // SAFETY: the handle is the file's own, and both numbers outlive the calls.
+    unsafe {
+        GetNamedPipeServerSessionId(HANDLE(pipe.as_raw_handle()), &mut theirs).is_ok()
+            && ProcessIdToSessionId(std::process::id(), &mut mine).is_ok()
+            && theirs == mine
+    }
 }
 
 #[cfg(unix)]
@@ -494,7 +515,7 @@ pub fn sign_in(client_id: &str) -> anyhow::Result<String> {
 }
 
 pub fn sign_out() -> anyhow::Result<()> {
-    STORE.set(None)
+    STORE.forget()
 }
 
 /// A voice channel: its id and name, and its server's name.

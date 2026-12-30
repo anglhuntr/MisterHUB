@@ -1316,7 +1316,7 @@ impl<'de> Deserialize<'de> for Color {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         let hex = s.trim_start_matches('#');
-        if hex.len() != 6 {
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(serde::de::Error::custom(format!(
                 "color {s:?}: use #RRGGBB"
             )));
@@ -2737,8 +2737,31 @@ impl Config {
     }
 }
 
-/// Whether `a` can run: shortcuts parse, profiles exist, macros are flat and bounded.
+/// The furthest one step of a knob, or a press, may go: far past the end of anything it sets.
+const STEP_MAX: u32 = 1000;
+/// The same for `seek`, in seconds: a day.
+const SEEK_MAX: u32 = 86_400;
+
+/// How far `a` moves something in one go, and the furthest it may.
+fn step_of(a: &Action) -> Option<(i32, u32)> {
+    match a {
+        Action::Volume(n) | Action::Scroll(n) | Action::HubBrightness(n) => Some((*n, STEP_MAX)),
+        Action::Seek(n) => Some((*n, SEEK_MAX)),
+        Action::Brightness(b) => Some((b.step(), STEP_MAX)),
+        Action::Mic(Mic::Step(n))
+        | Action::AppVolume(AppVolume::Front(n) | AppVolume::App { step: n, .. }) => {
+            Some((*n, STEP_MAX))
+        }
+        _ => None,
+    }
+}
+
 fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), String> {
+    if let Some((n, most)) = step_of(a)
+        && n.unsigned_abs() > most
+    {
+        return Err(format!("a step of {n}: use -{most} to {most}"));
+    }
     match a {
         Action::Keys(combo) => {
             actions::parse_combo(combo)?;
@@ -4437,5 +4460,36 @@ mod tests {
             plugin = { action = "p.a", id = "1", state = 1 }
             "#;
         assert!(with(state).unwrap_err().to_string().contains("a step"));
+    }
+
+    #[test]
+    fn odd_colors_and_steps_are_refused_not_run_into() {
+        let with = |s: &str| {
+            Config::parse(&format!(
+                "[[profiles]]\nname = \"P\"\n[[profiles.keys]]\nkey = 0\n{s}"
+            ))
+        };
+        assert!(with("color = \"#a1B2c3\"").is_ok());
+        for bad in ["€€", "é1234", "+1+1+1", "12345", "ggg000"] {
+            assert!(with(&format!("color = \"#{bad}\"")).is_err(), "{bad}");
+        }
+        for ok in [
+            "volume = -1000",
+            "seek = 3600",
+            "brightness = 100",
+            "mic = 5",
+        ] {
+            assert!(with(&format!("action = {{ {ok} }}")).is_ok(), "{ok}");
+        }
+        for bad in [
+            "volume = 2147483647",
+            "scroll = -2147483648",
+            "seek = 100000",
+            "mic = 5000",
+            "app_volume = { app = \"x\", step = 2000 }",
+            "brightness = { monitor = 1, step = 9999 }",
+        ] {
+            assert!(with(&format!("action = {{ {bad} }}")).is_err(), "{bad}");
+        }
     }
 }

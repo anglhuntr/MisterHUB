@@ -251,18 +251,31 @@ pub fn api_call(
     s.set_read_timeout(Some(Duration::from_secs(15)))
         .map_err(|e| e.to_string())?;
     let body = body.map(Json::to_string).unwrap_or_default();
+    let io = |e: std::io::Error| format!("talking to MisterHUB: {e}");
+    // Whoever listens has to show that it knows the token before it's told it.
+    let nonce = crate::api::random_hex(16).map_err(|e| format!("{e:#}"))?;
+    let hello = format!(
+        "GET {}?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+        crate::api::HELLO
+    );
+    s.write_all(hello.as_bytes()).map_err(io)?;
+    let proved = read_response(&mut s).is_ok_and(|(status, j)| {
+        status == 200
+            && j["proof"]
+                .as_str()
+                .is_some_and(|p| crate::api::same(p, &crate::api::proof(&token, port, &nonce)))
+    });
+    if !proved {
+        return Err(NOT_RUNNING.to_owned());
+    }
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let io = |e: std::io::Error| format!("talking to MisterHUB: {e}");
     s.write_all(head.as_bytes()).map_err(io)?;
     s.write_all(body.as_bytes()).map_err(io)?;
-    // The API's answers are small; past this, it isn't the API.
-    let mut raw = Vec::new();
-    (&mut s).take(4 << 20).read_to_end(&mut raw).map_err(io)?;
-    let (status, answer) = parse_response(&raw)?;
+    let (status, answer) = read_response(&mut s)?;
     if (200..300).contains(&status) {
         Ok(answer)
     } else {
@@ -272,12 +285,37 @@ pub fn api_call(
     }
 }
 
+/// The most of an answer that's read; past this, it isn't the API.
+const ANSWER_MAX: usize = 16 << 20;
+
 /// Status code and JSON body of an HTTP/1.1 response with a Content-Length (as the API sends).
-fn parse_response(raw: &[u8]) -> Result<(u16, Json), String> {
-    let text = String::from_utf8_lossy(raw);
-    let (head, body) = text
-        .split_once("\r\n\r\n")
-        .ok_or("MisterHUB's answer was cut short")?;
+fn read_response(from: &mut impl Read) -> Result<(u16, Json), String> {
+    let short = || "MisterHUB's answer was cut short".to_owned();
+    let io = |e: std::io::Error| format!("talking to MisterHUB: {e}");
+    let mut head = Vec::new();
+    let mut one = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 << 10 || from.read(&mut one).map_err(io)? == 0 {
+            return Err(short());
+        }
+        head.push(one[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    let length = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("Content-Length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .filter(|n| *n <= ANSWER_MAX)
+        .ok_or_else(short)?;
+    let mut body = Vec::new();
+    from.take(length as u64)
+        .read_to_end(&mut body)
+        .map_err(io)?;
+    if body.len() < length {
+        return Err(short());
+    }
+    let body = String::from_utf8_lossy(&body);
     let status = head
         .split_whitespace()
         .nth(1)
@@ -286,7 +324,7 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Json), String> {
     let json = if body.trim().is_empty() {
         Json::Null
     } else {
-        serde_json::from_str(body).map_err(|e| format!("MisterHUB's answer isn't JSON: {e}"))?
+        serde_json::from_str(&body).map_err(|e| format!("MisterHUB's answer isn't JSON: {e}"))?
     };
     Ok((status, json))
 }
@@ -326,11 +364,12 @@ mod tests {
 
     #[test]
     fn responses() {
-        let (s, j) = parse_response(
-            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\n{\"error\":\"x\"}",
-        )
-        .unwrap();
+        let read = |mut b: &[u8]| read_response(&mut b);
+        let (s, j) =
+            read(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\n{\"error\":\"x\"}")
+                .unwrap();
         assert_eq!((s, j["error"].as_str()), (400, Some("x")));
-        assert!(parse_response(b"HTTP/1.1 200 OK").is_err());
+        assert!(read(b"HTTP/1.1 200 OK").is_err());
+        assert!(read(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{}").is_err());
     }
 }

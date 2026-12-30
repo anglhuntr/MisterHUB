@@ -109,7 +109,8 @@ pub fn latest(max_age: Duration) -> anyhow::Result<Option<Release>> {
     if let Some(p) = &path
         && let Ok(text) = std::fs::read_to_string(p)
         && let Ok(c) = serde_json::from_str::<Cache>(&text)
-        && now().saturating_sub(c.checked) < max_age.as_secs()
+        // One from the future is from a clock that was wrong.
+        && now().checked_sub(c.checked).is_some_and(|age| age < max_age.as_secs())
     {
         return Ok(c.latest);
     }
@@ -238,21 +239,21 @@ pub fn watch(stop: Arc<AtomicBool>) {
 }
 
 /// Download `r`'s setup, check it and start it. With no setup or no checksum to check it
-/// against, opens the release's page instead, to download it by hand.
-pub fn install(r: &Release) -> anyhow::Result<()> {
+/// against, opens the release's page instead, to download it by hand. Whether the setup started.
+pub fn install(r: &Release) -> anyhow::Result<bool> {
     // A portable copy is replaced by hand, from the release's zip; on macOS and Linux every
     // copy is (the setup is Windows').
     let installs_itself = cfg!(windows) && crate::dirs::portable().is_none();
     let (Some(url), Some(want), true) = (&r.setup, &r.sha256, installs_itself) else {
         open_page(r);
-        return Ok(());
+        return Ok(false);
     };
     STATE.store(DOWNLOADING, Ordering::SeqCst);
     CHANGES.fetch_add(1, Ordering::SeqCst);
     let result = download_and_start(r, url, want);
     STATE.store(IDLE, Ordering::SeqCst);
     CHANGES.fetch_add(1, Ordering::SeqCst);
-    result
+    result.map(|()| true)
 }
 
 fn download_and_start(r: &Release, url: &str, want: &str) -> anyhow::Result<()> {

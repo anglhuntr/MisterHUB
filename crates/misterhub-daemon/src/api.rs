@@ -18,12 +18,14 @@
 //! | POST   | /api/claude    | from Claude Code's hooks: [`crate::claude`]   |
 //!
 //! With `[api]` off and `[claude]` on, only the last is there.
+//!
+//! `GET /api/hello?nonce=<hex>` needs no token: the answer proves that whoever listens knows it
+//! (see [`proof`]). MisterHUB's own callers ask that first, so another program that took the port
+//! gets neither the token nor a say in what Claude Code may do.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -35,9 +37,8 @@ use crate::gestures::Control;
 use crate::log;
 use crate::service::Command;
 use crate::settings;
+use crate::web::{self, Head, error};
 
-/// Biggest request body accepted.
-const BODY_MAX: u64 = 1 << 20;
 /// How long a request waits for the service to answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest a key message can last.
@@ -114,6 +115,23 @@ fn token_for(config: &Path) -> anyhow::Result<String> {
     }
 }
 
+/// What shows that the API on `port` knows `token`, to a caller that made up `nonce`.
+pub fn proof(token: &str, port: u16, nonce: &str) -> String {
+    crate::on_screen::phones::hmac(token, &format!("MisterHUB API {port} {nonce}"))
+}
+
+/// The API that runs, for [`gone`].
+static RUNS: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+/// The computer is shutting down, which ends MisterHUB where it stands: its port is anyone's
+/// from now on.
+pub fn gone() {
+    let runs = RUNS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((config, token)) = runs {
+        forget_port(&config, &token);
+    }
+}
+
 /// While the API is off, `api.json` names no port: then a script (or `misterhub-cli mcp`) says
 /// MisterHUB isn't running, instead of handing the token to whatever else took the port.
 fn forget_port(config: &Path, token: &str) {
@@ -150,8 +168,7 @@ pub fn random_hex(n: usize) -> anyhow::Result<String> {
 
 /// The running API. Dropping it stops it.
 pub struct Server {
-    http: Arc<tiny_http::Server>,
-    thread: Option<JoinHandle<()>>,
+    web: Option<web::Web>,
     pub port: u16,
     /// For scripts too, not only for Claude Code's hooks.
     pub open: bool,
@@ -161,10 +178,8 @@ pub struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.http.unblock();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        drop(self.web.take());
+        *RUNS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         forget_port(&self.config, &self.token);
     }
 }
@@ -178,32 +193,28 @@ pub fn start(
     commands: Sender<Command>,
 ) -> anyhow::Result<Server> {
     let token = token_for(config)?;
-    let http = tiny_http::Server::http(("127.0.0.1", port))
-        .map_err(|e| anyhow::anyhow!("listening on 127.0.0.1:{port}: {e}"))?;
+    let site = Arc::new(Ctx {
+        port,
+        open,
+        token: token.clone(),
+        config: config.to_owned(),
+        commands,
+        backed_up: Mutex::new(false),
+    });
+    let web = web::start(port, site).map_err(|e| {
+        // Something else has it.
+        forget_port(config, &token);
+        anyhow::anyhow!("listening on 127.0.0.1:{port}: {e}")
+    })?;
     let info = info_path(config);
     crate::desktop::write_private(
         &info,
         serde_json::to_string_pretty(&json!({ "port": port, "token": token }))?.as_bytes(),
     )
     .with_context(|| format!("writing {}", info.display()))?;
-    let http = Arc::new(http);
-    let ctx = Ctx {
-        port,
-        open,
-        token: token.clone(),
-        config: config.to_owned(),
-        commands,
-        backed_up: false,
-    };
-    let thread = {
-        let http = http.clone();
-        std::thread::Builder::new()
-            .name("api".into())
-            .spawn(move || serve(&http, ctx))?
-    };
+    *RUNS.lock().unwrap_or_else(|e| e.into_inner()) = Some((config.to_owned(), token.clone()));
     Ok(Server {
-        http,
-        thread: Some(thread),
+        web: Some(web),
         port,
         open,
         config: config.to_owned(),
@@ -217,31 +228,8 @@ struct Ctx {
     token: String,
     config: PathBuf,
     commands: Sender<Command>,
-    /// The config was backed up before the API first changed it.
-    backed_up: bool,
-}
-
-fn serve(http: &tiny_http::Server, mut ctx: Ctx) {
-    // Ends when the server is unblocked.
-    while let Ok(mut req) = http.recv() {
-        let (code, body) = handle(&mut ctx, &mut req);
-        let header = tiny_http::Header::from_bytes(
-            &b"Content-Type"[..],
-            &b"application/json; charset=utf-8"[..],
-        )
-        .expect("a valid header");
-        let resp = tiny_http::Response::from_string(body.to_string())
-            .with_status_code(code)
-            .with_header(header);
-        let _ = req.respond(resp);
-    }
-}
-
-fn header<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
-        .map(|h| h.value.as_str())
+    /// Whether the config was backed up before the API first changed it. Held while it does.
+    backed_up: Mutex<bool>,
 }
 
 /// Equal, taking as long whatever the difference.
@@ -253,63 +241,70 @@ pub fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn error(code: u16, msg: impl Into<String>) -> (u16, Json) {
-    (code, json!({ "error": msg.into() }))
-}
-
-fn handle(ctx: &mut Ctx, req: &mut tiny_http::Request) -> (u16, Json) {
-    let host_ok = header(req, "Host").is_some_and(|h| {
-        let h = h.to_ascii_lowercase();
-        h == format!("127.0.0.1:{}", ctx.port) || h == format!("localhost:{}", ctx.port)
-    });
-    if !host_ok {
-        return error(403, "only for programs on this computer");
-    }
-    let auth_ok = header(req, "Authorization")
-        .and_then(|a| a.strip_prefix("Bearer "))
-        .is_some_and(|t| same(t.trim(), &ctx.token));
-    if !auth_ok {
-        return error(
-            401,
-            "needs Authorization: Bearer <token>, from api.json beside the config",
-        );
-    }
-    let mut text = String::new();
-    if req
-        .as_reader()
-        .take(BODY_MAX + 1)
-        .read_to_string(&mut text)
-        .is_err()
-    {
-        return error(400, "the body isn't UTF-8 text");
-    }
-    if text.len() as u64 > BODY_MAX {
-        return error(413, "the body is over 1 MiB");
-    }
-    let body: Json = if text.trim().is_empty() {
-        Json::Null
-    } else {
-        match serde_json::from_str(&text) {
-            Ok(j) => j,
-            Err(e) => return error(400, format!("the body isn't JSON: {e}")),
+impl web::Site for Ctx {
+    fn admit(&self, head: &Head) -> Result<(), web::Reply> {
+        let host_ok = head.header("Host").is_some_and(|h| {
+            let h = h.to_ascii_lowercase();
+            h == format!("127.0.0.1:{}", self.port) || h == format!("localhost:{}", self.port)
+        });
+        if !host_ok {
+            return Err(error(403, "only for programs on this computer"));
         }
-    };
-    let path = req.url().split('?').next().unwrap_or("").to_owned();
-    if !ctx.open && path != CLAUDE {
-        return error(
-            403,
-            "the local API is off: in MisterHUB Settings > Advanced, turn on \"Let scripts and AI \
-             assistants control MisterHUB\" and save",
-        );
+        if head.path == HELLO {
+            return Ok(());
+        }
+        let auth_ok = head
+            .header("Authorization")
+            .and_then(|a| a.strip_prefix("Bearer "))
+            .is_some_and(|t| same(t.trim(), &self.token));
+        if !auth_ok {
+            return Err(error(
+                401,
+                "needs Authorization: Bearer <token>, from api.json beside the config",
+            ));
+        }
+        Ok(())
     }
-    let method = req.method().as_str().to_ascii_uppercase();
-    match route(ctx, &method, &path, &body) {
-        Ok(Reply::Ok(j)) => (200, j),
-        Ok(Reply::NotFound) => error(404, format!("no {method} {path}")),
-        Err(e) => error(400, e),
+
+    fn answer(&self, head: &Head, body: &[u8]) -> web::Reply {
+        if head.path == HELLO {
+            let nonce = head.query.strip_prefix("nonce=").unwrap_or("");
+            if !(16..=64).contains(&nonce.len()) || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return error(400, "needs ?nonce=, 16 to 64 hex digits");
+            }
+            return (
+                200,
+                json!({ "proof": proof(&self.token, self.port, nonce) }),
+            );
+        }
+        let Ok(text) = std::str::from_utf8(body) else {
+            return error(400, "the body isn't UTF-8 text");
+        };
+        let body: Json = if text.trim().is_empty() {
+            Json::Null
+        } else {
+            match serde_json::from_str(text) {
+                Ok(j) => j,
+                Err(e) => return error(400, format!("the body isn't JSON: {e}")),
+            }
+        };
+        if !self.open && head.path != CLAUDE {
+            return error(
+                403,
+                "the local API is off: in MisterHUB Settings > Advanced, turn on \"Let scripts and \
+                 AI assistants control MisterHUB\" and save",
+            );
+        }
+        match route(self, &head.method, &head.path, &body) {
+            Ok(Reply::Ok(j)) => (200, j),
+            Ok(Reply::NotFound) => error(404, format!("no {} {}", head.method, head.path)),
+            Err(e) => error(400, e),
+        }
     }
 }
 
+/// Where a caller has whoever listens prove that it's MisterHUB.
+pub const HELLO: &str = "/api/hello";
 const CLAUDE: &str = "/api/claude";
 
 enum Reply {
@@ -317,7 +312,7 @@ enum Reply {
     NotFound,
 }
 
-fn route(ctx: &mut Ctx, method: &str, path: &str, body: &Json) -> Result<Reply, String> {
+fn route(ctx: &Ctx, method: &str, path: &str, body: &Json) -> Result<Reply, String> {
     let call = match (method, path) {
         ("GET", "/api/status") => Call::Status,
         ("POST", "/api/profile") => Call::Profile(string(body, "name")?),
@@ -437,10 +432,12 @@ fn read_config(path: &Path) -> Result<Json, String> {
 
 /// Replace the config with `edit` (the whole of it, as `GET /api/config` gives it), keeping
 /// comments where the layout allows. Refused if the result isn't a valid config.
-fn write_config(ctx: &mut Ctx, edit: &Json) -> Result<Json, String> {
+fn write_config(ctx: &Ctx, edit: &Json) -> Result<Json, String> {
     if !edit.is_object() {
         return Err("needs \"config\": the whole config, as GET /api/config gives it".into());
     }
+    // One change at a time, each on top of the last.
+    let mut backed_up = ctx.backed_up.lock().unwrap_or_else(|e| e.into_inner());
     let path = &ctx.config;
     let current = std::fs::read_to_string(path).unwrap_or_default();
     let (text, kept_comments) =
@@ -449,9 +446,9 @@ fn write_config(ctx: &mut Ctx, edit: &Json) -> Result<Json, String> {
     if text == current {
         return Ok(json!({ "saved": false, "unchanged": true }));
     }
-    if !ctx.backed_up && !current.is_empty() {
+    if !*backed_up && !current.is_empty() {
         settings::backups::keep_last(path, &current).map_err(|e| format!("{e:#}"))?;
-        ctx.backed_up = true;
+        *backed_up = true;
     }
     settings::write_atomically(path, &text).map_err(|e| format!("{e:#}"))?;
     log!("api: saved {}", path.display());
@@ -526,6 +523,36 @@ mod tests {
         service.join().unwrap();
         drop(server);
         assert!(call("POST", CLAUDE, &news).is_err());
+        // While something else has the port, it isn't named: nobody hands it the token.
+        let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let write = |j: Json| std::fs::write(info_path(&config), j.to_string()).unwrap();
+        let token = "ab".repeat(24);
+        write(json!({ "port": port, "token": token }));
+        let (tx, _rx) = mpsc::channel();
+        assert!(start(port, true, &config, tx).is_err());
+        assert!(read_info(&config).is_err());
+        // Even if it still is, as after a crash: one that can't prove itself gets no token, and
+        // no answer of its is believed.
+        write(json!({ "port": port, "token": token }));
+        let heard = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut s, _) = other.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let yes = r#"{"allow":true,"wait":1,"proof":"00"}"#;
+            write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{yes}",
+                yes.len()
+            )
+            .unwrap();
+            let mut all = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = s.read_to_string(&mut all);
+            all
+        });
+        assert!(call("POST", CLAUDE, &news).is_err());
+        let heard = heard.join().unwrap();
+        assert!(heard.contains(HELLO) && !heard.contains(&token), "{heard}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

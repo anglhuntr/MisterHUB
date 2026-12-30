@@ -8,7 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -191,15 +192,29 @@ pub fn said() -> Vec<Json> {
     said.values().cloned().collect()
 }
 
+/// Windows that have connected and wait for the writing thread to take them on.
 type Pipes = Arc<Mutex<Vec<std::fs::File>>>;
+
+/// What the writing thread is given: a line for every window, or the word that it's the last
+/// one, to be answered once they have it.
+enum Line {
+    Say(String),
+    Last(String, Sender<()>),
+}
+
+/// How many lines wait for a window that doesn't listen; after that, news is left out.
+const WAITING: usize = 1000;
+/// How long quitting waits for the windows to be told.
+const QUIT_WAIT: Duration = Duration::from_millis(500);
 
 /// The settings windows listening, and the pipes the service passes presses on to them
 /// through. Writing happens on a thread of its own, so a window that stops listening never holds
 /// up the hub.
 #[derive(Clone)]
 pub struct Watchers {
-    pipes: Pipes,
-    lines: Sender<String>,
+    lines: SyncSender<Line>,
+    /// Whether any window listens.
+    heard: Arc<AtomicBool>,
     /// The last message of each kind that a window that opens later is to have: the profile the
     /// hub is on, and those of [`KEPT`].
     hello: Hello,
@@ -244,20 +259,40 @@ impl Watchers {
         let _ = std::thread::Builder::new()
             .name("settings-requests".into())
             .spawn(move || pipe::serve_requests(&requests));
-        let (lines, rx) = mpsc::channel::<String>();
-        let to = pipes.clone();
+        let (lines, rx) = mpsc::sync_channel::<Line>(WAITING);
+        let heard = Arc::new(AtomicBool::new(false));
+        let listening = heard.clone();
         let _ = std::thread::Builder::new()
             .name("settings-watchers".into())
             .spawn(move || {
-                for line in rx {
-                    let mut pipes = to.lock().unwrap_or_else(|e| e.into_inner());
-                    // A window that has closed is let go.
-                    pipes.retain_mut(|p| writeln!(p, "{line}").and_then(|()| p.flush()).is_ok());
+                // The windows are this thread's own: writing to one that hangs waits, and
+                // nothing else may wait with it.
+                let mut windows = Vec::new();
+                loop {
+                    let line = rx.recv_timeout(Duration::from_millis(250));
+                    windows.append(&mut pipes.lock().unwrap_or_else(|e| e.into_inner()));
+                    let mut say = |line: &str| {
+                        // A window that has closed is let go.
+                        windows.retain_mut(|p: &mut std::fs::File| {
+                            writeln!(p, "{line}").and_then(|()| p.flush()).is_ok()
+                        });
+                    };
+                    match line {
+                        Ok(Line::Say(line)) => say(&line),
+                        Ok(Line::Last(line, told)) => {
+                            say(&line);
+                            windows.clear();
+                            let _ = told.send(());
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                    listening.store(!windows.is_empty(), Ordering::SeqCst);
                 }
             });
         Self {
-            pipes,
             lines,
+            heard,
             hello,
         }
     }
@@ -298,14 +333,13 @@ impl Watchers {
     }
 
     /// MisterHUB is quitting: tell every window, and wait until they've been told, so they
-    /// close with it.
+    /// close with it. One that hangs isn't waited for.
     pub fn quit(&self) {
         let line = json!({ "t": "quit" }).to_string();
-        let mut pipes = self.pipes.lock().unwrap_or_else(|e| e.into_inner());
-        for p in pipes.iter_mut() {
-            let _ = writeln!(p, "{line}").and_then(|()| p.flush());
+        let (told, wait) = mpsc::channel();
+        if self.lines.try_send(Line::Last(line, told)).is_ok() {
+            let _ = wait.recv_timeout(QUIT_WAIT);
         }
-        pipes.clear();
     }
 
     /// The hub went over to another profile: the windows show that one.
@@ -324,10 +358,10 @@ impl Watchers {
     }
 
     fn send(&self, msg: Json) {
-        if self.pipes.lock().map_or(true, |p| p.is_empty()) {
+        if !self.heard.load(Ordering::SeqCst) {
             return;
         }
-        let _ = self.lines.send(msg.to_string());
+        let _ = self.lines.try_send(Line::Say(msg.to_string()));
     }
 }
 
@@ -751,7 +785,7 @@ mod tests {
         assert_eq!(next(), json!({ "t": "profile", "name": "media" }));
         // The window is listed once the service has told it the profile.
         for _ in 0..50 {
-            if !w.pipes.lock().unwrap().is_empty() {
+            if w.heard.load(Ordering::SeqCst) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -773,6 +807,7 @@ mod tests {
         // When MisterHUB quits, the window hears it at once.
         w.quit();
         assert_eq!(next(), json!({ "t": "quit" }));
-        assert!(w.pipes.lock().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!w.heard.load(Ordering::SeqCst));
     }
 }

@@ -56,6 +56,7 @@ mod trouble;
 mod twitch;
 mod update;
 mod weather;
+mod web;
 
 // Windows' own versions, and their macOS and Linux counterparts in unix/.
 #[cfg(windows)]

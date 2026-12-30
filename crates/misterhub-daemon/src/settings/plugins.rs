@@ -284,7 +284,6 @@ pub fn profiles(config: &Path, uuid: &str, taken: &[String]) -> anyhow::Result<I
         }
     }
     streamdeck::link(&mut all);
-    keep_settings(config, &all.plugin_settings)?;
     Ok(all)
 }
 
@@ -529,11 +528,11 @@ mod tests {
         let pa = &got.profiles[0]["keys"][0]["plugin"];
         assert_eq!(pa["action"], "com.t.do");
         let id = pa["id"].as_str().unwrap();
-        assert!(
-            pl::new_settings_dir(&cfg)
-                .join(format!("{id}.json"))
-                .is_file()
-        );
+        // Kept only once they're really added.
+        let kept = pl::new_settings_dir(&cfg).join(format!("{id}.json"));
+        assert!(!kept.exists());
+        keep_settings(&cfg, &got.plugin_settings).unwrap();
+        assert!(kept.is_file());
         assert!(
             profiles(&cfg, "com.t", &["plus".into()])
                 .unwrap()

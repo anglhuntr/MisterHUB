@@ -8,6 +8,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -186,9 +187,18 @@ fn checked(e: &Entry, bytes: Vec<u8>) -> anyhow::Result<Package> {
     Ok(pkg)
 }
 
+/// How often adding a plugin was called off.
+static CALLED_OFF: AtomicU32 = AtomicU32::new(0);
+
+/// The person gave up on the plugin being added: it isn't, unless it was already.
+pub fn cancel() {
+    CALLED_OFF.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Download the plugin `uuid` from its author's releases, check it and add it. `sha256` is the
 /// file the person was shown: nothing else is added, even if the list changed since.
 pub fn add(config: &Path, uuid: &str, sha256: &str) -> anyhow::Result<Json> {
+    let before = CALLED_OFF.load(Ordering::SeqCst);
     let e = find(uuid)?;
     if e.sha256 != sha256 {
         bail!("the catalog has changed: look at {} again", e.name);
@@ -196,6 +206,9 @@ pub fn add(config: &Path, uuid: &str, sha256: &str) -> anyhow::Result<Json> {
     let bytes = crate::http::get_bytes(&e.url, DOWNLOAD, e.size)
         .with_context(|| format!("downloading {}", e.name))?;
     let pkg = checked(&e, bytes)?;
+    if CALLED_OFF.load(Ordering::SeqCst) != before {
+        bail!("adding {} was called off", e.name);
+    }
     log!("settings: adding {} {} from {}", e.name, e.version, e.url);
     plugins::add_package(config, &pkg)
 }

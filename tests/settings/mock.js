@@ -49,7 +49,7 @@
     catalogList: () => window.__catalog || ['de.example.home', 'com.discord'].map((uuid, i) => ({ uuid, name: ['Lights at Home', 'Discord'][i], author: 'Claude', about: '…', group: '…', icon: i ? null : 'home', version: '1.10', license: 'Claude', page: `https://github.com/a/${i}`, size: 1500000, sha256: 'ab'.repeat(32), node: !i, needs: i ? null : 'Home Assistant', installed: i ? '1.9' : null, newer: !!i })),
     catalogAdd: (a) => { window.__added = a; if (window.__refuse) throw new Error(window.__refuse); return { queued: false, plugin: {} }; },
     backups: () => [], timeZones: () => [{ key: 'Tokyo Standard Time', name: 'Tokyo' }], zoneTimes: () => ({}), masterHubApp: () => true, masterHubRuns: () => !!window.__masterhub, autostart: (a) => { if (a.on !== undefined) window.__autostart = a.on; return !!window.__autostart; },
-    importProfiles: () => window.__import, temps: () => ({ cpu: 54, gpu: 48 }),
+    importProfiles: () => window.__import, importDone: (a) => { (window.__importDone ||= []).push(a); return null; }, temps: () => ({ cpu: 54, gpu: 48 }),
     streamlabsLists: () => ({ scenes: [{ name: 'Desk', items: ['Webcam'] }, { name: 'Gaming', items: ['Logo'] }], sounds: ['Mic/Aux'] }),
     twitchWho: () => null, discordWho: () => null, twitchSignIn: () => ({ code: 'ABCD-1', page: 'x' }), discordSignIn: () => 'kim',
     twitchWait: async () => { while (window.__wait) await new Promise((r) => setTimeout(r, 5)); return 'sam'; },

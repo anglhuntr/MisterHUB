@@ -1591,7 +1591,6 @@
     "The file": "Le fichier",
     "What is added": "Ce qui est ajouté",
     "Answer Claude from the hub": "Répondre à Claude depuis le hub",
-    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Claude Code asks in its own window as well, and whichever is answered first counts.": "Les touches peuvent alors autoriser ou refuser ce que Claude demande à faire. Autoriser prend deux appuis : le premier affiche la demande entière sur la touche. Claude Code demande aussi dans sa fenêtre, et la première réponse compte.",
     "Look again": "Chercher à nouveau",
     "Turn off": "Désactiver",
     "Browse plugins…": "Parcourir les plugins…",
@@ -1657,6 +1656,11 @@
     "Starts, stops and watches Docker containers and Compose stacks.": "Démarre, arrête et surveille les conteneurs Docker et les piles Compose.",
     "Run, debug, step and any other action of IntelliJ IDEA and the other JetBrains IDEs.": "Exécuter, déboguer, avancer pas à pas et toute autre action d’IntelliJ IDEA et des autres IDE JetBrains.",
     "Sends a web request or a WebSocket message with a press.": "Envoie une requête web ou un message WebSocket d’un appui.",
-    "Added": "Ajouté"
+    "Added": "Ajouté",
+    "A profile can have {0} pages at most.": "Un profil peut avoir {0} pages au maximum.",
+    "Your last changes aren’t saved, and will be lost.": "Vos dernières modifications ne sont pas enregistrées et seront perdues.",
+    "Update without your last changes?": "Mettre à jour sans vos dernières modifications ?",
+    "The first press shows on the key exactly what Claude asks to do. Press again to allow it. What doesn’t fit on the key, or changes a file, has to be answered in Claude Code.": "Le premier appui affiche sur la touche exactement ce que Claude demande à faire. Appuyez à nouveau pour l’autoriser. Ce qui ne tient pas sur la touche, ou modifie un fichier, doit être répondu dans Claude Code.",
+    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Changes to files, and what doesn’t fit on the key, are only allowed in Claude Code. It asks in its own window as well, and whichever is answered first counts.": "Les touches peuvent alors autoriser ou refuser ce que Claude demande à faire. Autoriser prend deux appuis : le premier affiche la demande entière sur la touche. Les modifications de fichiers, et ce qui ne tient pas sur la touche, ne s’autorisent que dans Claude Code. Il demande aussi dans sa fenêtre, et la première réponse compte."
   }
 }

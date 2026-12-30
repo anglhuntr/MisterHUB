@@ -87,7 +87,7 @@ pub fn sign_out(client_id: &str) -> anyhow::Result<()> {
     // One still waiting gives up.
     BEGUN.fetch_add(1, Ordering::SeqCst);
     let login = TWITCH.store.get(client_id);
-    TWITCH.store.set(None)?;
+    TWITCH.store.forget()?;
     if let Some(l) = login {
         let url = format!("{}/revoke", TWITCH.id);
         let _ = post_form(&url, &[("client_id", client_id), ("token", &l.access)]);

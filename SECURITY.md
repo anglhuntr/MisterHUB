@@ -23,7 +23,7 @@ Only the newest release. MisterHUB checks for updates once a day and offers the 
 Anything that lets someone other than you make MisterHUB do something, read something or run
 something. For example:
 
-- the local API (`127.0.0.1` only, a bearer token on every request) answering without the
+- the local API (`127.0.0.1` only, a bearer token on every request but `/api/hello`) answering without the
   token, or answering another computer;
 - a web page you visit reaching Settings or the API;
 - a profile from the gallery or an imported file running code or reading files beyond what its

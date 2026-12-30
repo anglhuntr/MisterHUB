@@ -526,12 +526,13 @@ In the config it's `[on_screen]` with `phones = true` and, if port 4748 is taken
 ## Scripts and AI assistants
 
 With `[api] enabled = true` (Settings › Advanced), MisterHUB answers HTTP on `127.0.0.1` only,
-port 4746 unless `port` says otherwise. Every request needs `Authorization: Bearer <token>`;
+port 4746 unless `port` says otherwise. Every request but one needs `Authorization: Bearer <token>`;
 the token and port are in `api.json` beside the config, and the token stays the same across
 restarts. Requests addressed to any other host name are refused, so web pages can't reach it.
 
 | Request                | Body                                                         |
 |------------------------|--------------------------------------------------------------|
+| `GET /api/hello`       | (the only one that takes no token: see below)                |
 | `GET /api/status`      | (active profile and why, profiles, app in front, modules, messages, what last didn't work) |
 | `POST /api/profile`    | `{"name": "media"}`                                          |
 | `POST /api/follow`     | `{"on": false}` (profiles that follow the app in front)      |
@@ -545,6 +546,10 @@ Controls are `key:0` to `key:14` (row by row from the top left), `dial`, and `kn
 `knob:middle`, `knob:right`. Actions are written as in the config. A message covers a key for
 that many seconds (0: until cleared), whatever profile is showing. A config sent with `PUT` is
 saved the way the settings window saves, comments kept, and the hub follows at once.
+
+`GET /api/hello?nonce=<16 to 64 hex digits>` lets a program check that it's MisterHUB on that port
+before it sends the token: the answer's `proof` is the HMAC-SHA256, in hex and with the token as
+its key, of `MisterHUB API <port> <nonce>`. `--mcp` and the Claude Code hook check it each time.
 
 ```powershell
 $api = Get-Content "$env:APPDATA\MisterHUB\api.json" | ConvertFrom-Json
@@ -586,9 +591,12 @@ Then add keys from **Claude Code** in the list, or the **Claude Code sessions** 
 - **A press** brings the session's window to the front. With several terminal tabs in one window,
   it's the window that comes, not the tab.
 - **Allow and Deny** are off until you turn on **Answer Claude from the hub**. Allow takes two
-  presses: the first shows the request on the key, all of it, and the second allows it once. A
-  request too long for the key can't be allowed from it. Claude Code asks in its own window too, and the
-  first answer counts. If you answer there, the key stays amber until that step is done.
+  presses: the first shows the project's folder and the request on the key, all of it, and the
+  second allows it once. Only what a key can show in full can be allowed from it: commands, web
+  searches and reading files, when short enough. For changes to files, web pages and anything
+  longer, Allow brings the session's window to the front instead. Deny works for all of them. Claude
+  Code asks in its own window too, and the first answer counts. If you answer there, the key stays
+  amber until that step is done.
 - **Looks and status lights** can go by it: *Claude needs you*, *is working*, *is done*.
 - **What MisterHUB is told:** the session's id, its folder, the kind of event, and what a tool is
   about to do when Claude asks for permission. Your prompts and Claude's answers aren't passed

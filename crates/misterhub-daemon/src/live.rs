@@ -1009,6 +1009,12 @@ mod win {
         track: u64,
     }
 
+    /// As much of a title as a key or the dial could ever show: a web page can give any length,
+    /// and all of it would be measured each time it's drawn.
+    fn cut(s: &str) -> String {
+        s.chars().take(200).collect()
+    }
+
     impl Media {
         pub fn sample(&mut self) -> Option<Playing> {
             if self.manager.is_none() {
@@ -1018,11 +1024,11 @@ mod win {
             let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
             let title = props
                 .Title()
-                .map(|s| s.to_string_lossy())
+                .map(|s| cut(&s.to_string_lossy()))
                 .unwrap_or_default();
             let artist = props
                 .Artist()
-                .map(|s| s.to_string_lossy())
+                .map(|s| cut(&s.to_string_lossy()))
                 .unwrap_or_default();
             let playing = session
                 .GetPlaybackInfo()

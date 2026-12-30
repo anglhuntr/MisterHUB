@@ -396,6 +396,7 @@ impl State {
             "pickSound" => Ok(self.pick(window, "Choose a sound", crate::sound::TYPES)),
             "pickSoundFolder" => Ok(self.pick_folder(window, "Choose a folder of sounds")),
             "importProfiles" => self.import_profiles(window, args),
+            "importDone" => self.import_done(args),
             "showOnHub" => Ok(json!(live::request(
                 &json!({ "t": "show", "profile": args["profile"], "page": args["page"] })
             ))),
@@ -466,14 +467,20 @@ impl State {
                 }
                 Ok(Json::Null)
             }
+            "catalogCancel" => {
+                catalog::cancel();
+                Ok(Json::Null)
+            }
             "updateInstall" => match crate::update::cached().filter(|r| r.is_newer()) {
                 Some(r) => {
                     // The setup replaces this exe too, so this window closes once it starts.
                     std::thread::spawn(move || match crate::update::install(&r) {
-                        Ok(()) => {
+                        Ok(true) => {
                             std::thread::sleep(Duration::from_secs(1));
                             std::process::exit(0);
                         }
+                        // Its page is open instead, to download it by hand.
+                        Ok(false) => {}
                         Err(e) => {
                             log!("updating: {e:#}");
                             crate::update::open_page(&r);
@@ -633,7 +640,8 @@ impl State {
             return Ok(json!({ "invalid": format!("{e:#}") }));
         }
         backups::daily(&path, &current);
-        if !self.backed_up && !current.is_empty() {
+        // Text that can't be read is someone's work in progress: never written over unkept.
+        if !current.is_empty() && (!self.backed_up || Config::parse(&current).is_err()) {
             match backups::keep_last(&path, &current) {
                 Ok(()) => self.backed_up = true,
                 Err(e) => log!("settings: {e:#}"),
@@ -680,6 +688,19 @@ impl State {
     }
 
     /// Profiles from `.mhz` (MasterHUB) and `.misterhub` files the user picks.
+    /// The page added the profiles it was given, or didn't.
+    fn import_done(&self, args: &Json) -> anyhow::Result<Json> {
+        if args["keep"] == true {
+            let settings: Vec<(String, Json)> = serde_json::from_value(args["settings"].clone())
+                .context("the plugins' settings don't read")?;
+            plugins::keep_settings(&self.opts.config, &settings)?;
+            crate::mhz::settle_import(true);
+        } else {
+            crate::mhz::settle_import(false);
+        }
+        Ok(Json::Null)
+    }
+
     fn import_profiles(&self, window: &Window, args: &Json) -> anyhow::Result<Json> {
         let Some(files) = rfd::FileDialog::new()
             .set_title("Import profiles")
@@ -693,6 +714,7 @@ impl State {
             return Ok(Json::Null);
         };
         let mut taken = taken(args);
+        crate::mhz::settle_import(true);
         let mut all = crate::mhz::Imported::default();
         let plugin_actions = plugins::action_ids(&self.opts.config);
         for f in files {
@@ -725,8 +747,7 @@ impl State {
             }
         }
         crate::streamdeck::link(&mut all);
-        plugins::keep_settings(&self.opts.config, &all.plugin_settings)?;
-        log!("settings: imported {} profiles", all.profiles.len());
+        log!("settings: read {} profiles to import", all.profiles.len());
         Ok(imported_json(all))
     }
 
@@ -896,6 +917,11 @@ pub(crate) fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
     let tmp = path.with_extension(format!("toml.{}.saving", std::process::id()));
     let write = || -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
+        // Whoever couldn't read the old one can't read the new one.
+        #[cfg(unix)]
+        if let Ok(old) = std::fs::metadata(path) {
+            f.set_permissions(old.permissions())?;
+        }
         f.write_all(text.as_bytes())?;
         f.sync_all()
     };
@@ -1143,10 +1169,18 @@ fn taken(args: &Json) -> Vec<String> {
 }
 
 /// Imported profiles, with what they'd do besides pressing keys: a file from someone else is
-/// reviewed as a gallery profile is.
+/// reviewed as a gallery profile is. The page gives the plugins' settings back (`importDone`) if
+/// the profiles are added.
 fn imported_json(i: crate::mhz::Imported) -> Json {
-    let review = gallery::review(&i.profiles);
-    json!({ "profiles": i.profiles, "notes": i.notes, "review": review })
+    let mut review = gallery::review(&i.profiles);
+    review.extend(gallery::review_settings(&i.profiles, &i.plugin_settings));
+    review.sort_by_key(|x| x["level"] != "danger");
+    json!({
+        "profiles": i.profiles,
+        "notes": i.notes,
+        "review": review,
+        "pluginSettings": i.plugin_settings,
+    })
 }
 
 /// The time now in each of `zones` (Windows time zone names), as clocks show it.

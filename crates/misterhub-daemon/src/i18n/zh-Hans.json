@@ -1591,7 +1591,6 @@
     "The file": "文件",
     "What is added": "添加的内容",
     "Answer Claude from the hub": "从控制台回答 Claude",
-    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Claude Code asks in its own window as well, and whichever is answered first counts.": "让按键允许或拒绝 Claude 请求的操作。允许需要按两次：第一次会在按键上显示完整的请求。Claude Code 也会在自己的窗口中询问，以先回答的为准。",
     "Look again": "重新查找",
     "Turn off": "关闭",
     "Browse plugins…": "浏览插件…",
@@ -1657,6 +1656,11 @@
     "Starts, stops and watches Docker containers and Compose stacks.": "启动、停止并监视 Docker 容器和 Compose 堆栈。",
     "Run, debug, step and any other action of IntelliJ IDEA and the other JetBrains IDEs.": "IntelliJ IDEA 及其他 JetBrains IDE 的运行、调试、单步等任何操作。",
     "Sends a web request or a WebSocket message with a press.": "按一下即可发送网络请求或 WebSocket 消息。",
-    "Added": "已添加"
+    "Added": "已添加",
+    "A profile can have {0} pages at most.": "一个配置最多可有 {0} 页。",
+    "Your last changes aren’t saved, and will be lost.": "你最近的更改尚未保存，将会丢失。",
+    "Update without your last changes?": "不保存最近的更改就更新吗？",
+    "The first press shows on the key exactly what Claude asks to do. Press again to allow it. What doesn’t fit on the key, or changes a file, has to be answered in Claude Code.": "第一次按下会在按键上原样显示 Claude 请求的操作，再按一次即可允许。按键上显示不下的请求，或会更改文件的请求，需要在 Claude Code 中回答。",
+    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Changes to files, and what doesn’t fit on the key, are only allowed in Claude Code. It asks in its own window as well, and whichever is answered first counts.": "让按键允许或拒绝 Claude 请求的操作。允许需要按两次：第一次会在按键上显示完整的请求。更改文件的请求和按键上显示不下的请求，只能在 Claude Code 中允许。它也会在自己的窗口中询问，以先回答的为准。"
   }
 }

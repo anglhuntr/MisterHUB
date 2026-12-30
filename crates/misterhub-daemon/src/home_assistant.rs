@@ -68,9 +68,6 @@ fn ask(
 /// The body of a service call: the entity and any extra data.
 fn call_body(c: &HaCall) -> Json {
     let mut body = serde_json::Map::new();
-    if let Some(e) = &c.entity {
-        body.insert("entity_id".into(), json!(e));
-    }
     for (k, v) in &c.data {
         let v = match v {
             HaValue::Bool(b) => json!(b),
@@ -79,6 +76,10 @@ fn call_body(c: &HaCall) -> Json {
             HaValue::Ints(l) => json!(l),
         };
         body.insert(k.clone(), v);
+    }
+    // The entity the key names is the one that's meant, whatever the data says.
+    if let Some(e) = &c.entity {
+        body.insert("entity_id".into(), json!(e));
     }
     Json::Object(body)
 }

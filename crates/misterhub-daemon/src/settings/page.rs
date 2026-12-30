@@ -83,7 +83,15 @@ pub fn run(args: &[OsString]) -> anyhow::Result<()> {
         .with_custom_protocol("mhplugin".into(), move |_, req| {
             let path = super::percent_decode(req.uri().path());
             match manifest::inside(&dir, path.trim_start_matches('/')) {
-                Some(file) if file.is_file() => file_response(&file),
+                Some(file) if file.is_file() => {
+                    let mut answer = file_response(&file);
+                    // Another site shown in it could read what any server answers, too.
+                    answer.headers_mut().insert(
+                        "Content-Security-Policy",
+                        wry::http::HeaderValue::from_static("frame-src 'self' data: blob:"),
+                    );
+                    answer
+                }
                 _ => super::status(404),
             }
         })

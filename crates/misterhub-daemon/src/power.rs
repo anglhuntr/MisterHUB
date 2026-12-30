@@ -135,6 +135,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
                 } else {
                     "Windows is shutting down"
                 });
+                crate::api::gone();
             }
             LRESULT(0)
         }

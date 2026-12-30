@@ -39,6 +39,10 @@ pub struct Phone {
 struct Invite {
     key: String,
     until: u64,
+    /// The phone it let in, which hasn't said anything since: the connection may have dropped
+    /// before it knew it was in, and then it can only try the invitation again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    used: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -80,7 +84,7 @@ pub fn own_key(key: &str, nonce: &str) -> String {
 }
 
 /// HMAC-SHA256 of `text`, as hex.
-fn hmac(key: &str, text: &str) -> String {
+pub fn hmac(key: &str, text: &str) -> String {
     mac(key, text).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -124,32 +128,43 @@ impl Book {
         self.invite = Some(Invite {
             key,
             until: now + GOOD_FOR,
+            used: None,
         });
     }
 
     /// The phone whose key made `answer` out of `nonce`, letting in one that was invited.
     fn check(&mut self, nonce: &str, answer: &str, name: &str, now: u64) -> Option<Known> {
-        for p in &mut self.phones {
-            if same(&proof(&p.key, nonce), answer) {
-                p.seen = now;
-                return Some(Known {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    new: false,
-                    key: p.key.clone(),
-                });
-            }
+        if let Some(p) = (self.phones.iter_mut()).find(|p| same(&proof(&p.key, nonce), answer)) {
+            p.seen = now;
+            let known = Known {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                new: false,
+                key: p.key.clone(),
+            };
+            self.settle(&known.id);
+            return Some(known);
         }
         // `now` may be before the invitation was made, if the clock was put back.
         let invite = self
             .invite
             .as_ref()
             .filter(|i| now < i.until && i.until <= now + GOOD_FOR)?;
-        if self.phones.len() >= MOST || !same(&proof(&invite.key, nonce), answer) {
+        if !same(&proof(&invite.key, nonce), answer) {
             return None;
         }
+        // Trying again, it takes its own place.
+        let before = invite.used.clone();
+        let others = self
+            .phones
+            .iter()
+            .filter(|p| Some(&p.id) != before.as_ref());
+        if others.count() >= MOST {
+            return None;
+        }
+        self.phones.retain(|p| Some(&p.id) != before.as_ref());
         let key = own_key(&invite.key, nonce);
-        let used = self.invite.take()?.key;
+        let used = invite.key.clone();
         let mut id = hmac(&key, "id");
         id.truncate(12);
         let p = Phone {
@@ -160,12 +175,22 @@ impl Book {
             seen: now,
         };
         self.phones.push(p.clone());
+        if let Some(i) = &mut self.invite {
+            i.used = Some(p.id.clone());
+        }
         Some(Known {
             id: p.id,
             name: p.name,
             new: true,
             key: used,
         })
+    }
+
+    /// Phone `id` knows that it's in: the invitation it came with is used up.
+    fn settle(&mut self, id: &str) {
+        if (self.invite.as_ref()).is_some_and(|i| i.used.as_deref() == Some(id)) {
+            self.invite = None;
+        }
     }
 }
 
@@ -184,12 +209,17 @@ fn now() -> u64 {
 
 impl Store {
     pub fn read(&self) -> Book {
+        self.try_read().unwrap_or_default()
+    }
+
+    /// An error is that they can't be read just now, not that there are none.
+    fn try_read(&self) -> anyhow::Result<Book> {
         match self {
-            Store::Secret => secrets::get(secrets::PHONES)
+            Store::Secret => Ok(secrets::read(secrets::PHONES)?
                 .and_then(|t| serde_json::from_str(&t).ok())
-                .unwrap_or_default(),
+                .unwrap_or_default()),
             #[cfg(test)]
-            Store::Memory(b) => b.lock().unwrap().clone(),
+            Store::Memory(b) => Ok(b.lock().unwrap().clone()),
         }
     }
 
@@ -200,7 +230,8 @@ impl Store {
             #[cfg(test)]
             Store::Memory(_) => None,
         };
-        let mut book = self.read();
+        // Saved over, phones that couldn't be read would be forgotten.
+        let mut book = self.try_read().context("reading the phones")?;
         let out = how(&mut book);
         match self {
             Store::Secret => {
@@ -229,8 +260,14 @@ impl Store {
         self.change(|b| b.phones.retain(|p| p.id != id))
     }
 
+    /// Whether `id` hasn't been removed, as far as that can be told now.
     pub fn has(&self, id: &str) -> bool {
-        self.read().phones.iter().any(|p| p.id == id)
+        (self.try_read()).map_or(true, |b| b.phones.iter().any(|p| p.id == id))
+    }
+
+    /// See [`Book::settle`].
+    pub fn settle(&self, id: &str) -> anyhow::Result<()> {
+        self.change(|b| b.settle(id))
     }
 
     pub fn check(&self, nonce: &str, answer: &str, name: &str) -> anyhow::Result<Option<Known>> {
@@ -290,15 +327,25 @@ mod tests {
             .unwrap();
         assert!(got.new);
         assert_eq!(got.name, "Myphone");
-        // The invitation is used up; the phone goes on with its own key.
-        assert_eq!(b.check(&n2, &proof("invitation", &n2), "other", 1002), None);
-        let own = own_key("invitation", &n1);
+        // The connection dropped before it heard that: it tries again, and isn't there twice.
+        let first = got.id;
+        let got = b
+            .check(&n2, &proof("invitation", &n2), "My phone", 1002)
+            .unwrap();
+        assert!(got.new && got.id != first);
+        assert_eq!(b.phones.len(), 1);
+        // Once it's heard from, the invitation is used up; the phone goes on with its own key.
+        b.settle(&first);
+        assert!(b.invite.is_some());
+        b.settle(&got.id);
+        assert_eq!(b.check(&n1, &proof("invitation", &n1), "other", 1002), None);
+        let own = own_key("invitation", &n2);
         let again = b.check(&n3, &proof(&own, &n3), "ignored", 2000).unwrap();
         assert_eq!(
             again,
             Known {
                 id: got.id,
-                name: "Myphone".into(),
+                name: "My phone".into(),
                 new: false,
                 key: own.clone(),
             }

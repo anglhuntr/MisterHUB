@@ -1591,7 +1591,6 @@
     "The file": "Die Datei",
     "What is added": "Was hinzugefügt wird",
     "Answer Claude from the hub": "Claude vom Hub aus antworten",
-    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Claude Code asks in its own window as well, and whichever is answered first counts.": "Tasten können dann erlauben oder ablehnen, was Claude tun möchte. Erlauben braucht zwei Drücke: Der erste zeigt die ganze Anfrage auf der Taste. Claude Code fragt auch in seinem eigenen Fenster, und die erste Antwort zählt.",
     "Look again": "Erneut suchen",
     "Turn off": "Ausschalten",
     "Browse plugins…": "Plugins durchsuchen…",
@@ -1657,6 +1656,11 @@
     "Starts, stops and watches Docker containers and Compose stacks.": "Startet, stoppt und überwacht Docker-Container und Compose-Stacks.",
     "Run, debug, step and any other action of IntelliJ IDEA and the other JetBrains IDEs.": "Ausführen, Debuggen, Einzelschritte und jede andere Aktion von IntelliJ IDEA und den anderen JetBrains-IDEs.",
     "Sends a web request or a WebSocket message with a press.": "Sendet auf Tastendruck eine Webanfrage oder eine WebSocket-Nachricht.",
-    "Added": "Hinzugefügt"
+    "Added": "Hinzugefügt",
+    "A profile can have {0} pages at most.": "Ein Profil kann höchstens {0} Seiten haben.",
+    "Your last changes aren’t saved, and will be lost.": "Deine letzten Änderungen sind nicht gespeichert und gehen verloren.",
+    "Update without your last changes?": "Ohne deine letzten Änderungen aktualisieren?",
+    "The first press shows on the key exactly what Claude asks to do. Press again to allow it. What doesn’t fit on the key, or changes a file, has to be answered in Claude Code.": "Der erste Druck zeigt auf der Taste genau, was Claude tun möchte. Drücke noch einmal, um es zu erlauben. Was nicht auf die Taste passt oder eine Datei ändert, muss in Claude Code beantwortet werden.",
+    "Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Changes to files, and what doesn’t fit on the key, are only allowed in Claude Code. It asks in its own window as well, and whichever is answered first counts.": "Tasten können dann erlauben oder ablehnen, was Claude tun möchte. Erlauben braucht zwei Drücke: Der erste zeigt die ganze Anfrage auf der Taste. Änderungen an Dateien und was nicht auf die Taste passt, lassen sich nur in Claude Code erlauben. Es fragt auch in seinem eigenen Fenster, und die erste Antwort zählt."
   }
 }

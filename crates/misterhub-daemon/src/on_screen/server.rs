@@ -594,6 +594,8 @@ fn show(line: &mut Line, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
         .ws
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(10)));
+    // Whether a new phone has shown that it knows it's in.
+    let mut settled = false;
     let mut seen = [None; PLACES];
     let mut state = 0;
     let mut heard = Instant::now();
@@ -617,6 +619,13 @@ fn show(line: &mut Line, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
                         return;
                     };
                     heard = Instant::now();
+                    if let Who::Phone(k) = who
+                        && k.new
+                        && !std::mem::replace(&mut settled, true)
+                        && let Err(e) = ctx.phones.settle(&k.id)
+                    {
+                        log!("using up the invitation: {e:#}");
+                    }
                     if let Ok(j) = serde_json::from_slice::<Json>(&said) {
                         if let Some(n) = j["got"].as_u64() {
                             got = n;
@@ -845,7 +854,9 @@ mod tests {
         assert_eq!(answer["t"], "in", "{answer}");
         assert_eq!(answer["new"], true);
         assert_eq!(answer["window"], false);
-        // The link was for one phone.
+        // The link was for one phone, once that has shown that it's in.
+        phone.say(r#"{"t":"hi"}"#);
+        while json_of(&mut phone)["t"] != "hi" {}
         let mut other = connect(s.port, &origin).unwrap();
         assert_eq!(prove(&mut other, &link)["t"], "no");
         let Store::Memory(book) = &s.ctx.phones else {

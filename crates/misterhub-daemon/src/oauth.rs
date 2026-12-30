@@ -79,6 +79,12 @@ impl Store {
         }
     }
 
+    /// Forget the login, once nobody is swapping it: the new one would be kept after all.
+    pub fn forget(&self) -> anyhow::Result<()> {
+        let _held = self.hold();
+        self.set(None)
+    }
+
     /// Held while a login is swapped, so the Settings window and the tray program don't both
     /// use up the one swap it's good for.
     fn hold(&self) -> Option<std::fs::File> {
