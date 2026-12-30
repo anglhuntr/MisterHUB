@@ -1,4 +1,4 @@
-/* MisterHUB settings. Dark or light. The colour belongs to the hub and its lights: the window's
+/* MisterHUB settings. Dark or light. The color belongs to the hub and its lights: the window's
    own controls are neutral, but for the main buttons and the logo, which are violet. */
 
 :root {
@@ -106,7 +106,7 @@
     --pre: #f6f6f8;
     color-scheme: light;
   }
-  /* The hub's black parts keep the dark colours for what's written on them. */
+  /* The hub's black parts keep the dark colors for what's written on them. */
   .card, .key, .dial-ring, .mini-keys, .effects button, .light-stage {
     --text: #ececf1;
     --text-2: #a4a4ae;
@@ -248,7 +248,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .side-tabs button:hover { color: var(--text); }
 .side-tabs button.on { color: var(--text); border-bottom-color: var(--mark); }
 .panel {
-  flex: 1; min-height: 0; overflow-y: auto; position: relative; padding: 18px 20px 32px;
+  flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; position: relative; padding: 18px 20px 32px;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 0 30px; align-content: start;
 }
 body.listing .panel, body:not(.listing) .library { display: none; }
@@ -365,7 +365,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 /* Gallery cards: the app's icon, a size up. */
 .card-icon.gallery-icon { width: 26px; height: 26px; }
 .card-icon.gallery-icon .icon-glyph { font-size: 22px; }
-/* An app that isn't installed here: its first letter on a colour of its own. */
+/* An app that isn't installed here: its first letter on a color of its own. */
 .letter-tile { border-radius: 6px; background: hsl(var(--hue, 210) 55% 42%); color: #fff; font-weight: 700; font-size: 14px; line-height: 1; }
 .lib-find { position: relative; }
 .lib-find svg { position: absolute; left: 9px; top: 8px; width: 16px; height: 16px; color: var(--text-3); pointer-events: none; }
@@ -405,7 +405,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .lib-none { padding: 20px 8px; color: var(--text-3); text-align: center; }
 .lib-foot { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.4; color: var(--text-3); }
 
-/* ---------- colours: one click ---------- */
+/* ---------- colors: one click ---------- */
 .swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .sw { position: relative; width: 24px; height: 24px; flex: none; padding: 0; border-radius: 50%; border: 1px solid var(--swatch-line); cursor: pointer; overflow: hidden; }
 .sw:hover { transform: scale(1.12); }
@@ -430,7 +430,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
   box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 40px 60px -14px rgba(0, 0, 0, 0.75);
 }
 .card.plate::before { content: none; }
-.card.plate .card-foot { position: relative; background: none; border: 0; padding: 0 24px 12px; height: 50px; margin-top: -12px; }
+.card.plate .card-foot { top: auto; bottom: 9px; height: 39px; padding: 0 22px 0 0; }
 .lit.edge {
   inset: 5px; border-radius: 19px; padding: 4px;
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
@@ -447,7 +447,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
   box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-/* Lights. Every lit part is a layer in the LEDs' colour (--L) at their level (--lvl), moving as
+/* Lights. Every lit part is a layer in the LEDs' color (--L) at their level (--lvl), moving as
    the effect does; its ::after is the glow round it. */
 .lit { position: absolute; inset: 0; border-radius: inherit; isolation: isolate; pointer-events: none; opacity: var(--lvl, 1); background: var(--L); animation-delay: var(--since, 0s) !important; }
 .lit::after { content: ""; position: absolute; inset: -3px; z-index: -1; border-radius: inherit; background: inherit; filter: blur(12px); }
@@ -470,8 +470,10 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 /* Pages of keys, at the top middle of the picture of the hub. */
 .page-tabs {
   position: absolute; left: 50%; top: 12px; transform: translateX(-50%); display: flex; padding: 2px; gap: 2px;
-  border: 1px solid var(--overlay-line); border-radius: 8px; background: var(--overlay); max-width: calc(100% - 40px); overflow-x: auto;
+  border: 1px solid var(--overlay-line); border-radius: 8px; background: var(--overlay); max-width: calc(100% - 40px);
 }
+.page-tabs .pages { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.page-tabs button { flex: none; }
 .page-tabs button {
   padding: 4px 10px; border: 0; border-radius: 6px; background: none; white-space: nowrap;
   color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer;
@@ -482,6 +484,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .page-tabs button.add { color: var(--text-3); }
 .page-tabs button.add:hover { color: var(--text); }
 .notice { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--hover-bg); border: 1px solid var(--hover-line); border-left: 3px solid var(--text-3); font-size: 14px; line-height: 1.45; color: var(--text-2); }
+.notice.first { margin: 0 0 18px; border-left-color: var(--bad); break-inside: avoid; }
 .notice .row { margin-top: 8px; }
 .card.shelf { outline: 1px dashed var(--shelf-line); outline-offset: 6px; }
 /* A module drawn upright and turned the way it sits on the base; its text is turned back. */
@@ -528,6 +531,9 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .hit { cursor: pointer; }
 /* What's selected: a white line, with black inside it to keep it off a light key. */
 .sel-ring { box-shadow: 0 0 0 2.5px #000, 0 0 0 5.5px #fff !important; }
+/* What stops the changes from being saved. */
+.wrong { outline: 3px solid var(--bad); outline-offset: 2px; }
+.page-tabs .wrong { outline-width: 2px; outline-offset: -2px; }
 @media (prefers-color-scheme: light) { .card.sel-ring { box-shadow: 0 0 0 2.5px #fff, 0 0 0 5.5px #26262e !important; } }
 
 /* The hub's own picture of a key or the dial, over the page's drawing of it. */
@@ -713,6 +719,8 @@ input.invalid { border-color: var(--bad); }
 .seg { display: flex; padding: 3px; border-radius: 9px; background: var(--seg); border: 1px solid var(--line-2); gap: 3px; }
 .seg button { flex: 1; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; font-size: 13.5px; white-space: nowrap; }
 .seg button:hover { color: var(--text); }
+.seg .n { margin-left: 4px; font-weight: 500; color: var(--text-3); }
+.gallery-tabs { width: 260px; flex: none; }
 .seg button.on { background: var(--seg-on); color: var(--text); box-shadow: 0 1px 3px var(--shadow), inset 0 0 0 1px var(--line-2); }
 
 /* On or off: what it does, and a switch. */
@@ -766,6 +774,9 @@ input.invalid { border-color: var(--bad); }
 .light-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .light-head .seg { width: 230px; }
 .light-to { display: flex; flex-direction: column; gap: 8px; }
+/* A profile's name is as long as someone made it; the line under the choices has it in full. */
+.light-to .seg button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.light-title { overflow-wrap: anywhere; }
 .light-foot { margin-bottom: 24px; }
 .effects { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .effects button { padding: 0 2px 7px; border: 0; border-radius: 10px; background: #111114; color: #b6b6c0; font-size: 13px; overflow: hidden; cursor: pointer; box-shadow: inset 0 0 0 1px var(--line-2); }
@@ -789,7 +800,7 @@ input.invalid { border-color: var(--bad); }
 @keyframes mv-flash { 50% { opacity: 0.1; } }
 @keyframes mv-sway { 0%, 100% { transform: translateX(-22px); } 50% { transform: translateX(22px); } }
 @keyframes mv-ripple { 50% { transform: scale(1.18); } }
-/* The brightness slider runs from dark to the light's own colour. */
+/* The brightness slider runs from dark to the light's own color. */
 .bright input[type=range] { appearance: none; height: 24px; margin: 0; border-radius: 12px; cursor: pointer;
   background: linear-gradient(90deg, #0c0c0e, color-mix(in srgb, var(--L) 45%, #000) 45%, var(--L) 95%); box-shadow: inset 0 0 0 1px var(--line-2); }
 .bright input[type=range]::-webkit-slider-thumb { appearance: none; width: 12px; height: 30px; border-radius: 6px; background: #fff; border: 1px solid rgba(0, 0, 0, 0.35); box-shadow: 0 2px 7px rgba(0, 0, 0, 0.5); }
@@ -955,7 +966,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 /* The gallery, the ideas and a profile's review fit the window and scroll inside it: without this
    the rule above keeps them their full height, cut off at the bottom. */
 .modal > .gallery, .modal > .gallery-list, .modal > .gallery-review { flex-shrink: 1; min-height: 0; }
-.icon-picker input[type=search] { width: 100%; margin: 10px 0; }
+.icon-picker .lib-find { margin: 10px 0; }
 .icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 6px; max-height: 52vh; overflow: auto; margin-bottom: 14px; }
 .icon-choice { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 4px 6px; border-radius: 8px; background: var(--card-2); border: 1px solid transparent; color: var(--text); cursor: pointer; min-width: 0; }
 .icon-choice:hover { border-color: var(--line-2); }
@@ -1010,3 +1021,23 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .tour-buttons .grow { flex: 1; }
 .tour-buttons .ghost { background: none; border-color: transparent; color: var(--text-2); padding-left: 0; }
 .tour-buttons .ghost:hover { color: var(--text); }
+
+/* Windows' contrast themes draw no shadows and set every background: what's on, picked or selected
+   is said with outlines and the theme's own highlight, and colors that are the content stay. */
+@media (forced-colors: active) {
+  .logo, input[type=range], .sw, .fill, .lit, .led-dot, .key, .dial-ring, .dial-screen, .knob, .wheel, .fader, .track, .card, .letter-tile, .effects svg, .qr { forced-color-adjust: none; }
+  .switch i { border: 1px solid ButtonText; }
+  .switch i::after { background: ButtonText; }
+  .switch[aria-checked=true] i { background: Highlight; forced-color-adjust: none; }
+  .switch[aria-checked=true] i::after { background: HighlightText; }
+  .seg button.on, .sheet-tabs button.on, .side-tabs button.on, .page-tabs button.on, .lib-edit.on, .icon-choice.on {
+    background: Highlight; color: HighlightText; forced-color-adjust: none;
+  }
+  .sw.on, .effects button.on, .style-tile.on { outline: 3px solid Highlight; outline-offset: 2px; }
+  .sel-ring { outline: 4px solid Highlight; outline-offset: 3px; }
+  .key.drop, .can-drop { outline: 3px dashed Highlight; }
+  .lib-item:hover, .menu button:hover { outline: 1px solid Highlight; outline-offset: -1px; }
+  .range-fill, .led-dot { border: 1px solid CanvasText; }
+  .modal, .menu, .toast, .banner, .tour-bubble { border: 1px solid CanvasText; }
+  :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+}

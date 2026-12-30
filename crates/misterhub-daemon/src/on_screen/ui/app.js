@@ -52,6 +52,8 @@
   let fromHub = null;
   let isWindow = false;
   let lostSince = 0;
+  /** When the hub was last heard from. */
+  let heardAt = 0;
   let retry = 0;
 
   const send = (j) => { if (inside && ws.readyState === 1) ws.send(toHub.seal(Seal.pack(j))); };
@@ -72,6 +74,7 @@
       const said = fromHub && fromHub.open(new Uint8Array(e.data));
       // Not from MisterHUB, or not as it sent it: start again.
       if (!said) return mine.close();
+      heardAt = Date.now();
       // A picture starts with its place, which is never as high as a {.
       if (said[0] === 123) heard(JSON.parse(new TextDecoder().decode(said)));
       else picture(said);
@@ -84,7 +87,7 @@
     if (isWindow) return toWindow('lost');
     refused = true;
     $('hub').hidden = $('bar').hidden = true;
-    note(say('This link no longer works. In MisterHUB\'s Settings, under Phone & Screen, make a new one.'));
+    note(say('This link no longer works. In MisterHUB’s Settings, under Phone & Screen, make a new one.'));
   }
 
   function closed() {
@@ -95,7 +98,7 @@
     const gone = Date.now() - lostSince;
     if (gone > 1500) {
       $('hub').classList.add('off');
-      note(say('MisterHUB isn\'t answering. Trying again…'));
+      note(say('MisterHUB isn’t answering. Trying again…'));
     }
     // It may listen elsewhere now: the window can ask it.
     if (gone > 3000) toWindow('lost');
@@ -159,7 +162,21 @@
       toWindow('close');
     }
   }
-  setInterval(() => send({ hi: 1 }), 2000);
+  // MisterHUB answers each of these. A connection that went dead, as when the computer drops off
+  // the network, may look open for minutes: one that stays quiet is given up on.
+  let askedAt = 0;
+  setInterval(() => {
+    const now = Date.now();
+    // A page that was asleep asks first, before it judges.
+    if (inside && now - askedAt < 3500 && now - heardAt > 6000) {
+      const dead = ws;
+      ws = null;
+      dead.close();
+      closed();
+    }
+    askedAt = now;
+    send({ hi: 1 });
+  }, 2000);
   const back = () => {
     if (document.hidden) return;
     if (!inside) lostSince = 0;
@@ -438,7 +455,7 @@
   /** The sliders here, by number, to move as what they set changes. */
   const faders = new Map();
   function fader(f) {
-    const name = f.name || say('Slider {0}', f.n);
+    const name = f.name || say('Fader {0}', f.n);
     const input = make('input');
     Object.assign(input, { type: 'range', min: 0, max: 100, value: f.level ?? 50 });
     input.setAttribute('aria-label', name);

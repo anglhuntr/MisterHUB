@@ -14,7 +14,7 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 ## What it does
 
 - **Set up the hub like a Stream Deck.** Drag ready-made actions onto keys, knobs, wheels and
-  the dial, then pick a title, icon and colour. The picture of the hub matches how your modules
+  the dial, then pick a title, icon and color. The picture of the hub matches how your modules
   sit on the base, and shows the same key pictures and lights as the hub itself.
 - **Actions:** shortcuts, typed text, media keys, volume (master, per app, mic), audio devices,
   monitor brightness, programs and websites, closing apps, sounds (a soundboard, with a random
@@ -23,7 +23,7 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   shows when it's open.
 - **Key styles:** soft gradient, solid, glow or classic, for one profile or all of them at once,
   with rings and graphs for live levels.
-- **Key looks:** icons, colours, label size and place, GIFs, and looks that change with a
+- **Key looks:** icons, colors, label size and place, GIFs, and looks that change with a
   condition (muted, recording, a timer running).
 - **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, temperatures,
   weather, timer, and what's playing with its cover art. GIFs play on keys and the dial.
@@ -60,7 +60,7 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 
 | Four styles for the keys | Lighting, shown on your hub |
 |---|---|
-| ![The keypad's settings with the four key styles: soft gradient, solid, glow and classic](docs/screenshots/key-styles.png) | ![The Lighting page: the lit hub beside the effects, colours and brightness](docs/screenshots/lighting.png) |
+| ![The keypad's settings with the four key styles: soft gradient, solid, glow and classic](docs/screenshots/key-styles.png) | ![The Lighting page: the lit hub beside the effects, colors and brightness](docs/screenshots/lighting.png) |
 
 ## On your screen and your phone
 
@@ -180,7 +180,7 @@ per-app volume, the local API and the MCP server.
 Please report security problems privately, as [SECURITY.md](SECURITY.md) explains, not in an
 issue.
 
-## Licence
+## License
 
 Either [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
 Contributions are dual licensed the same way unless you say otherwise.

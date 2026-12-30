@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 
 use crate::{discord, streamlabs, twitch};
 
-type Job = Box<dyn FnOnce() -> anyhow::Result<Json> + Send>;
+pub type Job = Box<dyn FnOnce() -> anyhow::Result<Json> + Send>;
 
 /// What `cmd` does, when it's one of these: something that may take a while, for a thread of
 /// its own.

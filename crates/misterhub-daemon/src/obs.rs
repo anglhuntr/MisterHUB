@@ -200,6 +200,27 @@ pub fn ask(address: &str, request: &str, data: Json) -> anyhow::Result<Json> {
         .map_err(|_| anyhow!("OBS didn't answer"))?
 }
 
+/// Ask OBS at `address` for `request` with `password` instead of the saved one, over a
+/// connection of its own. For Settings, to try a password that's typed.
+pub fn ask_with(address: &str, password: &str, request: &str) -> anyhow::Result<Json> {
+    let mut c = shake_hands(address, Some(password), CONNECT_LIMIT)?;
+    let (tx, rx) = channel();
+    c.request(request, Json::Null, After::Reply(tx))?;
+    let asked = Instant::now();
+    while asked.elapsed() < CONNECT_LIMIT {
+        let Some(m) = read_json(&mut c.ws)? else {
+            continue;
+        };
+        if m["op"] == 7 {
+            c.answered(&m["d"])?;
+        }
+        if let Ok(answer) = rx.try_recv() {
+            return answer;
+        }
+    }
+    bail!("OBS didn't answer")
+}
+
 /// The request and its data for `what`, when it takes only one.
 fn request_for(what: &ObsDo) -> Option<(&'static str, Json)> {
     Some(match what {
@@ -511,6 +532,28 @@ fn connect(address: &str) -> anyhow::Result<Conn> {
 }
 
 fn connect_within(address: &str, within: Duration) -> anyhow::Result<Conn> {
+    let mut c = shake_hands(address, None, within)?;
+    *seen() = Seen {
+        connected: true,
+        ..Seen::default()
+    };
+    for status in [
+        "GetRecordStatus",
+        "GetStreamStatus",
+        "GetVirtualCamStatus",
+        "GetReplayBufferStatus",
+        "GetCurrentProgramScene",
+        "GetStudioModeEnabled",
+        "GetCurrentPreviewScene",
+        "GetSceneTransitionList",
+    ] {
+        c.request(status, Json::Null, After::Status)?;
+    }
+    Ok(c)
+}
+
+/// Connect to OBS at `address` and be let in, with `typed` or else the saved password.
+fn shake_hands(address: &str, typed: Option<&str>, within: Duration) -> anyhow::Result<Conn> {
     let silent =
         || anyhow!("OBS isn't answering at {address}: is it open, with its WebSocket server on?");
     let tcp = dial(address, within).map_err(|e| {
@@ -545,7 +588,9 @@ fn connect_within(address: &str, within: Duration) -> anyhow::Result<Conn> {
     let mut identify = json!({ "rpcVersion": 1, "eventSubscriptions": NEWS });
     let asks = &hello["d"]["authentication"];
     if !asks.is_null() {
-        let password = secrets::get(secrets::OBS)
+        let password = typed
+            .map(str::to_owned)
+            .or_else(|| secrets::get(secrets::OBS))
             .context("OBS wants a password: add it in Settings › Connections")?;
         identify["authentication"] = json!(answer(asks, &password)?);
     }
@@ -567,28 +612,11 @@ fn connect_within(address: &str, within: Duration) -> anyhow::Result<Conn> {
     }
     // Short from here on: what keys ask for waits while a read does.
     set_read_wait(&ws, READ_WAIT)?;
-    let mut c = Conn {
+    Ok(Conn {
         ws,
         next_id: 0,
         waiting: Vec::new(),
-    };
-    *seen() = Seen {
-        connected: true,
-        ..Seen::default()
-    };
-    for status in [
-        "GetRecordStatus",
-        "GetStreamStatus",
-        "GetVirtualCamStatus",
-        "GetReplayBufferStatus",
-        "GetCurrentProgramScene",
-        "GetStudioModeEnabled",
-        "GetCurrentPreviewScene",
-        "GetSceneTransitionList",
-    ] {
-        c.request(status, Json::Null, After::Status)?;
-    }
-    Ok(c)
+    })
 }
 
 impl Conn {
@@ -1035,6 +1063,44 @@ mod tests {
         c.request("ToggleRecord", Json::Null, After::Nothing)
             .unwrap();
         c.pump().unwrap();
+    }
+
+    #[test]
+    fn a_typed_password_is_the_one_tried() {
+        let some = || crate::api::random_hex(8).unwrap();
+        let (typed, salt, challenge) = (some(), some(), some());
+        let at = || {
+            let (typed, salt, challenge) = (typed.clone(), salt.clone(), challenge.clone());
+            server(move |s| {
+                let mut ws = tungstenite::accept(s).unwrap();
+                let say = |ws: &mut WebSocket<TcpStream>, m: Json| {
+                    ws.send(Message::text(m.to_string())).unwrap();
+                };
+                let asks = json!({ "salt": salt, "challenge": challenge });
+                say(&mut ws, json!({ "op": 0, "d": { "authentication": asks } }));
+                let read = |ws: &mut WebSocket<TcpStream>| -> Json {
+                    serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
+                };
+                if read(&mut ws)["d"]["authentication"] != auth(&typed, &salt, &challenge) {
+                    let _ = ws.close(None);
+                    while ws.read().is_ok() {}
+                    return;
+                }
+                say(&mut ws, json!({ "op": 2, "d": {} }));
+                let id = read(&mut ws)["d"]["requestId"].clone();
+                say(
+                    &mut ws,
+                    json!({ "op": 7, "d": { "requestType": "GetVersion", "requestId": id,
+                        "requestStatus": { "result": true, "code": 100 },
+                        "responseData": { "obsVersion": "31.0" } } }),
+                );
+                while ws.read().is_ok() {}
+            })
+        };
+        let v = ask_with(&format!("ws://{}", at()), &typed, "GetVersion").unwrap();
+        assert_eq!(v["obsVersion"], "31.0");
+        let e = ask_with(&format!("ws://{}", at()), &some(), "GetVersion").unwrap_err();
+        assert!(e.to_string().contains("turned the password down"), "{e}");
     }
 
     /// A stand-in for OBS with one webcam: answers what MisterHUB asks and tells its news.

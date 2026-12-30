@@ -34,7 +34,10 @@
         if (data.length % 64 !== 16) throw new Error('its length tells what it says');
         const said = this.from.open(data);
         if (!said) throw new Error('not sealed as it should be');
-        window.__sent.push(JSON.parse(new TextDecoder().decode(said)));
+        const j = JSON.parse(new TextDecoder().decode(said));
+        window.__sent.push(j);
+        // It answers what only asks whether it is there.
+        if (j.hi && !window.__deaf) this.say({ t: 'hi' });
         return;
       }
       const j = JSON.parse(data);

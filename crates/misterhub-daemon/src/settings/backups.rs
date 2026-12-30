@@ -117,6 +117,35 @@ pub fn read(config: &Path, name: &str) -> anyhow::Result<String> {
     Ok(text)
 }
 
+/// The newest copy of `config` that reads as one, and where it is: `config.toml.bak` (from
+/// before Settings last saved) or one of the backups. For when `config` itself doesn't.
+pub fn newest_usable(config: &Path) -> Option<(Config, PathBuf)> {
+    let bak = config.with_extension("toml.bak");
+    let mut copies: Vec<(PathBuf, SystemTime)> = std::fs::metadata(&bak)
+        .and_then(|m| m.modified())
+        .map(|when| (bak, when))
+        .into_iter()
+        .chain(all(config).into_iter().map(|(p, when, _)| (p, when)))
+        .collect();
+    copies.sort_by_key(|(_, when)| std::cmp::Reverse(*when));
+    copies.into_iter().find_map(|(p, _)| {
+        let mut cfg = Config::parse(&std::fs::read_to_string(&p).ok()?).ok()?;
+        // Pictures are given from the config's folder, not from the backup's.
+        cfg.resolve_paths(config.parent().unwrap_or(Path::new(".")));
+        Some((cfg, p))
+    })
+}
+
+/// Before the config is replaced: keep `text`, as it was, in `config.toml.bak`. One that can't
+/// be used goes with the backups instead, so it's kept without taking a good copy's place.
+pub fn keep_last(config: &Path, text: &str) -> anyhow::Result<()> {
+    if Config::parse(text).is_err() {
+        return make(config, text).map(|_| ());
+    }
+    let bak = config.with_extension("toml.bak");
+    std::fs::write(&bak, text).with_context(|| format!("backing up to {}", bak.display()))
+}
+
 pub fn open_folder(config: &Path) {
     let dir = folder(config);
     let _ = std::fs::create_dir_all(&dir);
@@ -147,6 +176,57 @@ mod tests {
         assert!(read(&config, "..\\config.toml").is_err());
         std::fs::write(folder(&config).join("config-broken.toml"), "nonsense = [").unwrap();
         assert!(read(&config, "config-broken.toml").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_newest_copy_that_works_stands_in() {
+        let dir = std::env::temp_dir().join(format!("misterhub-stand-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(folder(&dir.join("x"))).unwrap();
+        let config = dir.join("config.toml");
+        let broken = "profiles = [";
+        std::fs::write(&config, broken).unwrap();
+        assert!(newest_usable(&config).is_none());
+        let bak = config.with_extension("toml.bak");
+        let put = |file: &Path, text: &str, age: u64| {
+            std::fs::write(file, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+        };
+        let named = |n: &str| {
+            format!("[[profiles]]\nname = \"{n}\"\n[profiles.keypad]\nscreen = \"p.png\"\n")
+        };
+        let daily = folder(&config).join("config-2026-01-01-000000.toml");
+        put(&daily, &named("daily"), 100);
+        put(&bak, &named("bak"), 50);
+        let got = || {
+            let (cfg, from) = newest_usable(&config).unwrap();
+            // Its pictures are beside the config, wherever the backup is.
+            assert_eq!(cfg.profiles[0].keypad.screen, Some(dir.join("p.png")));
+            (cfg.profiles[0].name.clone(), from)
+        };
+        assert_eq!(got(), ("bak".into(), bak.clone()));
+        // A backup made since is newer still, and one that's broken is passed over.
+        put(&daily, &named("daily"), 10);
+        assert_eq!(got(), ("daily".into(), daily.clone()));
+        put(&daily, broken, 10);
+        assert_eq!(got().0, "bak");
+        // Saving over a broken config leaves the good copy, and keeps the broken one too.
+        keep_last(&config, broken).unwrap();
+        assert_eq!(got().0, "bak");
+        let kept = all(&config).into_iter();
+        let texts: Vec<_> = kept
+            .map(|(p, ..)| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(texts, [broken, broken]);
+        keep_last(&config, &named("last")).unwrap();
+        assert_eq!(got().0, "last");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), broken);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

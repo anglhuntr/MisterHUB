@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use hidapi::HidDevice;
 use misterhub_proto::descriptor::{self, ReportSizes};
 use misterhub_proto::input::{self, Event};
+use misterhub_proto::model::VID_MODULE;
 use misterhub_proto::packet::{self, FEATURE_LEN, LcdOps, REPORT_IN, REPORT_OUT};
 use misterhub_proto::{Family, Model, lookup};
 
@@ -95,7 +96,9 @@ pub fn api() -> Result<HidApi, Error> {
 /// Re-read the system's HID device list (to notice modules plugged in since `api()`), then
 /// [`enumerate`] it.
 pub fn rescan(api: &mut HidApi) -> Result<Vec<Found>, Error> {
-    api.refresh_devices()?;
+    // Only the modules' maker: other devices needn't answer what they are every second.
+    api.reset_devices()?;
+    api.add_devices(VID_MODULE, 0)?;
     Ok(enumerate(api))
 }
 

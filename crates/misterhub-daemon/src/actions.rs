@@ -188,10 +188,13 @@ impl Runner {
                     RunSpec::Program(p) => (p, &[]),
                     RunSpec::Argv(v) => (&v[0], &v[1..]),
                 };
-                let _child = std::process::Command::new(program)
-                    .args(args)
-                    .spawn()
-                    .with_context(|| format!("starting {program}"))?;
+                let started = std::process::Command::new(program).args(args).spawn();
+                #[cfg(windows)]
+                if started.as_ref().is_err_and(shell::can_start) {
+                    // Which may ask first: the hub doesn't wait for the answer.
+                    return Ok(shell::start(program, args).map(|()| Effect::None)?);
+                }
+                let _child = started.with_context(|| format!("starting {program}"))?;
                 // Waited for in the background, so it doesn't linger as a zombie once it ends.
                 #[cfg(unix)]
                 crate::unix::reap(_child);
@@ -268,7 +271,7 @@ impl Runner {
                     pressed?;
                 }
             }
-            Action::Seek(secs) => crate::live::seek(*secs)?,
+            Action::Seek(secs) => crate::live::seek(*secs),
             Action::Midi(m) => crate::midi::send(m),
             Action::HomeAssistant(c) => match &self.home_assistant {
                 Some(url) => crate::home_assistant::call(url, c),
@@ -345,6 +348,197 @@ impl Runner {
             let _ = self.enigo.key(k, Direction::Release);
         }
         result
+    }
+}
+
+/// Starting what Windows itself starts when it's double-clicked, but which isn't a program that
+/// can simply be run: shortcuts, and programs that need an administrator's say-so.
+#[cfg(windows)]
+mod shell {
+    use anyhow::Context;
+    use windows::Win32::Foundation::{ERROR_BAD_EXE_FORMAT, ERROR_ELEVATION_REQUIRED};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR};
+
+    /// Whether what couldn't be run for this reason may still start this way.
+    pub fn can_start(e: &std::io::Error) -> bool {
+        [ERROR_BAD_EXE_FORMAT, ERROR_ELEVATION_REQUIRED]
+            .iter()
+            .any(|w| e.raw_os_error() == Some(w.0 as i32))
+    }
+
+    /// Start `program` with `args`, on a thread of its own: Windows may ask whether to first.
+    pub fn start(program: &str, args: &[String]) -> std::io::Result<()> {
+        let (program, args) = (program.to_owned(), command_line(args));
+        std::thread::Builder::new()
+            .name("start a program".into())
+            .spawn(move || {
+                if let Err(e) = open(&program, &args) {
+                    crate::log!("{e:#}");
+                }
+            })
+            .map(|_| ())
+    }
+
+    pub fn open(program: &str, args: &str) -> anyhow::Result<()> {
+        let (file, parameters) = (HSTRING::from(program), HSTRING::from(args));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            // This thread ends right after, so it all happens before the call comes back; what
+            // goes wrong is logged rather than shown in a box.
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: if args.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(parameters.as_ptr())
+            },
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe {
+            let joined = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let started = ShellExecuteExW(&mut info);
+            if joined.is_ok() {
+                CoUninitialize();
+            }
+            started
+        }
+        .with_context(|| format!("starting {program}"))
+    }
+
+    /// `args` as one command line that programs take apart into the same again (the rules of
+    /// `CommandLineToArgvW` and the C runtime).
+    pub fn command_line(args: &[String]) -> String {
+        let mut out = String::new();
+        for arg in args {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\u{b}', '"']) {
+                out.push_str(arg);
+                continue;
+            }
+            out.push('"');
+            let mut slashes = 0;
+            for c in arg.chars() {
+                match c {
+                    '\\' => slashes += 1,
+                    // Backslashes before a quote are doubled, and it gets one of its own.
+                    '"' => {
+                        out.extend(std::iter::repeat_n('\\', slashes + 1));
+                        slashes = 0;
+                    }
+                    _ => slashes = 0,
+                }
+                out.push(c);
+            }
+            // As are those before the closing one.
+            out.extend(std::iter::repeat_n('\\', slashes));
+            out.push('"');
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// `line` taken apart as Windows does it.
+        fn taken_apart(line: &str) -> Vec<String> {
+            use windows::Win32::Foundation::{HLOCAL, LocalFree};
+            use windows::Win32::UI::Shell::CommandLineToArgvW;
+            let mut n = 0;
+            unsafe {
+                let argv = CommandLineToArgvW(&HSTRING::from(line), &mut n);
+                assert!(!argv.is_null());
+                let args = (0..n as usize)
+                    .map(|i| (*argv.add(i)).to_string().unwrap())
+                    .collect();
+                LocalFree(Some(HLOCAL(argv.cast())));
+                args
+            }
+        }
+
+        #[test]
+        fn arguments_arrive_as_they_were_given() {
+            let args = [
+                "plain",
+                "",
+                "two words",
+                r"C:\Program Files\x\",
+                r"C:\no\spaces\",
+                r#"say "hi""#,
+                r#"a\"b"#,
+                r#"a\\" b\\"#,
+                "tab\there",
+                "%PATH% ^&|",
+                "ünïcode",
+            ]
+            .map(str::to_owned);
+            // The first one follows other rules, being the program's own name.
+            let line = format!("x.exe {}", command_line(&args));
+            assert_eq!(taken_apart(&line)[1..], args, "{line}");
+            assert_eq!(command_line(&[]), "");
+        }
+
+        #[test]
+        fn a_shortcut_starts_with_its_arguments() {
+            use windows::Win32::System::Com::{
+                CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile,
+            };
+            use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
+            use windows::core::Interface;
+            let dir =
+                std::env::temp_dir().join(format!("misterhub shortcut {}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let link = dir.join("a shortcut.lnk");
+            std::thread::spawn({
+                let (dir, link) = (dir.clone(), link.clone());
+                move || unsafe {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    let l: IShellLinkW =
+                        CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                    let cmd = std::env::var("ComSpec").unwrap();
+                    l.SetPath(&HSTRING::from(cmd)).unwrap();
+                    l.SetArguments(&HSTRING::from("/d /c echo ran>")).unwrap();
+                    l.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))
+                        .unwrap();
+                    l.SetShowCmd(SW_SHOWMINNOACTIVE).unwrap();
+                    let file: IPersistFile = l.cast().unwrap();
+                    file.Save(&HSTRING::from(link.as_os_str()), true).unwrap();
+                }
+            })
+            .join()
+            .unwrap();
+            // Windows can't run it as a program, which is how it's told apart.
+            let e = std::process::Command::new(&link).spawn().unwrap_err();
+            assert!(can_start(&e), "{e:?}");
+            start(&link.display().to_string(), &["here.txt".to_owned()]).unwrap();
+            let since = std::time::Instant::now();
+            while !std::fs::read_to_string(dir.join("here.txt")).is_ok_and(|t| t.contains("ran")) {
+                assert!(since.elapsed().as_secs() < 20, "it didn't start");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn only_what_windows_can_start_goes_to_it() {
+            let of = |code: i32| can_start(&std::io::Error::from_raw_os_error(code));
+            assert!(of(740) && of(193));
+            // Not found, or not allowed: said as it is.
+            assert!(!of(2) && !of(5));
+            let e = open(r"C:\no such folder\gone.lnk", "").unwrap_err();
+            assert!(format!("{e:#}").starts_with("starting C:"), "{e:#}");
+        }
     }
 }
 

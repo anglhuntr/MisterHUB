@@ -178,6 +178,8 @@ function isLabel(tag, cls) {
   return LABEL_TAGS.has(tag) || LABEL_CLASS.test(cls || '');
 }
 
+/** Units, small after a number. */
+const UNITS = new Set(['ms', 's', 'min', 'h', 'px', 'x', 'mm', 'k', 'kb', 'mb', 'gb']);
 /** Short words left small inside a title, as in “Open in the Browser”. */
 const SMALL_WORDS = new Set(['a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for', 'so', 'yet', 'as', 'at', 'by',
   'in', 'of', 'on', 'to', 'via', 'per', 'vs', 'from', 'into', 'with']);
@@ -205,7 +207,7 @@ function titleWords(s, atStart = true, atEnd = true) {
     if (!parts.some((p) => /^\p{Ll}/u.test(p))) return;
     if (parts.some((p) => /^.+\p{Lu}/u.test(p)) || /[\p{N}+@_./\\:]/u.test(core)) return;
     const prev = words[n - 1]?.t;
-    if (prev && /^\d[\d.,]*%?$/.test(prev)) return; // a unit: “100 ms”, “3 x 5”
+    if (prev && /^\d[\d.,]*%?$/.test(prev) && UNITS.has(core)) return; // “100 ms”, “3 x 5”
     const next = words[n + 1]?.t;
     const last = (atEnd && n === words.length - 1) || /^[/(]/.test(next || '') || /[:/)]$/.test(w.t);
     if ((n > 0 || !atStart) && !last && SMALL_WORDS.has(core.toLowerCase())) return;
@@ -338,7 +340,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (item.getAttribute('role') !== 'menuitem') items.forEach((el) => { el.tabIndex = el === to ? 0 : -1; });
   to.focus();
-  // Colours are only moved between: Space or Enter picks one.
+  // Colors are only moved between: Space or Enter picks one.
   if (to !== item && group.matches('.seg, [role=tablist]')) to.click();
 });
 
@@ -358,11 +360,11 @@ const orientation = () => (S.doc?.orientation === 'vertical' ? 'vertical' : 'hor
 /** Following the computer's own choice, as its system is called. */
 const likeSystem = () => (S.os === 'windows' ? 'Like Windows' : S.os === 'macos' ? 'Like macOS' : 'Like the system');
 
-/** The Settings window's colours, from the config: 'system' (like the computer), 'light' or 'dark'. */
+/** The Settings window's colors, from the config: 'system' (like the computer), 'light' or 'dark'. */
 const theme = () => (['light', 'dark'].includes(S.doc?.theme) ? S.doc.theme : 'system');
 
 /** Have the window take the theme the config asks for (after a change, an undo or a reload).
- * The page's colours follow from it, through prefers-color-scheme. */
+ * The page's colors follow from it, through prefers-color-scheme. */
 function syncTheme() {
   if (!S.doc || S.theme === theme()) return;
   S.theme = theme();
@@ -400,7 +402,7 @@ const S = {
   held: new Set(),         // keys held down on the hub now
   down: new Set(),         // 'dial', 'knob:left'… pushed down on the hub now
   clip: null,              // a key copied here (without its place), to paste on another
-  drag: null,              // the key being dragged on the board
+  drag: null,              // the key being dragged on the board: { i, page, profile }
 };
 
 const P = () => S.doc.profiles[S.p];
@@ -740,7 +742,7 @@ function refreshLive() {
  * Keys and the dial look here as they do on the hub because MisterHUB draws both (pictures.rs).
  * The page asks for the pictures it shows many at a time, and keeps them by what it asked. A
  * picture lies over the page's own drawing of the same key, which is what's seen until the first
- * one comes and where there can't be one: a colour half typed, a file that's gone.
+ * one comes and where there can't be one: a color half typed, a file that's gone.
  */
 const PICS = { kept: new Map(), want: new Map(), slots: new Map(), busy: false, most: 900 };
 const STILL = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -845,7 +847,7 @@ function putPic(el, frames) {
   show(0);
 }
 
-/** Ask for what's wanted, one lot after another: while a colour is dragged, only for the latest. */
+/** Ask for what's wanted, one lot after another: while a color is dragged, only for the latest. */
 async function askPics() {
   if (PICS.busy) return;
   PICS.busy = true;
@@ -1170,7 +1172,7 @@ function lightAt(l, m) {
   l = l || {};
   const own = l[m] || {};
   const color = own.color ?? l.color;
-  // A colour without an effect is a steady colour here, whatever the level below says.
+  // A color without an effect is a steady color here, whatever the level below says.
   return { effect: own.effect ?? l.effect ?? (color ? 'static' : undefined), color, brightness: own.brightness ?? l.brightness };
 }
 /** What the service sets on `m` under profile `p` (profile lighting, then its bases', over the top-level one). */
@@ -1180,7 +1182,7 @@ function lightFor(p, m) {
   return { effect: a.effect ?? b.effect, color: a.color ?? b.color, brightness: a.brightness ?? b.brightness };
 }
 
-/** How LEDs set to `l` look now: their effect, colour (null: the effect's own) and level, 0 to 1. */
+/** How LEDs set to `l` look now: their effect, color (null: the effect's own) and level, 0 to 1. */
 function ledLook(l, override) {
   const color = override || l.color;
   // Left alone, the modules run a rainbow of their own.
@@ -1238,11 +1240,11 @@ function setPageKeys(p, keys, n = pageOpen(p)) {
   if (p.pages?.length) p.pages[n].keys = keys;
   else p.keys = keys;
 }
-/** Make key `i` on the open page `k`, or nothing (`null`). */
-function putKey(p, i, k) {
-  const keys = (pageKeys(p, pageOpen(p)) || []).filter((x) => x.key !== i);
+/** Make key `i` on page `n` (default: the page open) `k`, or nothing (`null`). */
+function putKey(p, i, k, n = pageOpen(p)) {
+  const keys = (pageKeys(p, n) || []).filter((x) => x.key !== i);
   if (k) keys.push(k);
-  setPageKeys(p, keys);
+  setPageKeys(p, keys, n);
 }
 /** Readings and the like made by view(): they hold one page, already filled in. */
 const VIEWS = new WeakSet();
@@ -1266,8 +1268,7 @@ function keyOf(p, i, n = VIEWS.has(p) ? 0 : pageOpen(p)) {
 const inheritedFrom = (k) => (k ? FROM.get(k) : undefined);
 /** Whether a key does or shows anything: `{ key: 3 }` alone keeps a base's key off it. */
 const keyHas = (k) => !!k && Object.keys(k).some((f) => f !== 'key');
-function keyEnsure(p, i) {
-  const n = pageOpen(p);
+function keyEnsure(p, i, n = pageOpen(p)) {
   let k = ownKey(p, i, n);
   if (!k) {
     const from = keyOf(p, i, n);
@@ -1377,7 +1378,7 @@ function profileIcon(p, cls = 'pp-icon') {
   return g ? h('span', { class: cls }, g) : null;
 }
 
-/** A tile with `name`'s first letter, coloured by the name: for an app that isn't installed
+/** A tile with `name`'s first letter, colored by the name: for an app that isn't installed
  * here (MisterHUB ships no app logos). */
 function letterTile(name, cls) {
   const s = String(name || '?').trim();
@@ -1398,6 +1399,9 @@ function closeOf(a) {
  * its file's name. */
 const appName = (name) => (/^([a-z]:)?[\\/]/i.test(name) ? name.split(/[\\/]/).pop().replace(/\.[^.]+$/, '') : name);
 
+/** What a key says it shows: “Shows clock”, but “Shows CPU”. */
+const shows = (what) => `Shows ${T.lang === 'en' ? what.replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase()) : what}`;
+
 function describeAction(a) {
   if (!a) return 'Nothing';
   if (a.keys !== undefined) return a.keys || 'Shortcut';
@@ -1413,7 +1417,7 @@ function describeAction(a) {
     const program = Array.isArray(a.run) ? a.run[0] : a.run;
     return program ? `Open ${program}` : 'Open a program';
   }
-  if (a.profile) return `Go to ${a.profile}`;
+  if (a.profile) return `Go to “${a.profile}”`;
   if (a.page !== undefined) return a.page === 'next' ? 'Next page' : a.page === 'previous' ? 'Previous page' : `Page ${a.page}`;
   if (a.lights) return LIGHT_SWITCH_ACTIONS.find(([v]) => v === a.lights)?.[1] || 'Lights switch';
   if (a.lighting) {
@@ -1539,7 +1543,7 @@ function nameField(obj, ensure, tag) {
 
 /**
  * Ready-made actions, as in Stream Deck's list. Each goes on a key (`action`, or a live reading
- * as `show`) with a title, icon and colour, and on a knob, wheel or the dial (`turn`, and
+ * as `show`) with a title, icon and color, and on a knob, wheel or the dial (`turn`, and
  * `press`, or `action` as the press).
  */
 const LIBRARY = [
@@ -1653,7 +1657,7 @@ function libraryGroups() {
   const groups = mine.length ? [['My actions', mine], ...LIBRARY] : [...LIBRARY];
   const others = S.doc.profiles.filter((_, i) => i !== S.p);
   if (others.length) {
-    groups.push(['Profiles', others.map((p) => ({ name: `Go to ${p.name}`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
+    groups.push(['Profiles', others.map((p) => ({ name: `Go to “${p.name}”`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
   }
   groups.push(['Lights', [
     { name: 'Lights off / on', icon: 'light', label: 'Lights', action: { lights: 'toggle' } },
@@ -1884,7 +1888,7 @@ const IDEAS = [
       keys: ['Timer', { name: 'Break', label: 'Break', icon: 'pause', action: { timer: 5 } }, 'Stop the timer', { show: 'timer' }, { show: 'clock' }] },
     { name: 'How the PC is doing', icon: 'monitor', about: 'Processor, memory and graphics load and temperatures, live.',
       keys: [{ show: 'cpu' }, { show: 'ram' }, { show: 'gpu' }, { show: 'cpu_temp' }, { show: 'gpu_temp' }, 'Task Manager'] },
-    { name: 'Lights', icon: 'light', about: 'Colours and effects for the hub’s lights, and off.',
+    { name: 'Lights', icon: 'light', about: 'Colors and effects for the hub’s lights, and off.',
       keys: ['Lights off / on', 'Red lights', { name: 'Blue lights', label: 'Blue', icon: 'light', color: '#0D47A1', action: { lighting: { effect: 'static', color: '#1E88E5' } } },
         'Breathing lights', 'Rainbow lights', 'Back to the profile’s lighting'] },
   ]],
@@ -2024,6 +2028,13 @@ async function browseIdeas(fresh = false) {
   if (picked) addIdea(picked, fresh);
 }
 
+/** What action `a` from the list is called on a key: in the language in use, but for the person's
+ * own names (a saved action, an app, a profile). */
+function labelOf(a) {
+  const label = a.label ?? a.name;
+  return a.mine !== undefined || a.appIcon || a.action?.profile || a.from ? label : tr(label);
+}
+
 /** Key `i` with action `a` from the list on it. */
 function keyFrom(a, i) {
   const k = { key: i };
@@ -2031,7 +2042,7 @@ function keyFrom(a, i) {
   else if (a.show) k.show = a.show;
   else {
     k.action = clone(a.action);
-    const label = a.label ?? a.name;
+    const label = labelOf(a);
     if (label) k.label = label;
     if (a.icon) k.icon = a.icon;
     if (a.appIcon) {
@@ -2047,7 +2058,7 @@ function keyFrom(a, i) {
 }
 
 /** Action `a` from the list as a line of a dial menu. */
-const menuLine = (a) => ({ label: (a.label || a.name).replace(/\s+/g, ' '), ...(a.icon ? { icon: a.icon } : {}), action: freshPlugins(clone(a.action)) });
+const menuLine = (a) => ({ label: labelOf(a.label ? a : { ...a, label: a.name }).replace(/\s+/g, ' '), ...(a.icon ? { icon: a.icon } : {}), action: freshPlugins(clone(a.action)) });
 
 /** Whether action `a` from the list does nothing until something is filled in. */
 function unfinished(a) {
@@ -2124,11 +2135,11 @@ function renderLibrary() {
     lib.addEventListener('dragleave', (e) => { if (!lib.contains(e.relatedTarget)) lib.classList.remove('clear-drop'); });
     lib.addEventListener('drop', (e) => {
       lib.classList.remove('clear-drop');
-      const i = S.drag;
-      if (i === null) return;
+      const from = S.drag;
+      if (!from) return;
       e.preventDefault();
       S.drag = null;
-      clearKey(i);
+      if (from.profile === P().name) clearKey(from.i, from.page);
     });
   }
   const t = ['key', 'dial', 'knob', 'wheel'].includes(S.sel.t) ? S.sel.t : null;
@@ -2185,7 +2196,8 @@ function renderLibrary() {
       if (t) applyAction(a, S.sel);
       else toast('Click a key, knob, wheel or the dial first, or drag this onto one.');
     },
-    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } },
+    // Its own buttons, while the list is edited, take care of themselves.
+    onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); } },
   },
   h('span', { class: 'lib-icon' }, a.img ? h('img', { src: a.img, alt: '' }) : (iconEl(a.icon) || a.name[0])),
   h('span', { class: 'lib-name' }, a.mine !== undefined || a.id?.startsWith('app:') ? raw(a.name) : a.name, a.from ? h('small', null, a.from) : null),
@@ -2216,7 +2228,12 @@ function renderLibrary() {
 
 function renderTop() {
   syncTheme();
-  syncLanguage().then((changed) => { if (changed) renderAll(); });
+  syncLanguage().then((changed) => {
+    if (!changed) return;
+    // What's said at the top too, in the new language.
+    if (bannerShows !== 'problem') { bannerShows = null; banner(null); }
+    renderAll();
+  });
   const p = P();
   const anew = (...kids) => keepFocus($('#profiles'), () => $('#profiles').replaceChildren(...kids));
   anew(h('button', {
@@ -2338,7 +2355,7 @@ const MODULES = {
   roller: { w: 4, h: 1, plug: [2.25, 0.25], home: [0, 0] },
   sliders: { w: 4, h: 2, plug: [3.75, 0.25], home: null },
 };
-const FOOT = 38;
+const FOOT = 28;
 
 /** A point in an upright w x h module after turning it clockwise by `rot` degrees. */
 function turnPoint([x, y], w, h, rot) {
@@ -2411,7 +2428,7 @@ function layout(kinds) {
   const px = (n) => n * GRID.pitch - GRID.gap;
   const plate = {
     left: -minX * GRID.pitch, top: -minY * GRID.pitch, cols: plateCells.w, rows: plateCells.h,
-    width: 2 * GRID.pad + px(plateCells.w), height: 2 * GRID.pad + px(plateCells.h) + 14 + FOOT,
+    width: 2 * GRID.pad + px(plateCells.w), height: 2 * GRID.pad + px(plateCells.h) + FOOT,
   };
   const mods = {};
   for (const [kind, r] of Object.entries(seen)) {
@@ -2453,7 +2470,7 @@ function modulesSection() {
   return section('Modules',
     list.length ? h('div', { class: 'module-list' }, list.map((d) => h('div', { class: 'module-row' },
       h('div', { class: 'module-name' }, d.name),
-      h('div', { class: 'hint', style: { marginTop: '2px' } }, [d.serial ? `Serial ${d.serial}` : null, d.info?.firmware ? `firmware ${d.info.firmware}` : null, d.info?.about || null].filter(Boolean).join(' · ')),
+      h('div', { class: 'hint', style: { marginTop: '2px' } }, raw([d.serial ? `Serial ${d.serial}` : null, d.info?.firmware ? `Firmware ${d.info.firmware}` : null, d.info?.about || null].filter(Boolean).map(tr).join(' · '))),
       d.info?.warning ? hint(d.info.warning, true) : null)))
       : hint(S.devices ? 'No modules connected.' : 'Looking for modules…'),
     hint('Firmware and screen sizes are what each module told MisterHUB when it last took it over.'));
@@ -2501,12 +2518,12 @@ function renderStage() {
     const bg = k?.color || pad.key_color || '#000000';
     const fg = k?.text_color || pad.text_color || '#FFFFFF';
     const face = !k?.plugin && !liveOf(k?.show) ? faceParts(k) : null;
-    // The key scene, this key's part of it, where the key has no picture or colour of its own.
+    // The key scene, this key's part of it, where the key has no picture or color of its own.
     const scene = pad.scene && face && !k?.image && !k?.color
       ? { backgroundImage: cssUrl(pad.scene), backgroundSize: '500% 300%', backgroundPosition: `${(i % 5) * 25}% ${Math.floor(i / 5) * 50}%` }
       : {};
     const bare = !keyHas(k);
-    const name = `Key ${i + 1}: ${k?.plugin ? describeAction(k) : !k?.action && liveOf(k?.show) ? `Shows ${liveOf(k.show)[1].toLowerCase()}` : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`;
+    const name = `Key ${i + 1}: ${k?.plugin ? describeAction(k) : !k?.action && liveOf(k?.show) ? shows(liveOf(k.show)[1]) : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`;
     keys.push(h('button', {
       class: `key${face ? face.cls : ''}${bare ? ' bare' : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}${keyHas(k) && inheritedFrom(k) ? ' inherited' : ''}`,
       'data-key': i,
@@ -2516,11 +2533,11 @@ function renderStage() {
       onclick: () => pick({ t: 'key', i }),
       oncontextmenu: (e) => { e.preventDefault(); select({ t: 'key', i }); keyMenu(i, { left: e.clientX, bottom: e.clientY }); },
       draggable: 'true',
-      ondragstart: (e) => { S.drag = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', `key ${i + 1}`); },
+      ondragstart: (e) => { S.drag = { i, page: curPage(), profile: P().name }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', `key ${i + 1}`); },
       ondragend: () => { S.drag = null; document.querySelectorAll('.key.drop').forEach((el) => el.classList.remove('drop')); },
-      ondragover: (e) => { if (S.drag !== null && S.drag !== i) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
+      ondragover: (e) => { if (S.drag && !(S.drag.i === i && S.drag.page === curPage())) { e.preventDefault(); e.currentTarget.classList.add('drop'); } },
       ondragleave: (e) => e.currentTarget.classList.remove('drop'),
-      ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from !== null && from !== i) swapKeys(from, i); },
+      ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from) dropKey(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
       ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, k.label).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': k.label || null }, liveKeyKids(liveOf(k.show)[0], k.zone, k.label))
       : face.kids, k?.plugin ? null : pic(`key:${i}`, () => keyAsk(k, pad, { css: KEY_PX * (S.boardScale || 1), at: i }))));
@@ -2537,7 +2554,7 @@ function renderStage() {
 
   const keypad = at.keypad && card('keypad', '15-key LCD pad', at.keypad,
     h('div', { class: 'keypad-screen', style: { backgroundImage: pad.screen ? cssUrl(pad.screen) : null } }, keys),
-    footButton('gear', 'Keypad screen and colours', { t: 'keypad' }));
+    footButton('gear', 'Keypad screen and colors', { t: 'keypad' }));
 
   const dial = p.dial || {};
   let dialFace;
@@ -2655,6 +2672,8 @@ function renderStage() {
     off && awayToggle ? ' ' : null, awayToggle)] : [])));
   fitBoard();
   fitLabels(stage);
+  markProblems();
+  stage.querySelector('.page-tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 /** The dial's screen with its menu on the first line, as the hub draws it (render.rs). */
@@ -2681,9 +2700,11 @@ function pageTabs() {
     ondblclick: () => renamePage(n),
     oncontextmenu: (e) => { e.preventDefault(); openPage(n); pageMenu(n, { left: e.clientX, bottom: e.clientY }); },
     // Dragging a key onto a tab opens that page, to drop it there.
-    ondragover: () => { if (typeof S.drag === 'number' && n !== curPage()) openPage(n); },
+    ondragover: () => { if (S.drag && n !== curPage()) openPage(n); },
   }, h('b', null, n + 1), pg.name ? raw(` ${pg.name}`) : '')) : [];
-  return oneStop(h('div', { class: 'page-tabs', role: 'tablist', 'aria-label': 'Pages of keys' }, tabs,
+  // Many pages scroll, the wheel too, beside the button that adds one.
+  const list = h('div', { class: 'pages', onwheel: (e) => { e.currentTarget.scrollLeft += e.deltaY || e.deltaX; } }, tabs);
+  return oneStop(h('div', { class: 'page-tabs', role: 'tablist', 'aria-label': 'Pages of keys' }, tabs.length ? list : null,
     h('button', { class: 'add', title: 'Add a page of keys to this profile', onclick: () => addPage() },
       count > 1 ? '+' : '+ Page')));
 }
@@ -2935,13 +2956,13 @@ function seg(options, value, onpick) {
 
 const HEX = /^#?([0-9a-f]{6})$/i;
 
-/** A colour that may be left unset, in which case `inherit` shows what applies instead. */
+/** A color that may be left unset, in which case `inherit` shows what applies instead. */
 function colorField({ label, value, inherit, set, tag, clearable = true }) {
   const now = value?.toUpperCase();
   const custom = !!now && !PRESETS.includes(now);
   const dot = h('span', { class: 'fill', style: { background: custom ? now : null } });
   const picker = h('input', {
-    type: 'color', value: (now || inherit || '#000000').slice(0, 7).toLowerCase(), 'aria-label': `${label || 'Colour'}: any colour`,
+    type: 'color', value: (now || inherit || '#000000').slice(0, 7).toLowerCase(), 'aria-label': `${label || 'Color'}: any color`,
     oninput: (e) => { const v = e.target.value.toUpperCase(); dot.style.background = v; set(v, false, tag); },
     onchange: () => renderPanel(),
   });
@@ -2952,7 +2973,7 @@ function colorField({ label, value, inherit, set, tag, clearable = true }) {
       class: `sw none${now ? '' : ' on'}`, style: { '--c': inherit || 'transparent' }, onclick: () => set(undefined, true),
     }) : null,
     PRESETS.map((c) => h('button', { ...pick(now === c, c), style: { background: c }, onclick: () => set(c, true) })),
-    h('label', { class: `sw custom${custom ? ' on' : ''}`, title: custom ? `${now}: pick another` : 'Any colour…' }, dot, picker))));
+    h('label', { class: `sw custom${custom ? ' on' : ''}`, title: custom ? `${now}: pick another` : 'Any color…' }, dot, picker))));
 }
 /** 0..100, optionally unset (then `def` applies). */
 function levelField({ label, value, def, set, tag, clearable = true }) {
@@ -3059,6 +3080,8 @@ const joinArgs = (a) => a.map((x) => (/\s/.test(x) || x === '' ? `"${x}"` : x)).
  */
 function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false, inner = false }) {
   const a = get();
+  /** The action as it is by now: what's typed is stored without drawing the panel again. */
+  const now = () => get() || {};
   const t = actionType(a);
   const kids = [];
   const typeSel = h('select', {
@@ -3109,7 +3132,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     const v = a.obs;
     const kind = obsKind(v);
     const store = (patch, structural = false) => {
-      const next = { ...v, ...patch };
+      const next = { ...now().obs, ...patch };
       for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
       set({ obs: next }, structural, structural ? null : tag);
     };
@@ -3151,7 +3174,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     const v = a.streamlabs;
     const kind = obsKind(v);
     const store = (patch, structural = false) => {
-      const next = { ...v, ...patch };
+      const next = { ...now().streamlabs, ...patch };
       for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
       set({ streamlabs: next }, structural, structural ? null : tag);
     };
@@ -3228,7 +3251,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   } else if (t === 'home_assistant') {
     const v = a.home_assistant || {};
     const store = (patch, structural = false) => {
-      const next = { ...v, ...patch };
+      const next = { ...now().home_assistant, ...patch };
       for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
       set({ home_assistant: next }, structural, tag);
     };
@@ -3261,7 +3284,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     const v = a.midi || {};
     const kind = v.cc !== undefined ? 'cc' : v.program !== undefined ? 'program' : 'note';
     const store = (patch, structural = false) => {
-      const next = { ...v, ...patch };
+      const next = { ...now().midi, ...patch };
       for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
       set({ midi: next }, structural, tag);
     };
@@ -3270,7 +3293,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       onchange: (e) => {
         const raw = e.target.value.trim();
         const n = Math.round(Number(raw));
-        if (raw && (Number.isNaN(n) || n < min || n > max)) { toast(`Use ${min} to ${max}.`); e.target.value = v[key] ?? ''; return; }
+        if (raw && (Number.isNaN(n) || n < min || n > max)) { toast(`Use ${min} to ${max}.`); e.target.value = now().midi?.[key] ?? ''; return; }
         store({ [key]: raw ? n : undefined });
       },
     }));
@@ -3282,7 +3305,8 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       .concat(v.device && !(S.midiOutputs || []).includes(v.device) ? [v.device] : [])
       .map((o) => h('option', { value: o, selected: o === v.device }, o))])),
     field('Send', seg([['note', 'Note'], ['cc', 'Control change'], ['program', 'Program']], kind, (k) => {
-      const keep = { device: v.device, channel: v.channel };
+      const { device, channel } = now().midi || {};
+      const keep = { device, channel };
       set({ midi: { ...Object.fromEntries(Object.entries(keep).filter(([, x]) => x !== undefined)), ...(k === 'note' ? { note: 60 } : k === 'cc' ? { cc: 1, value: 127 } : { program: 0 }) } }, true);
     })),
     kind === 'note' ? h('div', { class: 'row' }, h('div', { class: 'grow' }, num('Note', 'note', 0, 127, '60')), h('div', { class: 'grow' }, num('Velocity', 'velocity', 1, 127, '100')))
@@ -3351,12 +3375,12 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     kids.push(h('div', { class: 'field' }, h('select', {
       'aria-label': 'Lights switch', onchange: (e) => set({ lights: e.target.value }, true),
     }, LIGHT_SWITCH_ACTIONS.map(([v, l]) => h('option', { value: v, selected: a.lights === v }, l)))),
-    hint('The switch over every profile’s lighting: profiles keep their colours and effects.'));
+    hint('The switch over every profile’s lighting: profiles keep their colors and effects.'));
   } else if (t === 'lighting') {
     const back = a.lighting === 'profile';
     const l = back ? {} : a.lighting;
     const store = (patch, structural, tg) => {
-      const next = { ...l, ...patch };
+      const next = { ...(typeof now().lighting === 'object' ? now().lighting : {}), ...patch };
       for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
       if (next.lights === 'all') delete next.lights;
       // Something has to be set: a steady light, when all of it was cleared.
@@ -3371,7 +3395,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       kids.push(field('Effect', h('select', {
         'aria-label': 'Effect', onchange: (e) => store({ effect: e.target.value || undefined }, true),
       }, [['', 'As it is'], ...EFFECTS].map(([v, label]) => h('option', { value: v, selected: v === (l.effect || '') }, label)))),
-      !l.effect || COLOR_EFFECTS.includes(l.effect) ? colorField({ label: 'Colour', value: l.color, tag, set: (v, s, tg) => store({ color: v }, s, tg) }) : null,
+      !l.effect || COLOR_EFFECTS.includes(l.effect) ? colorField({ label: 'Color', value: l.color, tag, set: (v, s, tg) => store({ color: v }, s, tg) }) : null,
       levelField({ label: 'Brightness', value: l.brightness, def: 100, tag, set: (v, s, tg) => store({ brightness: v }, s, tg) }),
       field('Which LEDs', h('select', {
         'aria-label': 'Which LEDs', onchange: (e) => store({ lights: e.target.value }, true),
@@ -3384,7 +3408,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     const random = s.folder !== undefined;
     const what = random ? 'folder' : 'file';
     const store = (patch, structural = true, tg = null) => {
-      const next = { ...s, ...patch };
+      const next = { ...soundOf(now()), ...patch };
       if (next.volume === undefined || next.volume === 100) delete next.volume;
       if (next.again === 'stop') delete next.again;
       set({ sound: Object.keys(next).length === 1 && next.file !== undefined ? next.file : next }, structural, tg);
@@ -3418,9 +3442,9 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     loadOpenApps();
     kids.push(h('div', { class: 'field' }, h('input', {
       type: 'text', value: c.app || '', placeholder: 'The app in front', spellcheck: 'false', 'aria-label': 'App', list: 'open-apps-close',
-      oninput: (e) => store(e.target.value.trim(), c.force, false),
+      oninput: (e) => store(e.target.value.trim(), closeOf(now()).force, false),
     }), h('datalist', { id: 'open-apps-close' }, (S.openApps || []).map((w) => h('option', { value: w.exe }, w.title)))),
-    h('div', { class: 'field' }, seg([['ask', 'Close'], ['force', 'Force quit']], c.force ? 'force' : 'ask', (v) => store(c.app, v === 'force', true))),
+    h('div', { class: 'field' }, seg([['ask', 'Close'], ['force', 'Force quit']], c.force ? 'force' : 'ask', (v) => store(closeOf(now()).app, v === 'force', true))),
     c.force ? hint('Ends the app at once. Anything unsaved in it is lost.', true)
       : hint('Closes its windows as their close button does, so it can ask about unsaved work. Name a program (spotify) or leave it empty for the app in front.'));
   } else if (t === 'page') {
@@ -3440,7 +3464,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     });
     if (!turning) {
       kids.push(h('div', { class: 'field' }, seg([['level', 'Change volume'], ['mute', 'Mute / unmute']], muting ? 'mute' : 'level',
-        (m) => set({ app_volume: v.app ? { app: v.app, step: m === 'mute' ? 'mute' : 5 } : (m === 'mute' ? 'mute' : 5) }, true))));
+        (m) => { const { app } = Object(now().app_volume); const by = m === 'mute' ? 'mute' : 5; set({ app_volume: app ? { app, step: by } : by }, true); })));
     }
     if (muting) {
       kids.push(h('div', { class: 'field' }, appInput),
@@ -3453,7 +3477,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     if (!muting) kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, stepInput),
       h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
     h('div', { class: 'field' }, appInput),
-    hint(`${turning ? 'Each notch changes' : 'Changes'} one app's volume, as in Windows' volume mixer. Name a program (spotify) or leave it empty for the app in front.`));
+    hint(`${turning ? 'Each notch changes' : 'Changes'} one app’s volume, as in Windows’ volume mixer. Name a program (spotify) or leave it empty for the app in front.`));
   } else if (t === 'mic') {
     const toggle = a.mic === 'mute';
     kids.push(h('div', { class: 'field' }, seg([['mute', 'Turn on / off'], ['level', 'Change level']], toggle ? 'mute' : 'level',
@@ -3469,15 +3493,16 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       hint(turning ? 'Each notch raises the microphone’s level this much; turning back lowers it.' : 'Raises the microphone’s level this much (negative lowers it).'));
     }
   } else if (t === 'brightness') {
-    const b = typeof a.brightness === 'object' ? a.brightness : { step: a.brightness };
+    const brightnessOf = (x) => (typeof x.brightness === 'object' ? x.brightness : { step: x.brightness });
+    const b = brightnessOf(a);
     const store = (step, monitor, structural) => set({ brightness: monitor ? { monitor, step } : step }, structural, structural ? null : tag);
     kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('input', {
         type: 'number', step: 1, value: b.step, 'aria-label': 'Brightness change',
-        oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) store(n, b.monitor, false); },
+        oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) store(n, brightnessOf(now()).monitor, false); },
       })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
     h('div', { class: 'field' }, h('select', {
-      'aria-label': 'Which monitor', onchange: (e) => store(b.step, Number(e.target.value) || undefined, true),
+      'aria-label': 'Which monitor', onchange: (e) => store(brightnessOf(now()).step, Number(e.target.value) || undefined, true),
     }, [[0, 'Every monitor'], [1, 'Monitor 1'], [2, 'Monitor 2'], [3, 'Monitor 3'], [4, 'Monitor 4']]
       .concat(b.monitor > 4 ? [[b.monitor, `Monitor ${b.monitor}`]] : [])
       .map(([v, label]) => h('option', { value: v, selected: v === (b.monitor || 0) }, label)))),
@@ -3873,7 +3898,7 @@ function keyPanel(i) {
     style: { backgroundColor: bg, color: fg, backgroundImage: k.image ? cssUrl(k.image) : null, ...(k.show ? {} : pf.style || {}) },
   }, k.show ? h('span', { class: 'label live' }, liveKeyKids(live?.[0] ?? 'clock', k.zone, k.label)) : pf.kids);
   const what = k.plugin ? (pluginAction(k.plugin.action)?.action.name || 'A plugin action')
-    : live ? `Shows ${live[1].toLowerCase()}`
+    : live ? shows(live[1])
       : k.action ? describeAction(k.action) : 'Nothing yet: drag an action here from the list';
   const head = h('div', { class: 'p-head' },
     k.plugin ? h('div', { class: 'key key-preview' }, pluginKeyFace(k.plugin)) : preview,
@@ -3943,11 +3968,11 @@ function keyPanel(i) {
         }, [['', 'As large as fits'], ...LABEL_SIZES.map((n) => [String(n), `${n} px`])].map(([v, l]) => h('option', { value: v, selected: String(k.label_size ?? '') === v }, l))),
         hint('Press Enter in the title for a second line. The key is 72 px across.')),
         colorField({
-          label: 'Text colour', value: k.text_color, inherit: pad.text_color || '#FFFFFF', tag: `key${i}:text`,
+          label: 'Text color', value: k.text_color, inherit: pad.text_color || '#FFFFFF', tag: `key${i}:text`,
           set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'text_color', v), structural, tag),
         }),
         k.icon ? colorField({
-          label: 'Icon colour', value: k.icon_color, inherit: fg, tag: `key${i}:icon`,
+          label: 'Icon color', value: k.icon_color, inherit: fg, tag: `key${i}:icon`,
           set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'icon_color', v), structural, tag),
         }) : null,
         imageField({ label: 'Picture', value: k.image, set: (v) => edit((kk) => setOrDel(kk, 'image', v)) }),
@@ -4007,13 +4032,13 @@ function toggleSection(i, k, bg, fg, edit) {
         set: (v, structural, tag) => editT((tt) => setOrDel(tt, 'color', v), structural, tag),
       }),
       colorField({
-        label: 'Text colour', value: t.text_color, inherit: fg, tag: `key${i}:toggle:text`,
+        label: 'Text color', value: t.text_color, inherit: fg, tag: `key${i}:toggle:text`,
         set: (v, structural, tag) => editT((tt) => setOrDel(tt, 'text_color', v), structural, tag),
       }),
       imageField({ label: 'Picture', value: t.image, set: (v) => editT((tt) => setOrDel(tt, 'image', v)) }),
       iconField({ value: t.icon, set: (v) => editT((tt) => setOrDel(tt, 'icon', v)) }),
       t.icon || k.icon ? colorField({
-        label: 'Icon colour', value: t.icon_color, inherit: k.icon_color || fg, tag: `key${i}:toggle:icon`,
+        label: 'Icon color', value: t.icon_color, inherit: k.icon_color || fg, tag: `key${i}:toggle:icon`,
         set: (v, structural, tag) => editT((tt) => setOrDel(tt, 'icon_color', v), structural, tag),
       }) : null,
       actionEditor({
@@ -4050,11 +4075,11 @@ function looksSection(i, k, bg, fg, edit) {
         set: (v, structural, tag) => editL(j, (x) => setOrDel(x, 'color', v), structural, tag),
       }),
       colorField({
-        label: 'Text colour', value: l.text_color, inherit: fg, tag: `key${i}:look${j}:text`,
+        label: 'Text color', value: l.text_color, inherit: fg, tag: `key${i}:look${j}:text`,
         set: (v, structural, tag) => editL(j, (x) => setOrDel(x, 'text_color', v), structural, tag),
       }),
       l.icon || k.icon ? colorField({
-        label: 'Icon colour', value: l.icon_color, inherit: k.icon_color || fg, tag: `key${i}:look${j}:icon`,
+        label: 'Icon color', value: l.icon_color, inherit: k.icon_color || fg, tag: `key${i}:look${j}:icon`,
         set: (v, structural, tag) => editL(j, (x) => setOrDel(x, 'icon_color', v), structural, tag),
       }) : null,
       imageField({ label: 'Picture', value: l.image, set: (v) => editL(j, (x) => setOrDel(x, 'image', v)) }))),
@@ -4248,7 +4273,7 @@ async function pickIcon(current) {
       const tabs = h('div');
       const grid = h('div', { class: 'icon-grid' });
       const search = h('input', {
-        type: 'search', placeholder: 'Search, such as mic or play', 'aria-label': 'Search icons',
+        type: 'search', class: 'lib-search', placeholder: 'Search, such as mic or play', 'aria-label': 'Search icons',
         oninput: (e) => { q = e.target.value.trim().toLowerCase(); draw(); },
       });
       const getPack = async (e) => {
@@ -4281,7 +4306,7 @@ async function pickIcon(current) {
         if (tab !== 'common' && !S.icons.installed) {
           const mb = (S.icons.size / 1048576).toFixed(1);
           grid.replaceChildren(h('div', { class: 'get-pack' },
-            h('p', null, `Tabler Icons ${S.icons.version}: over 5,000 icons, free to use (MIT licence). They draw the same on every computer. MisterHUB downloads them once from jsDelivr (${mb} MB) and keeps them beside its settings.`),
+            h('p', null, `Tabler Icons ${S.icons.version}: over 5,000 icons, free to use (MIT license). They draw the same on every computer. MisterHUB downloads them once from jsDelivr (${mb} MB) and keeps them beside its settings.`),
             h('button', { class: 'btn primary', onclick: getPack }, 'Get Tabler Icons')));
           return;
         }
@@ -4301,7 +4326,7 @@ async function pickIcon(current) {
       };
       draw();
       setTimeout(() => search.focus(), 0);
-      return h('div', { class: 'icon-picker' }, tabs, search, grid,
+      return h('div', { class: 'icon-picker' }, tabs, h('div', { class: 'lib-find' }, icon('search'), search), grid,
         tab === 'common' ? h('div', { class: 'hint' }, 'Common icons use this computer’s own icon font, and Tabler’s where it has none.') : null,
         h('div', { class: 'hint' }, 'Apps: an installed app’s own icon, read from Windows. The key keeps its other icon for PCs without the app.'));
     },
@@ -4311,7 +4336,7 @@ async function pickIcon(current) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot', 'zone'];
 
 /** A key as it can go on another key: without its place, and its plugin actions with ids of
  * their own. */
@@ -4344,11 +4369,11 @@ function pasteKey(i, lookOnly = false) {
 }
 
 /** Empty the key. Over a base with a key there, it stays empty rather than showing that one. */
-function clearKey(i) {
+function clearKey(i, n = curPage()) {
   commit(() => {
     const p = P();
     const base = baseOf(p);
-    putKey(p, i, base && keyHas(keyOf(base, i, curPage())) ? { key: i } : null);
+    putKey(p, i, base && keyHas(keyOf(base, i, n)) ? { key: i } : null, n);
   }, { panel: true });
 }
 
@@ -4366,6 +4391,22 @@ function goToProfile(name, sel) {
   S.sel = sel || { t: 'none' };
   renderAll();
   showPicked();
+}
+
+/** A key was dragged onto key `i` of the page open, maybe from another page of the profile. */
+function dropKey(from, i) {
+  const to = curPage();
+  // The hub may have gone over to another profile meanwhile.
+  if (from.profile !== P().name) return;
+  if (from.page === to) { if (from.i !== i) swapKeys(from.i, i); return; }
+  commit(() => {
+    const p = P();
+    if (baseOf(p)) { keyEnsure(p, from.i, from.page); keyEnsure(p, i, to); }
+    const [a, b] = [ownKey(p, from.i, from.page), ownKey(p, i, to)];
+    putKey(p, from.i, b ? { ...b, key: from.i } : null, from.page);
+    putKey(p, i, a ? { ...a, key: i } : null, to);
+  }, { panel: true });
+  select({ t: 'key', i });
 }
 
 /** Swap two keys (dragging one onto the other); onto an empty key, that's a move. */
@@ -4421,7 +4462,7 @@ function liveField(value, set, zone, setZone) {
     mic: 'The default microphone’s level, dimmed with MIC OFF while it’s muted.',
     timer: 'The countdown a Timer action starts. It says DONE for a minute when the time is up.',
     weather: 'The temperature and sky now at the place set under Settings › General, from Open-Meteo.',
-    cpu_temp: 'Needs LibreHardwareMonitor running with its web server on (Options > Remote Web Server > Run).',
+    cpu_temp: 'Needs LibreHardwareMonitor running with its web server on (Options › Remote Web Server › Run).',
     gpu_temp: 'From LibreHardwareMonitor\u2019s web server, or for an NVIDIA card from its own driver.',
   }[value] || '')];
 }
@@ -4441,9 +4482,9 @@ function zoneField(zone, set) {
 
 /** How a profile's keys are drawn: the config's `style`, its name and what it is. */
 const STYLES = [
-  ['gradient', 'Soft gradient', 'Shaded colours and solid icons.'],
-  ['solid', 'Solid', 'Flat colours and solid icons.'],
-  ['glow', 'Glow', 'Black keys, with icons that shine in the key’s colour.'],
+  ['gradient', 'Soft gradient', 'Shaded colors and solid icons.'],
+  ['solid', 'Solid', 'Flat colors and solid icons.'],
+  ['glow', 'Glow', 'Black keys, with icons that shine in the key’s color.'],
   ['classic', 'Classic', 'Thin icons, as keys were before there were styles.'],
 ];
 /** `style` on profile `p`: classic is no style, unless the profile it's built on has one. */
@@ -4497,11 +4538,11 @@ function keypadPanel() {
       hint('Shows around and between the keys.')),
     section('Key scene',
       imageField({ label: 'Picture across the keys', value: pad.scene, set: (v) => edit((o) => setOrDel(o, 'scene', v)) }),
-      hint('One picture spread over all 15 keys, behind their icons and labels; an animated GIF plays. Keys with a picture or colour of their own keep it. A moving scene keeps the hub busier.')),
+      hint('One picture spread over all 15 keys, behind their icons and labels; an animated GIF plays. Keys with a picture or color of their own keep it. A moving scene keeps the hub busier.')),
     section('Key defaults',
       colorField({ label: 'Key background', value: pad.key_color, inherit: '#000000', tag: 'pad:kc', set: (v, s, t) => edit((o) => setOrDel(o, 'key_color', v), s, t) }),
       colorField({ label: 'Key text', value: pad.text_color, inherit: '#FFFFFF', tag: 'pad:tc', set: (v, s, t) => edit((o) => setOrDel(o, 'text_color', v), s, t) }),
-      hint('For keys that set no colour of their own.')),
+      hint('For keys that set no color of their own.')),
   ];
 }
 
@@ -4565,7 +4606,7 @@ function dialPanel() {
       menu ? [h('div', { style: { height: '10px' } }), menuEditor(menu, (l, structural = true, tag = null) => edit((o) => { o.menu = l; }, structural, tag))] : null),
     dial.plugin || menu ? null : section('Turn', nameField(() => partOf(P(), 'dial'), () => { const p = P(); p.dial ||= {}; return p.dial; }, 'dial:label'), turnEditor({
       id: 'dial', obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
-      labels: ['Clockwise', 'Anticlockwise'], pressMute: true,
+      labels: ['Clockwise', 'Counterclockwise'], pressMute: true,
     })),
     dial.plugin || menu ? null : section('Press', pressEditor({
       tag: 'dial:press', get: () => partOf(P(), 'dial'), set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
@@ -4601,16 +4642,16 @@ function knobPanel(pos) {
     panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
     baseNote(),
     knob.plugin ? plugin : null,
-    knob.plugin ? null : section('Turn', nameField(() => partOf(P(), 'knobs')?.[pos], ensure, `knob:${pos}:label`), turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Anticlockwise'], pressMute: true })),
+    knob.plugin ? null : section('Turn', nameField(() => partOf(P(), 'knobs')?.[pos], ensure, `knob:${pos}:label`), turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Counterclockwise'], pressMute: true })),
     knob.plugin ? null : section('Press', pressEditor({
       tag: `knob:${pos}:press`, get: () => partOf(P(), 'knobs')?.[pos], set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Light',
       colorField({
-        label: 'This knob’s colour', value: knob.color, inherit: l.color || null, tag: `knob:${pos}:color`,
+        label: 'This knob’s color', value: knob.color, inherit: l.color || null, tag: `knob:${pos}:color`,
         set: (v, s, t) => edit((o) => setOrDel(o, 'color', v), s, t),
       }),
-      hint('Over the knob lighting colour. Effect and brightness are under lighting.'),
+      hint('Over the knob lighting color. Effect and brightness are under lighting.'),
       h('button', { class: 'btn small', style: { marginTop: '10px' }, onclick: () => select({ t: 'lighting', m: 'knobs' }) }, icon('light'), ' Knob lighting')),
     moreOptions([
       knob.plugin ? null : section('Hold and press twice', holdEditors({ id: `knob:${pos}`, get: () => partOf(P(), 'knobs')?.[pos], set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
@@ -4673,7 +4714,7 @@ function faderPanel(n) {
   } else if (kind === 'midi') {
     const m = s.midi || {};
     const store = (patch, structural = false) => {
-      const next = { ...m, ...patch };
+      const next = { ...get()?.sets?.midi, ...patch };
       for (const k of Object.keys(next)) if (next[k] === undefined || next[k] === '') delete next[k];
       setSets({ midi: next }, structural, tag);
     };
@@ -4682,7 +4723,7 @@ function faderPanel(n) {
       onchange: (e) => {
         const raw = e.target.value.trim();
         const v = Math.round(Number(raw));
-        if (Number.isNaN(v) || v < min || v > max || (!raw && key === 'cc')) { toast(`Use ${min} to ${max}.`); e.target.value = m[key] ?? ''; return; }
+        if (Number.isNaN(v) || v < min || v > max || (!raw && key === 'cc')) { toast(`Use ${min} to ${max}.`); e.target.value = get()?.sets?.midi?.[key] ?? ''; return; }
         store({ [key]: raw ? v : undefined });
       },
     }));
@@ -4726,10 +4767,10 @@ function faderPanel(n) {
       h('div', { class: 'hint', id: 'fader-now' }, at === undefined ? 'Move the fader to see where it stands.' : `Now at ${at} %`)),
     section('Light',
       colorField({
-        label: 'This fader’s colour', value: f.color, inherit: l.color || null, tag: `fader:${n}:color`,
+        label: 'This fader’s color', value: f.color, inherit: l.color || null, tag: `fader:${n}:color`,
         set: (v, st, t) => edit((o) => setOrDel(o, 'color', v), st, t),
       }),
-      hint('Over the fader lighting colour. Effect and brightness are under lighting.'),
+      hint('Over the fader lighting color. Effect and brightness are under lighting.'),
       h('button', { class: 'btn small', style: { marginTop: '10px' }, onclick: () => select({ t: 'lighting', m: 'sliders' }) }, icon('light'), ' Fader lighting')),
   ];
 }
@@ -4784,12 +4825,12 @@ function lightingPanel() {
       'aria-pressed': String(here.effect === v), onclick: () => edit((o) => { o.effect = v; }),
     }, effectPicture(v), label)));
 
-  const shown = mods.filter((mod) => mods.length === 1 || mod === 'base' || present(mod) || lightAt(S.doc.lighting, mod).effect);
+  const shown = mods.filter((mod) => mods.length === 1 || mod === 'base' || present(mod) || S.doc.lighting?.[mod]);
   const summary = shown.map((mod) => {
     const l = lightFor(p, mod);
     const eff = l.effect ?? (l.color ? 'static' : null);
     const text = eff
-      ? `${EFFECTS.find((e) => e[0] === eff)[1]}${COLOR_EFFECTS.includes(eff) && l.color ? ` ${l.color}` : ''}, brightness ${l.brightness ?? 100}`
+      ? `${tr(EFFECTS.find((e) => e[0] === eff)[1])}${COLOR_EFFECTS.includes(eff) && l.color ? ` ${l.color}` : ''}, brightness ${l.brightness ?? 100}`
       : (l.brightness !== undefined ? `its own effect, brightness ${l.brightness}` : 'its own effect (rainbow out of the box)');
     return h('div', null, h('span', { class: 'led-dot' }, lit(ledLook(l, null), 'round')), h('b', null, LED_MODULES.find(([v]) => v === mod)[1]), ': ', text);
   });
@@ -4805,7 +4846,7 @@ function lightingPanel() {
     renderStage(); renderPanel();
   });
   master.setAttribute('aria-label', tr('Lights'));
-  master.title = tr('A switch over every profile: Dim or Off never changes a profile’s colours or effects. The tray menu and a key (Lights, in the list) can flip it too.');
+  master.title = tr('A switch over every profile: Dim or Off never changes a profile’s colors or effects. The tray menu and a key (Lights, in the list) can flip it too.');
   const bright = section('Brightness',
     levelField({
       label: null, value: here.brightness, def: inherited.brightness ?? 100, tag: `light:${scope}:${m}:bright`,
@@ -4841,12 +4882,12 @@ function lightingPanel() {
           },
         }, `Use these in “${holderOf.name}”${holderOf === p ? '' : ' and the profiles built on it'}`))) : null),
     section('Effect', effects),
-    section('Colour',
+    section('Color',
       colorField({
         label: null, value: here.color, inherit: inherited.color || null, tag: `light:${scope}:${m}:color`,
         set: (v, s, t) => edit((o) => setOrDel(o, 'color', v), s, t),
       }),
-      effEffect && !COLOR_EFFECTS.includes(effEffect) ? hint(`${EFFECTS.find((e) => e[0] === effEffect)[1]} makes its own colours; the colour shows with static, breathing, strobe and spring.`) : null),
+      effEffect && !COLOR_EFFECTS.includes(effEffect) ? hint(`${EFFECTS.find((e) => e[0] === effEffect)[1]} makes its own colors; the color shows with static, breathing, strobe and spring.`) : null),
     bright,
     h('div', { class: 'row light-foot' },
       Object.keys(here).filter((k) => !['base', 'knobs', 'sliders'].includes(k)).length
@@ -4900,7 +4941,7 @@ function profilePanel() {
   const bases = basesFor(p);
   const used = S.doc.profiles.filter((q) => q.base === p.name);
   return [
-    panelHead(p.name, 'Profile'),
+    panelHead(raw(p.name), 'Profile'),
     section('Profile', field('Name', name),
       iconField({
         label: 'Icon', value: p.icon,
@@ -4929,7 +4970,7 @@ function profilePanel() {
         onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v) copyKeysFrom(v); },
       }, h('option', { value: '' }, 'Pick a profile…'),
       S.doc.profiles.filter((q) => q !== p).map((q) => h('option', { value: q.name }, raw(q.name))))),
-      hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
+      hint('This profile’s keys and keypad colors are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     section('In this profile', h('div', { class: 'layers' },
       h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
       h('div', null, h('b', null, 'Dial'), ': ', v.dial?.menu?.length ? 'a menu' : describeAction(v.dial?.press), v.dial?.turn && !v.dial?.menu?.length ? ' · turns' : ''),
@@ -5081,7 +5122,7 @@ function generalPanel() {
     section('Appearance', field('This window', seg(
       [['system', likeSystem()], ['light', 'Light'], ['dark', 'Dark']], theme(),
       (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
-    hint('Settings only: the hub keeps its own colours.'),
+    hint('Settings only: the hub keeps its own colors.'),
     field('Language', h('select', {
       'aria-label': 'Language',
       onchange: (e) => commit((d) => setOrDel(d, 'language', e.target.value === 'system' ? undefined : e.target.value), { panel: true }),
@@ -5160,7 +5201,7 @@ function signInSection(service, onOff, { idLabel, idName, placeholder, page, pag
         S.discordAsked = false;
         toast(`Signed in to ${name}.`);
       } catch (e) {
-        if (current()) toast(`${name}: ${e.message}`);
+        if (current()) toast(`${name}: ${tr(e.message)}`);
       } finally {
         if (current()) { delete S.signing[service]; renderPanel(); }
       }
@@ -5179,7 +5220,7 @@ function signInSection(service, onOff, { idLabel, idName, placeholder, page, pag
       kids.push(h('div', { class: 'row' }, h('div', { class: 'grow' }, who ? `Signed in as ${who}` : 'Signed in'),
         h('button', {
           class: 'btn small', 'aria-label': `Sign out of ${name}`, onclick: () => MH.call(`${service}SignOut`, { client_id: at.client_id || '' })
-            .then(() => { S.who[service] = null; S.discordChannels = null; toast(`Signed out of ${name}.`); renderPanel(); }).catch((e) => toast(`${name}: ${e.message}`)),
+            .then(() => { S.who[service] = null; S.discordChannels = null; toast(`Signed out of ${name}.`); renderPanel(); }).catch((e) => toast(`${name}: ${tr(e.message)}`)),
         }, 'Sign out')));
     } else {
       kids.push(h('div', { class: 'row' },
@@ -5197,7 +5238,7 @@ function loadObsLists(force = false) {
   S.obsAsked = true;
   S.obsIn = {};
   saveWaiting().then(() => MH.call('obsLists', { address: S.doc.obs.address || '' }))
-    .then((r) => { S.obsLists = r; renderPanel(); renderLibrary(); }).catch((e) => { if (force) toast(`OBS: ${e}`); });
+    .then((r) => { S.obsLists = r; renderPanel(); renderLibrary(); if (force) toast('OBS answered. Its scenes and sources are suggested as you type.'); }).catch((e) => { if (force) toast(`OBS: ${tr(e.message)}`); });
 }
 /** The names of what's in a scene, or of a source's filters: none until OBS has answered. */
 function obsInside(what) {
@@ -5233,7 +5274,7 @@ function loadDiscordChannels(force = false) {
   if (!S.doc.discord?.client_id || (S.discordAsked && !force)) return;
   S.discordAsked = true;
   MH.call('discordChannels', { client_id: S.doc.discord.client_id })
-    .then((r) => { S.discordChannels = r; renderPanel(); }).catch((e) => { if (force) toast(`Discord: ${e.message}`); });
+    .then((r) => { S.discordChannels = r; renderPanel(); }).catch((e) => { if (force) toast(`Discord: ${tr(e.message)}`); });
 }
 /** Who is signed in to Twitch or Discord: a name, null for nobody, undefined until it's known. */
 function loadWho(service, force = false) {
@@ -5249,7 +5290,7 @@ function loadHaEntities(force = false) {
   if (!S.doc.home_assistant?.url || (S.haAsked && !force)) return;
   S.haAsked = true;
   saveWaiting().then(() => MH.call('haEntities', { url: S.doc.home_assistant.url }))
-    .then((r) => { S.haEntities = r; renderPanel(); }).catch((e) => { if (force) toast(`Home Assistant: ${e}`); });
+    .then((r) => { S.haEntities = r; renderPanel(); if (force) toast('Home Assistant answered. Its entities are suggested as you type.'); }).catch((e) => { if (force) toast(`Home Assistant: ${tr(e.message)}`); });
 }
 function loadMidiOutputs() {
   if (S.midiAsked) return;
@@ -5265,23 +5306,30 @@ function loadSecrets(force = false) {
 
 /** A password or token field: typed here, sent to MisterHUB's encrypted store, never shown again. */
 function secretField(label, name, placeholder) {
-  const input = h('input', { type: 'password', placeholder: S.secrets?.[name] ? 'Saved; type to replace it' : placeholder, autocomplete: 'off', 'aria-label': label });
+  // What's typed stays until it's saved, however often the page is drawn again.
+  S.typed ||= {};
+  const input = h('input', { type: 'password', value: S.typed[name] || '', oninput: (e) => { S.typed[name] = e.target.value; }, placeholder: S.secrets?.[name] ? 'Saved; type to replace it' : placeholder, autocomplete: 'off', 'aria-label': label });
   const save = async (value) => {
     try {
       await MH.call('secretSet', { name, value });
-      input.value = '';
+      input.value = S.typed[name] = '';
       S.secrets[name] = !!value;
       toast(value ? `${label} saved.` : `${label} forgotten.`);
       renderPanel();
-    } catch (e) { toast(`Couldn’t save it: ${e}`); }
+    } catch (e) { toast(`Couldn’t save it: ${tr(e.message)}`); }
   };
   return [field(label, h('div', { class: 'row' }, h('div', { class: 'grow' }, input),
     h('button', { class: 'btn small', onclick: () => { if (input.value.trim()) save(input.value.trim()); } }, 'Save'),
     S.secrets?.[name] ? h('button', { class: 'btn small', onclick: () => save('') }, 'Forget') : null)), input];
 }
 
+/** Try a connection, with the password or token in the box when one was typed. */
 async function tryConnection(command, args, what) {
-  try { await saveWaiting(); toast(await MH.call(command, args)); } catch (e) { toast(`${what}: ${e}`); }
+  try {
+    await saveWaiting();
+    const said = tr(await MH.call(command, args));
+    toast(args.password || args.token ? [said, tr('Press Save to keep what you typed.')].join(' ') : said);
+  } catch (e) { toast(`${what}: ${tr(e.message)}`); }
 }
 
 function connectionsPanel() {
@@ -5295,14 +5343,14 @@ function connectionsPanel() {
     && !new RegExp(`^${scheme}://(localhost|127\\.|\\[::1\\]|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[^/:]+\\.local\\b|homeassistant\\b)`).test(url);
 
   const obs = S.doc.obs;
-  const [obsPassword] = secretField('Password', 'obs', 'From OBS’s connect info');
+  const [obsPassword, obsInput] = secretField('Password', 'obs', 'From OBS’s connect info');
   const obsKids = [onOff('Use OBS Studio', 'obs', () => ({}))];
   if (obs) {
     obsKids.push(field('Address', h('input', {
       type: 'text', class: 'mono', value: obs.address || '', placeholder: 'ws://127.0.0.1:4455', spellcheck: 'false', 'aria-label': 'OBS address',
       oninput: (e) => commit((d) => setOrDel(d.obs, 'address', e.target.value.trim() || undefined), { panel: false, tag: 'obs:address' }),
     })), obsPassword,
-    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => tryConnection('obsTest', { address: obs.address || '' }, 'OBS') }, 'Test'),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => tryConnection('obsTest', { address: obs.address || '', password: obsInput.value.trim() || null }, 'OBS') }, 'Test'),
       h('button', { class: 'btn small', onclick: () => loadObsLists(true) }, 'Fetch scenes')));
     if (plainRemote(obs.address, 'ws')) {
       obsKids.push(hint('This address isn’t on your home network and isn’t wss://, so the password would cross the internet unencrypted. OBS doesn’t encrypt by itself: reach it through a TLS proxy and use wss://.', true));
@@ -5330,7 +5378,7 @@ function connectionsPanel() {
   const midiSel = h('select', { 'aria-label': 'MIDI output to test' }, (outs || []).map((o) => h('option', { value: o }, o)));
   const midiKids = [
     outs?.length ? field('MIDI outputs on this PC', h('div', { class: 'row' }, h('div', { class: 'grow' }, midiSel),
-      h('button', { class: 'btn small', onclick: () => MH.call('midiTest', { device: midiSel.value }).then(() => toast('Played middle C.')).catch((e) => toast(`MIDI: ${e}`)) }, 'Play a note')))
+      h('button', { class: 'btn small', onclick: () => MH.call('midiTest', { device: midiSel.value }).then(() => toast('Played middle C.')).catch((e) => toast(`MIDI: ${tr(e.message)}`)) }, 'Play a note')))
       : hint(outs ? 'This PC has no MIDI outputs.' : 'Looking for MIDI outputs…'),
     hint('Keys and knobs can send notes, control changes and program changes. To reach a music app, install a virtual port such as loopMIDI, send to it, and pick it as an input in the app.'),
   ];
@@ -5460,7 +5508,7 @@ function advancedPanel() {
       hint('Saving keeps the comments in the file. The previous version is kept as config.toml.bak.')),
   ];
 }
-/** Who makes MisterHUB, its licence, where to ask for help, and a way to give when there is one. */
+/** Who makes MisterHUB, its license, where to ask for help, and a way to give when there is one. */
 function aboutPanel() {
   const link = (name, label, primary) => h('button', {
     class: `btn small${primary ? ' primary' : ''}`, onclick: () => MH.call('openLink', { name }).catch((e) => toast(e.message)),
@@ -5478,9 +5526,9 @@ function aboutPanel() {
     section('Help and ideas',
       hint('Questions, problems and ideas are welcome on GitHub.'),
       h('div', { class: 'row', style: { marginTop: '10px' } }, link('issues', 'Report a problem'), link('project', 'Project page'))),
-    section('Licence',
-      hint('Free and open source: use, change and share it under the MIT licence or the Apache License 2.0, whichever you prefer.'),
-      h('div', { class: 'row', style: { marginTop: '10px' } }, link('license', 'Licence'),
+    section('License',
+      hint('Free and open source: use, change and share it under the MIT license or the Apache License 2.0, whichever you prefer.'),
+      h('div', { class: 'row', style: { marginTop: '10px' } }, link('license', 'License'),
         S.notices ? h('button', { class: 'btn small', onclick: () => MH.call('openNotices').catch((e) => toast(e.message)) }, 'Third-party notices') : null)),
     section('Thanks',
       hint('HubDeck checked the module slots on real hardware and inspired many features. Icons are Tabler Icons.')),
@@ -5592,7 +5640,7 @@ function statusSection() {
       field('Effect', h('select', { 'aria-label': `Status light ${j + 1}: effect`, onchange: (e) => at((o) => setOrDel(o, 'effect', e.target.value === 'static' ? undefined : e.target.value)) },
         EFFECTS.map(([v, label]) => h('option', { value: v, selected: v === (s.effect || 'static') }, label)))),
       colorField({
-        label: 'Colour', value: s.color, inherit: '#FFFFFF', tag: `status${j}:color`,
+        label: 'Color', value: s.color, inherit: '#FFFFFF', tag: `status${j}:color`,
         set: (v, structural, tag) => at((o) => setOrDel(o, 'color', v), structural, tag),
       }),
       field('Brightness', seg([['profile', 'As the profile'], ['fixed', 'Set'], ['volume', 'Volume'], ['mic', 'Mic level']], bmode,
@@ -5708,7 +5756,7 @@ function pluginsPanel() {
       missing.length ? h('button', { class: 'btn small', onclick: () => importProfiles('pluginProfiles', { uuid: p.uuid }) }, missing.length === 1 ? 'Add its profile' : 'Add its profiles') : null];
   };
   const kids = [panelHead('Plugins', 'Stream Deck plugins for keys, the dial and the knobs')];
-  if (!L.service) kids.push(hint('MisterHUB isn’t running, so plugins don’t run either. They start with it.', true));
+  if (!L.service) kids.push(h('div', { class: 'notice first', role: 'status' }, 'MisterHUB isn’t running, so plugins don’t run either. They start with it.'));
   const nodeBtn = h('button', { class: 'btn small' }, 'Get Node.js');
   nodeBtn.onclick = () => getNode(nodeBtn);
   kids.push(section('Installed',
@@ -5764,6 +5812,9 @@ function setBase(name) {
 }
 
 function renameProfile(from, to) {
+  // Its page stays open, and the hub, which knows it by its old name, is asked for it again.
+  if (S.pageOf?.[from]) S.pageOf[to] = S.pageOf[from];
+  if (S.wantOnHub === from || S.onHub === from) S.wantOnHub = to;
   commit((d) => {
     d.profiles[S.p].name = to;
     if (d.profile === from) d.profile = to;
@@ -5849,18 +5900,16 @@ function addWithBases(profile, bases) {
 /** Profiles others shared, in the gallery on GitHub: pick one, see what it does, add it. Apps
  * and games are listed apart; `kind` picks which shows first. */
 async function browseGallery(kind = 'app') {
-  let list;
-  try {
-    list = await MH.call('galleryList');
-  } catch (e) {
-    await modal({ title: 'Couldn’t open the gallery', text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
-    return;
-  }
-  await iconList();
-  // The installed apps first, so each card shows its app's own icon from the start.
-  if (!Array.isArray(S.apps)) {
-    await MH.call('installedApps').then((l) => { if (Array.isArray(l)) S.apps = l; }).catch(() => {});
-  }
+  const list = await fetched('Profile gallery', 'Couldn’t open the gallery', async () => {
+    const got = await MH.call('galleryList');
+    await iconList();
+    // The installed apps first, so each card shows its app's own icon from the start.
+    if (!Array.isArray(S.apps)) {
+      await MH.call('installedApps').then((l) => { if (Array.isArray(l)) S.apps = l; }).catch(() => {});
+    }
+    return got;
+  });
+  if (!list) return;
   loadApps();
   const groups = [...new Set(list.map((e) => e.group || 'More'))];
   // A gallery from before apps and games were apart lists everything as an app.
@@ -5873,7 +5922,7 @@ async function browseGallery(kind = 'app') {
     buttons: [{ label: 'Close', value: null }],
     body: (done) => {
       const box = h('div', { class: 'gallery-list' });
-      const tabs = h('div', { class: 'lib-tabs', role: 'tablist' });
+      const tabs = h('div', { class: 'seg gallery-tabs', role: 'tablist' });
       const search = h('input', {
         type: 'search', class: 'lib-search', 'aria-label': 'Search the gallery',
         oninput: (ev) => { q = ev.target.value; draw(); },
@@ -5886,7 +5935,7 @@ async function browseGallery(kind = 'app') {
         keepFocus(tabs, () => tabs.replaceChildren(...[['app', 'Apps'], ['game', 'Games']].map(([k, label]) => h('button', {
           class: k === kind ? 'on' : '', role: 'tab', 'aria-selected': String(k === kind),
           onclick: () => { if (k !== kind) { kind = k; box.scrollTop = 0; draw(); } },
-        }, label, h('span', { class: 'n' }, count(k))))));
+        }, label, ' ', h('span', { class: 'n' }, count(k))))));
         oneStop(tabs);
         search.placeholder = tr(kind === 'game' ? `Search ${count(kind)} games` : `Search ${count(kind)} apps`);
         const words = q.trim().toLowerCase();
@@ -5916,13 +5965,8 @@ async function browseGallery(kind = 'app') {
 
 /** One gallery profile: its keys, what it does besides pressing keys, and Add. */
 async function galleryProfile(entry) {
-  let got;
-  try {
-    got = await MH.call('galleryGet', { id: entry.id });
-  } catch (e) {
-    await modal({ title: `Couldn’t get “${entry.title}”`, text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
-    return;
-  }
+  const got = await fetched(`Add “${entry.title}”?`, `Couldn’t get “${entry.title}”`, () => MH.call('galleryGet', { id: entry.id }));
+  if (!got) return;
   // Built on Base: MisterHUB has that one built in.
   let bases = got.bases || [];
   const last = bases.length ? bases[bases.length - 1] : got.profile;
@@ -6084,12 +6128,22 @@ function hideMenu(back = true) {
 }
 document.addEventListener('mousedown', (e) => { if (!$('#menu').contains(e.target)) hideMenu(false); });
 
-function modal({ title, text, list, buttons, input, body, wide }) {
+/** The dialog that's open: `close` puts it away as its first button would, and `must` says it's
+ * a question about losing work, which has to be answered. */
+let dialog = null;
+
+function modal({ title, text, list, buttons, input, body, wide, must = false }) {
+  // One at a time: the one before it is taken as given up on.
+  dialog?.close();
   return new Promise((resolve) => {
     const back = $('#modal');
     let field = null;
     const refocus = focusBack();
+    let open = true;
     const done = (v) => {
+      if (!open) return;
+      open = false;
+      dialog = null;
       back.hidden = true;
       back.replaceChildren();
       document.removeEventListener('keydown', onKey, true);
@@ -6101,6 +6155,7 @@ function modal({ title, text, list, buttons, input, body, wide }) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(buttons[0].value); }
       if (e.key === 'Enter' && field && e.target === field) { e.preventDefault(); e.stopPropagation(); done(field.value); }
     };
+    dialog = { close: () => done(buttons[0].value), must };
     if (input) field = h('input', { type: 'text', value: input.value, 'aria-label': input.label });
     back.replaceChildren(h('div', { class: `modal${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('h2', null, title),
@@ -6118,6 +6173,30 @@ function modal({ title, text, list, buttons, input, body, wide }) {
     (field || back.querySelector('.btn.primary') || back.querySelector('.btn'))?.focus();
     field?.select();
   });
+}
+
+/** What `ask` gets, which may take a while: a dialog says so meanwhile. When it goes wrong it
+ * says why and offers to try again. Null when the person gave up on it, or went on to something
+ * else. */
+async function fetched(title, failed, ask) {
+  for (;;) {
+    const asked = ask().then((got) => ({ got }), (e) => ({ why: String(e.message || e) }));
+    // What comes at once needs no dialog.
+    let r = await Promise.race([asked, new Promise((go) => { setTimeout(go, 150); })]);
+    if (!$('#modal').hidden) return null;
+    if (!r) {
+      let close;
+      const left = modal({
+        title, body: (done) => { close = done; return h('p', { class: 'loading', role: 'status' }, 'Loading…'); }, buttons: [{ label: 'Cancel', value: 'left' }],
+      });
+      r = await Promise.race([asked, left]);
+      if (r === 'left') return null;
+      close();
+    }
+    if (!r.why) return r.got;
+    const again = await modal({ title: failed, text: r.why, buttons: [{ label: 'Close', value: false }, { label: 'Try again', value: true, kind: 'primary' }] });
+    if (!again) return null;
+  }
 }
 
 const askText = (title, label, value) => modal({
@@ -6206,6 +6285,9 @@ function stopRecording(combo = null) {
   if (combo) r.done(combo); else r.input.value = r.before;
 }
 
+// A drag is over by the next press, also one whose key went away with its page.
+document.addEventListener('pointerdown', () => { S.drag = null; }, true);
+
 window.addEventListener('keydown', (e) => {
   if (S.recording) {
     e.preventDefault();
@@ -6258,29 +6340,57 @@ window.addEventListener('keydown', (e) => {
 function problems() {
   const out = [];
   const names = new Set();
-  S.doc.profiles.forEach((p) => {
-    if (!p.name?.trim()) out.push('A profile has no name.');
-    else if (names.has(p.name)) out.push(`Two profiles are called “${p.name}”.`);
+  S.doc.profiles.forEach((p, n) => {
+    const on = (sel, page = null) => ({ p: n, page, sel });
+    if (!p.name?.trim()) out.push({ text: tr('A profile has no name.'), at: on({ t: 'profile' }) });
+    else if (names.has(p.name)) out.push({ text: tr(`Two profiles are called “${p.name}”.`), at: on({ t: 'profile' }) });
     names.add(p.name);
-    const where = (what) => `${p.name}, ${what}`;
-    const checkTurn = (t, what) => {
-      if (t && isSplit(t) && (!prune(t.clockwise) || !prune(t.anticlockwise))) {
-        out.push(`${where(what)}: set an action for both directions, or choose “Same action both ways”.`);
+    /** Look through `o`, one key or control, called `what` and found at `at`. */
+    const check = (o, what, at) => {
+      const say = (text) => out.push({ text: `${[p.name, ...what].filter(Boolean).map((x) => tr(x)).join(', ')}: ${tr(text)}`, at });
+      if (o?.turn && isSplit(o.turn) && !(o.menu?.length) && (!prune(o.turn.clockwise) || !prune(o.turn.anticlockwise))) {
+        say('Set an action for both directions, or choose “Same action both ways”.');
       }
+      walk(o, (x) => {
+        for (const k of ['keys', 'game_keys']) if (typeof x[k] === 'string' && x[k] && comboProblem(x[k])) say(comboProblem(x[k]));
+        if (x.app_volume && typeof x.app_volume === 'object' && x.app_volume.app && !normalApp(x.app_volume.app)) {
+          say(`“${x.app_volume.app}” is not a program name; use one like spotify.`);
+        }
+      });
     };
-    if (!p.dial?.menu?.length) checkTurn(p.dial?.turn, 'dial');
-    for (const [k, v] of Object.entries(p.knobs || {})) checkTurn(v.turn, KNOBS[k] || k);
-    for (const [k, v] of Object.entries(p.wheels || {})) checkTurn(v.turn, WHEELS[k] || k);
-    walk(p, (o) => {
-      if (typeof o.keys === 'string' && o.keys && comboProblem(o.keys)) out.push(`${p.name}: ${comboProblem(o.keys)}`);
-      if (typeof o.game_keys === 'string' && o.game_keys && comboProblem(o.game_keys)) out.push(`${p.name}: ${comboProblem(o.game_keys)}`);
-      if (o.app_volume && typeof o.app_volume === 'object' && o.app_volume.app && !normalApp(o.app_volume.app)) {
-        out.push(`${p.name}: “${o.app_volume.app}” is not a program name; use one like spotify.`);
+    for (let page = 0; page < pageCount(p); page++) {
+      for (const k of pageKeys(p, page) || []) {
+        check(k, [pageCount(p) > 1 && `page ${page + 1}`, `key ${k.key + 1}`], on({ t: 'key', i: k.key }, page));
       }
-    });
+    }
+    if (p.dial) check(p.dial, ['dial'], on({ t: 'dial' }));
+    for (const [k, v] of Object.entries(p.knobs || {})) check(v, [KNOBS[k] || k], on({ t: 'knob', pos: k }));
+    for (const [k, v] of Object.entries(p.wheels || {})) check(v, [WHEELS[k] || k], on({ t: 'wheel', side: k }));
   });
-  if (S.doc.screensaver?.show === 'picture' && !S.doc.screensaver.image) out.push('Screensaver: choose a picture.');
+  if (S.doc.screensaver?.show === 'picture' && !S.doc.screensaver.image) out.push({ text: tr('Screensaver: choose a picture.'), at: { sel: { t: 'general' } } });
   return out;
+}
+
+/** Open the control a problem is about. */
+function goToProblem(problem) {
+  if (!problem) return;
+  const { p, page, sel } = problem.at;
+  if (p !== undefined) { S.p = p; S.hubProfile = null; }
+  if (page != null) setCurPage(page);
+  select(sel);
+  renderAll();
+  if (p !== undefined) showPicked();
+}
+
+/** Mark what stops the changes from being saved, on the picture of the hub. */
+function markProblems() {
+  if (!S.saveFailed) return;
+  for (const { at } of problems()) {
+    if (at.p !== S.p) continue;
+    const { t, i, pos, side } = at.sel;
+    if (t === 'key' && at.page !== curPage()) document.querySelectorAll('.page-tabs [role=tab]')[at.page]?.classList.add('wrong');
+    else document.querySelector(t === 'key' ? `.board [data-key="${i}"]` : `.board [data-ctl="${t}${pos || side ? `:${pos || side}` : ''}"]`)?.classList.add('wrong');
+  }
 }
 
 /** Save the config. `auto` is a save on its own after a change: it says so quietly. */
@@ -6289,9 +6399,14 @@ async function save(force = false, auto = false) {
   clearTimeout(S.autoTimer);
   S.autoTimer = null;
   // What stops it is said across the top, and Save stays up to try again with.
-  const notSaved = (why) => { if (why) banner(why); S.saveFailed = true; renderTop(); return false; };
-  const errs = problems();
-  if (errs.length) return notSaved(`Not saved yet:\n${errs.slice(0, 5).join('\n')}`);
+  const notSaved = (why, actions = null) => { if (why) banner(why, 'error', actions); S.saveFailed = why ? tr(why) : true; renderTop(); return false; };
+  const wrong = problems();
+  if (wrong.length) {
+    S.saveFailed = true;
+    renderStage(); // marks them there
+    return notSaved(`${tr('Not saved yet:')}\n${wrong.slice(0, 5).map((w) => w.text).join('\n')}`,
+      [{ label: 'Show it', onclick: () => goToProblem(problems()[0]) }]);
+  }
   const cfg = finalDoc();
   let r;
   try {
@@ -6301,7 +6416,7 @@ async function save(force = false, auto = false) {
   }
   if (r.conflict) {
     const v = await modal({
-      title: 'config.toml changed',
+      title: 'config.toml changed', must: true,
       text: 'The file was changed outside this window since it was opened.\nOverwrite it with your changes here, or reload it and lose them?',
       buttons: [{ label: 'Cancel', value: null }, { label: 'Reload from file', value: 'reload' }, { label: 'Overwrite', value: 'force', kind: 'primary' }],
     });
@@ -6338,13 +6453,16 @@ async function reloadFromFile() {
 }
 
 async function requestClose() {
-  if (!$('#modal').hidden) return;
+  if (dialog?.must) { toast('Answer this first: it’s about changes that aren’t saved.'); return; }
+  // Any other dialog goes with the window.
+  dialog?.close();
   // A change still waiting to be saved on its own is saved now.
   if (dirty() && !problems().length && await save(false, true)) { MH.send('close'); return; }
+  if (dialog) return;
   if (!dirty()) { MH.send('close'); return; }
   const v = await modal({
-    title: 'Close without your last changes?',
-    text: 'Some changes can’t be saved until what’s marked is fixed.',
+    title: 'Close without your last changes?', must: true,
+    text: problems().length ? 'Some changes can’t be saved until what’s marked is fixed.' : S.saveFailed && S.saveFailed !== true ? S.saveFailed : 'Your last changes aren’t saved.',
     buttons: [{ label: 'Keep editing', value: null, kind: 'primary' }, { label: 'Close without them', value: 'discard' }],
   });
   if (v === 'discard') MH.send('close');
@@ -6358,6 +6476,8 @@ function renderAll() {
 }
 
 function renderFatal(message) {
+  document.body.classList.remove('sheet', 'lights');
+  if (STAGE.parentElement !== $('.main')) $('.main').prepend(STAGE);
   $('#profiles').replaceChildren();
   $('#stage').replaceChildren(h('div', { class: 'fatal' },
     h('h2', null, 'config.toml can’t be read'),
@@ -6391,10 +6511,12 @@ async function load() {
   S.defaultConfig = r.defaultConfig !== false;
   S.systemLanguage = r.systemLanguage || 'en';
   S.languages = r.languages || [];
-  if (r.syntaxError) { S.doc = null; renderFatal(r.syntaxError); return; }
+  if (r.syntaxError) { S.doc = null; await syncLanguage(); renderFatal(r.syntaxError); return; }
   S.doc = r.config || {};
   if (!Array.isArray(S.doc.profiles) || !S.doc.profiles.length) S.doc.profiles = [{ name: 'Default' }];
   S.saved = JSON.stringify(finalDoc());
+  // Before anything is said: the news at the top is written once.
+  await syncLanguage();
   S.savedNote = '';
   S.saveFailed = false;
   S.undo = [];
@@ -6411,7 +6533,6 @@ async function load() {
   MH.call('notice').then((t) => { if (t) tiltBanner(t); }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   loadApps();
-  await syncLanguage();
   renderAll();
 }
 
@@ -6446,7 +6567,7 @@ async function pollDevices() {
 /** The first-run tour: where things are, one at a time. `at` finds what a step points to; a step
  * without it (or whose target isn't on the page) sits in the middle. */
 const TOUR = [
-  { title: 'Welcome to MisterHUB', text: 'A quick look round, in seven steps. Skip it if you like: it’s under Settings › General whenever you want it again.' },
+  { title: 'Welcome to MisterHUB', text: 'A quick look around, in seven steps. Skip it if you like: it’s under Settings › General whenever you want it again.' },
   { at: () => $('#stage'), title: 'Your hub', text: 'This is your MasterHUB, as it’s set up now. Click a key, a knob, a scroll wheel or the dial to change what it does.' },
   { at: () => $('#side'), title: 'Actions and apps', text: 'Drag an action or an app onto a key, a knob or the dial. Search finds them by name; the pencil hides the ones you don’t use.' },
   { at: () => $('#side'), title: 'The selected control', text: 'Click a key, a knob or the dial and its settings open here, with the actions one tab away. Drag the edge to make this wider.' },

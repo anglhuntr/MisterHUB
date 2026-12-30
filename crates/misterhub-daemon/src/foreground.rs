@@ -396,6 +396,33 @@ pub fn is_running(exe: &str) -> bool {
     in_list(|_, name| name.eq_ignore_ascii_case(exe)).is_some()
 }
 
+/// Whether a program with file name `exe` that runs now was already running at `when` (a time as
+/// Windows' files and registry have it). One that won't say since when it runs counts.
+pub fn ran_at(exe: &str, when: u64) -> bool {
+    in_list(|pid, name| {
+        name.eq_ignore_ascii_case(exe)
+            && started(pid).is_none_or(|t| t <= when.saturating_add(CLOCK_SLACK))
+    })
+    .is_some()
+}
+
+/// How far the clock may have been put back since a program started: 10 s, in 100 ns.
+const CLOCK_SLACK: u64 = 10 * 10_000_000;
+
+/// When the program `pid` started.
+fn started(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let got = GetProcessTimes(p, &mut made, &mut ended, &mut kernel, &mut user);
+        let _ = CloseHandle(p);
+        got.ok()?;
+    }
+    Some(u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime))
+}
+
 /// The file name of the first running program that `wanted` (its pid and file name) picks.
 fn in_list(wanted: impl Fn(u32, &str) -> bool) -> Option<String> {
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -451,6 +478,11 @@ mod tests {
         assert_eq!(exe_from_list(me).unwrap(), opened);
         assert!(is_running(&opened.to_uppercase()));
         assert!(!is_running("no such program.exe"));
+        // This program runs since a moment ago, not since 2001.
+        assert!(ran_at(&opened, u64::MAX));
+        let year_2001 = 126_227_808_000_000_000;
+        assert!(!ran_at(&opened, year_2001));
+        assert!(!ran_at("no such program.exe", u64::MAX));
         assert!(exe_from_list(0).is_none());
     }
 
