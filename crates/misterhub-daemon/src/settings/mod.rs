@@ -315,7 +315,7 @@ impl State {
         }
         let result = match cmd {
             "load" => self.load(),
-            "notice" => Ok(json!(live::notice())),
+            "said" => Ok(json!(live::said())),
             "theme" => {
                 let choice = ThemeChoice::in_text(&format!("theme = {}", args["theme"]));
                 window.set_theme(window_theme(choice));
@@ -364,6 +364,7 @@ impl State {
             "devices" => Ok(devices()),
             "getLights" => Ok(json!(crate::state::lights().name())),
             "setLights" => set_lights(&args["mode"]),
+            "pin" => pin(args["on"] == true),
             "timeZones" => Ok(Json::Array(
                 crate::live::zones()
                     .into_iter()
@@ -1396,6 +1397,13 @@ fn obs_address(address: &Json) -> &str {
         .map(str::trim)
         .filter(|a| !a.is_empty())
         .unwrap_or(crate::obs::DEFAULT_ADDRESS)
+}
+
+/// Keep the hub on its profile, or let it follow apps again: only a running MisterHUB can.
+fn pin(on: bool) -> anyhow::Result<Json> {
+    let heard = live::request(&json!({ "t": "pin", "on": on }));
+    anyhow::ensure!(heard, "MisterHUB isn’t running");
+    Ok(Json::Null)
 }
 
 /// Flip the lights switch: kept in the state file, and told to a running MisterHUB at once

@@ -17,6 +17,7 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{HandshakeError, Message, WebSocket};
 
 use crate::config::{ObsDo, ObsVerb};
+use crate::trouble;
 use crate::{log, secrets};
 
 pub const DEFAULT_ADDRESS: &str = "ws://127.0.0.1:4455";
@@ -362,10 +363,13 @@ fn run(rx: Receiver<Cmd>) {
                                 Cmd::Ask(_, _, tx) => {
                                     let _ = tx.send(Err(anyhow!("{e:#}")));
                                 }
-                                Cmd::Do(_) | Cmd::Send(..) if !said_down => {
-                                    log!("OBS: {e:#}")
+                                Cmd::Do(_) | Cmd::Send(..) => {
+                                    trouble::tell(trouble::OBS, format!("{e:#}"));
+                                    if !said_down {
+                                        log!("OBS: {e:#}");
+                                    }
                                 }
-                                _ => {}
+                                Cmd::Address(_) => {}
                             }
                         }
                         said_down = true;
@@ -767,7 +771,10 @@ impl Conn {
                 After::Reply(tx) => {
                     let _ = tx.send(Err(anyhow!(comment.to_owned())));
                 }
-                a if a.matters() => log!("OBS {kind}: {comment}"),
+                a if a.matters() => {
+                    log!("OBS {kind}: {comment}");
+                    trouble::tell(trouble::OBS, comment);
+                }
                 // It isn't there (any more).
                 After::Mute(name) => {
                     seen().on.remove(&Thing::Mute(name));

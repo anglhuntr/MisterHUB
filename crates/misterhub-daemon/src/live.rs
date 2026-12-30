@@ -1,4 +1,5 @@
-//! Live readings for keys and the dial: the time, CPU, memory and GPU load, and what's playing.
+//! Live readings for keys and the dial: the time, CPU, memory, GPU and disk load, the network, the
+//! battery, and what's playing.
 //!
 //! A background thread takes them twice a second, so a slow answer (the GPU counters) never holds
 //! up the deck. What's playing is asked on a thread of its own, as the app that's playing answers
@@ -38,11 +39,63 @@ pub struct Snapshot {
     pub cpu_was: Vec<u8>,
     pub ram_was: Vec<u8>,
     pub gpu_was: Vec<u8>,
+    /// How busy the busiest drive is.
+    pub disk: Option<u8>,
+    pub disk_was: Vec<u8>,
+    /// Bytes a second, in and out, over the busiest network adapter.
+    pub net: Option<(u64, u64)>,
+    pub battery: Option<Battery>,
     pub media: Option<Playing>,
+}
+
+/// The computer's own battery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    /// 0..=100.
+    pub level: u8,
+    /// Plugged in.
+    pub charging: bool,
 }
 
 /// How many readings of a load are kept, for its graph.
 pub const HISTORY: usize = 40;
+
+/// How many readings of a load say whether it's over a level: a moment's peak isn't.
+const LATELY: usize = 5;
+
+/// Whether a load, going by its last readings, has been over `level` lately.
+pub fn over(was: &[u8], level: u8) -> bool {
+    let Some(at) = was.len().checked_sub(LATELY) else {
+        return false;
+    };
+    let sum: usize = was[at..].iter().map(|&v| usize::from(v)).sum();
+    sum > LATELY * usize::from(level)
+}
+
+/// Bytes a second as a number of at most four characters and its unit, e.g. `12.4` and `MB/s`.
+pub fn rate(bytes: u64) -> (String, &'static str) {
+    let mut v = bytes as f64 / 1000.0;
+    let mut unit = "KB/s";
+    for bigger in ["MB/s", "GB/s"] {
+        // 999.5 would be written as 1000.
+        if v < 999.5 {
+            break;
+        }
+        v /= 1000.0;
+        unit = bigger;
+    }
+    let text = if unit == "KB/s" || v >= 99.95 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    };
+    (text, unit)
+}
+
+/// The minute of the day it is here.
+pub fn minute() -> u16 {
+    sys::minute()
+}
 
 /// Add `now` to the readings of a load; one that stopped being read starts over.
 fn remember(was: &mut Vec<u8>, now: Option<u8>) {
@@ -73,6 +126,8 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 const WANT_GPU: u8 = 1;
 const WANT_MEDIA: u8 = 2;
+const WANT_NET: u8 = 4;
+const WANT_DISK: u8 = 8;
 
 /// The background sampler. Dropping it stops the thread.
 pub struct Sampler {
@@ -125,14 +180,16 @@ impl Sampler {
         sampler
     }
 
-    /// Which readings are on show. The GPU counters and the media session are only asked for
-    /// while something shows them.
+    /// Which readings are on show. The performance counters and the media session are only asked
+    /// for while something shows them.
     pub fn want(&self, shown: impl IntoIterator<Item = Live>) {
         let mut bits = 0;
         for l in shown {
             bits |= match l {
                 Live::Gpu => WANT_GPU,
                 Live::NowPlaying => WANT_MEDIA,
+                Live::NetDown | Live::NetUp => WANT_NET,
+                Live::Disk => WANT_DISK,
                 _ => 0,
             };
         }
@@ -205,6 +262,8 @@ fn run(
     join_com();
     let mut cpu = sys::CpuLoad::default();
     let mut gpu: Option<sys::GpuLoad> = None;
+    let mut net: Option<sys::Network> = None;
+    let mut disk: Option<sys::DiskLoad> = None;
     let mut snap = Snapshot::default();
     // Soon after start-up the clock may read less than 10 s, and subtracting would panic.
     let mut last_slow = Instant::now()
@@ -223,6 +282,20 @@ fn run(
                 gpu = None;
                 None
             };
+            snap.net = if w & WANT_NET != 0 {
+                net.get_or_insert_with(sys::Network::open).sample()
+            } else {
+                net = None;
+                None
+            };
+            snap.disk = if w & WANT_DISK != 0 {
+                disk.get_or_insert_with(sys::DiskLoad::open).sample()
+            } else {
+                disk = None;
+                None
+            };
+            snap.battery = sys::battery();
+            remember(&mut snap.disk_was, snap.disk);
             remember(&mut snap.cpu_was, snap.cpu);
             remember(&mut snap.ram_was, snap.ram);
             remember(&mut snap.gpu_was, snap.gpu);
@@ -272,6 +345,7 @@ pub fn seek(secs: i32) {
                         && let Err(e) = sys::seek(secs)
                     {
                         log!("seek: {e:#}");
+                        crate::trouble::tell(crate::trouble::SEEK, format!("{e:#}"));
                     }
                 }
             });
@@ -297,7 +371,7 @@ fn whole_jump(waiting: impl Iterator<Item = (i32, Instant)>, now: Instant) -> i3
 /// are Windows-only for now.
 #[cfg(unix)]
 mod unix {
-    use super::Playing;
+    use super::{Battery, Playing};
 
     /// Use the system's language and formats for times rather than C's: set once, before
     /// anything reads them.
@@ -388,6 +462,125 @@ mod unix {
         None
     }
 
+    pub fn minute() -> u16 {
+        // SAFETY: time and localtime_r only write to what they're given.
+        let tm = unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&now, &mut tm);
+            tm
+        };
+        (tm.tm_hour * 60 + tm.tm_min).clamp(0, 24 * 60 - 1) as u16
+    }
+
+    /// The first battery /sys knows (none on macOS, which has no /sys).
+    pub fn battery() -> Option<Battery> {
+        let all = std::fs::read_dir("/sys/class/power_supply").ok()?;
+        all.flatten().find_map(|e| {
+            let read = |what: &str| {
+                let text = std::fs::read_to_string(e.path().join(what)).ok()?;
+                Some(text.trim().to_owned())
+            };
+            // A mouse's or a headset's own battery is one of the "Device" scope.
+            if read("type")? != "Battery" || read("scope").as_deref() == Some("Device") {
+                return None;
+            }
+            Some(Battery {
+                level: read("capacity")?.parse::<u8>().ok()?.min(100),
+                charging: read("status")? != "Discharging",
+            })
+        })
+    }
+
+    /// How a counter that only goes up went since the last look, a second.
+    #[derive(Default)]
+    struct Went(
+        Option<(
+            std::time::Instant,
+            std::collections::HashMap<String, Vec<u64>>,
+        )>,
+    );
+
+    impl Went {
+        /// For each name, how far each of its counts went a second.
+        fn since(
+            &mut self,
+            now: std::collections::HashMap<String, Vec<u64>>,
+        ) -> Option<Vec<Vec<f64>>> {
+            let at = std::time::Instant::now();
+            let (then, was) = self.0.replace((at, now.clone()))?;
+            let secs = at.duration_since(then).as_secs_f64().max(0.001);
+            Some(
+                now.iter()
+                    .filter_map(|(name, now)| {
+                        let was = was.get(name)?;
+                        let went = now.iter().zip(was);
+                        Some(
+                            went.map(|(n, w)| n.saturating_sub(*w) as f64 / secs)
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    /// What goes over the busiest network adapter, from /proc/net/dev.
+    #[derive(Default)]
+    pub struct Network(Went);
+
+    impl Network {
+        pub fn open() -> Self {
+            Self::default()
+        }
+
+        pub fn sample(&mut self) -> Option<(u64, u64)> {
+            let text = std::fs::read_to_string("/proc/net/dev").ok()?;
+            let now = text
+                .lines()
+                .filter_map(|l| {
+                    let (name, counts) = l.split_once(':')?;
+                    let counts: Vec<u64> = counts
+                        .split_whitespace()
+                        .filter_map(|c| c.parse().ok())
+                        .collect();
+                    let name = name.trim();
+                    (name != "lo")
+                        .then(|| Some((name.to_owned(), vec![*counts.first()?, *counts.get(8)?])))?
+                })
+                .collect();
+            let went = self.0.since(now)?;
+            let most = |i: usize| went.iter().map(|w| w[i]).fold(0.0, f64::max) as u64;
+            Some((most(0), most(1)))
+        }
+    }
+
+    /// How busy the busiest drive is, from /sys/block.
+    #[derive(Default)]
+    pub struct DiskLoad(Went);
+
+    impl DiskLoad {
+        pub fn open() -> Self {
+            Self::default()
+        }
+
+        pub fn sample(&mut self) -> Option<u8> {
+            let now = std::fs::read_dir("/sys/block")
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+                    // Milliseconds spent on reading and writing.
+                    let busy = stat.split_whitespace().nth(9)?.parse().ok()?;
+                    Some((e.file_name().to_string_lossy().into_owned(), vec![busy]))
+                })
+                .collect();
+            let went = self.0.since(now)?;
+            let most = went.iter().map(|w| w[0]).fold(0.0, f64::max);
+            Some((most / 10.0).round().clamp(0.0, 100.0) as u8)
+        }
+    }
+
     /// Share of CPU time that wasn't idle since the last sample, from /proc/stat.
     #[derive(Default)]
     pub struct CpuLoad {
@@ -466,7 +659,8 @@ mod win {
         PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
         PdhOpenQueryW,
     };
-    use windows::Win32::System::SystemInformation::GetSystemTime;
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     use windows::Win32::System::Threading::GetSystemTimes;
     use windows::Win32::System::Time::{
@@ -475,7 +669,7 @@ mod win {
     };
     use windows::core::{PCWSTR, w};
 
-    use super::Playing;
+    use super::{Battery, Playing};
 
     /// (time, weekday, day, month and day), in the user's own formats.
     pub fn clock() -> (String, String, String, String) {
@@ -640,58 +834,73 @@ mod win {
         }
     }
 
-    /// Load of the graphics card's 3D engines, from the counters Task Manager reads.
-    pub struct GpuLoad {
+    pub fn minute() -> u16 {
+        let t = unsafe { GetLocalTime() };
+        t.wHour * 60 + t.wMinute
+    }
+
+    pub fn battery() -> Option<Battery> {
+        let mut s = SYSTEM_POWER_STATUS::default();
+        unsafe { GetSystemPowerStatus(&mut s).ok()? };
+        // 128: there's no battery. 255: it isn't known.
+        (s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100).then_some(Battery {
+            level: s.BatteryLifePercent,
+            charging: s.ACLineStatus == 1,
+        })
+    }
+
+    /// Performance counters that each stand for many things of a kind, as Task Manager reads
+    /// them.
+    struct Counters {
         query: PDH_HQUERY,
-        counter: PDH_HCOUNTER,
+        counters: Vec<PDH_HCOUNTER>,
         ok: bool,
     }
 
-    impl GpuLoad {
-        pub fn open() -> Self {
-            let mut g = Self {
+    impl Counters {
+        fn open(paths: &[PCWSTR]) -> Self {
+            let mut c = Self {
                 query: PDH_HQUERY::default(),
-                counter: PDH_HCOUNTER::default(),
+                counters: vec![PDH_HCOUNTER::default(); paths.len()],
                 ok: false,
             };
             unsafe {
-                g.ok = PdhOpenQueryW(PCWSTR::null(), 0, &mut g.query) == 0
-                    && PdhAddEnglishCounterW(
-                        g.query,
-                        w!(r"\GPU Engine(*engtype_3D)\Utilization Percentage"),
-                        0,
-                        &mut g.counter,
-                    ) == 0
-                    && PdhCollectQueryData(g.query) == 0;
+                c.ok = PdhOpenQueryW(PCWSTR::null(), 0, &mut c.query) == 0
+                    && paths
+                        .iter()
+                        .zip(&mut c.counters)
+                        .all(|(p, at)| PdhAddEnglishCounterW(c.query, *p, 0, at) == 0)
+                    && PdhCollectQueryData(c.query) == 0;
             }
-            g
+            c
         }
 
-        pub fn sample(&mut self) -> Option<u8> {
-            if !self.ok {
-                return None;
-            }
+        /// Take new readings.
+        fn collect(&mut self) -> Option<()> {
+            (self.ok && unsafe { PdhCollectQueryData(self.query) } == 0).then_some(())
+        }
+
+        /// The names and readings of what counter `i` counts, as of the last [`Self::collect`].
+        fn read(&self, i: usize) -> Option<Vec<(String, f64)>> {
             unsafe {
-                if PdhCollectQueryData(self.query) != 0 {
-                    return None;
-                }
+                let counter = self.counters[i];
                 let (mut size, mut count) = (0u32, 0u32);
                 let r = PdhGetFormattedCounterArrayW(
-                    self.counter,
+                    counter,
                     PDH_FMT_DOUBLE,
                     &mut size,
                     &mut count,
                     None,
                 );
                 if r != PDH_MORE_DATA || size == 0 {
-                    return Some(0);
+                    return Some(Vec::new());
                 }
                 // The buffer holds the items followed by their names.
                 let item = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
                 let mut buf = vec![0u64; (size as usize).div_ceil(8)];
                 let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
                 if PdhGetFormattedCounterArrayW(
-                    self.counter,
+                    counter,
                     PDH_FMT_DOUBLE,
                     &mut size,
                     &mut count,
@@ -701,34 +910,94 @@ mod win {
                     return None;
                 }
                 debug_assert!(count as usize * item <= size as usize);
-                // One instance per process and engine: add up each engine's share.
-                let mut engines: Vec<(String, f64)> = Vec::new();
-                for i in 0..count as usize {
-                    let it = &*items.add(i);
-                    let name = it.szName.to_string().unwrap_or_default();
-                    let engine = name
-                        .split('_')
-                        .skip_while(|p| *p != "luid")
-                        .take(7)
-                        .collect::<Vec<_>>()
-                        .join("_");
-                    let v = it.FmtValue.Anonymous.doubleValue;
-                    match engines.iter_mut().find(|(e, _)| *e == engine) {
-                        Some((_, sum)) => *sum += v,
-                        None => engines.push((engine, v)),
-                    }
-                }
-                let busiest = engines.iter().map(|(_, v)| *v).fold(0.0, f64::max);
-                Some(busiest.round().clamp(0.0, 100.0) as u8)
+                Some(
+                    (0..count as usize)
+                        .map(|i| {
+                            let it = &*items.add(i);
+                            let name = it.szName.to_string().unwrap_or_default();
+                            (name, it.FmtValue.Anonymous.doubleValue)
+                        })
+                        .collect(),
+                )
             }
         }
     }
 
-    impl Drop for GpuLoad {
+    impl Drop for Counters {
         fn drop(&mut self) {
             unsafe {
                 let _ = PdhCloseQuery(self.query);
             }
+        }
+    }
+
+    /// Load of the graphics card's 3D engines.
+    pub struct GpuLoad(Counters);
+
+    impl GpuLoad {
+        pub fn open() -> Self {
+            Self(Counters::open(&[w!(
+                r"\GPU Engine(*engtype_3D)\Utilization Percentage"
+            )]))
+        }
+
+        pub fn sample(&mut self) -> Option<u8> {
+            self.0.collect()?;
+            // One instance per process and engine: add up each engine's share.
+            let mut engines: Vec<(String, f64)> = Vec::new();
+            for (name, v) in self.0.read(0)? {
+                let engine = name
+                    .split('_')
+                    .skip_while(|p| *p != "luid")
+                    .take(7)
+                    .collect::<Vec<_>>()
+                    .join("_");
+                match engines.iter_mut().find(|(e, _)| *e == engine) {
+                    Some((_, sum)) => *sum += v,
+                    None => engines.push((engine, v)),
+                }
+            }
+            let busiest = engines.iter().map(|(_, v)| *v).fold(0.0, f64::max);
+            Some(busiest.round().clamp(0.0, 100.0) as u8)
+        }
+    }
+
+    /// What goes over the busiest network adapter. Not of all of them together: what goes
+    /// through a VPN or a virtual switch is counted on the real one again.
+    pub struct Network(Counters);
+
+    impl Network {
+        pub fn open() -> Self {
+            Self(Counters::open(&[
+                w!(r"\Network Interface(*)\Bytes Received/sec"),
+                w!(r"\Network Interface(*)\Bytes Sent/sec"),
+            ]))
+        }
+
+        pub fn sample(&mut self) -> Option<(u64, u64)> {
+            self.0.collect()?;
+            let most = |all: Vec<(String, f64)>| all.iter().map(|(_, v)| *v).fold(0.0, f64::max);
+            Some((most(self.0.read(0)?) as u64, most(self.0.read(1)?) as u64))
+        }
+    }
+
+    /// How busy the busiest drive is: the share of time it wasn't idle, as in Task Manager.
+    pub struct DiskLoad(Counters);
+
+    impl DiskLoad {
+        pub fn open() -> Self {
+            Self(Counters::open(&[w!(r"\PhysicalDisk(*)\% Idle Time")]))
+        }
+
+        pub fn sample(&mut self) -> Option<u8> {
+            self.0.collect()?;
+            let all = self.0.read(0)?;
+            let idle = all
+                .iter()
+                .filter(|(name, _)| name != "_Total")
+                .map(|(_, v)| *v)
+                .reduce(f64::min)?;
+            Some((100.0 - idle).round().clamp(0.0, 100.0) as u8)
         }
     }
 
@@ -896,6 +1165,44 @@ mod tests {
         assert!(!hangs(None, t0));
         assert!(!hangs(Some(t0), t0 + PATIENCE));
         assert!(hangs(Some(t0), t0 + PATIENCE + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_load_is_over_a_level_once_it_has_been_a_while() {
+        assert!(!over(&[], 0));
+        assert!(!over(&[100; 4], 80));
+        assert!(over(&[81; 5], 80));
+        assert!(!over(&[80; 5], 80));
+        // One quiet second doesn't end it, nor does one busy one start it.
+        assert!(over(&[95, 95, 30, 95, 95], 80));
+        assert!(!over(&[10, 10, 100, 10, 10], 80));
+        assert!(!over(&[99, 99, 99, 99, 99, 1, 1, 1, 1, 1], 80));
+    }
+
+    #[test]
+    fn rates_fit_a_key() {
+        let text = |b| {
+            let (v, unit) = rate(b);
+            format!("{v} {unit}")
+        };
+        assert_eq!(text(0), "0 KB/s");
+        assert_eq!(text(340_400), "340 KB/s");
+        assert_eq!(text(999_400), "999 KB/s");
+        assert_eq!(text(999_600), "1.0 MB/s");
+        assert_eq!(text(12_440_000), "12.4 MB/s");
+        assert_eq!(text(99_960_000), "100 MB/s");
+        assert_eq!(text(1_250_000_000), "1.2 GB/s");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_counts_disks_and_networks() {
+        // The counters need two looks. They're read, whatever they say.
+        let (mut disk, mut net) = (win::DiskLoad::open(), win::Network::open());
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(disk.sample().is_some_and(|d| d <= 100));
+        assert!(net.sample().is_some());
+        assert!(minute() < 24 * 60);
     }
 
     #[test]

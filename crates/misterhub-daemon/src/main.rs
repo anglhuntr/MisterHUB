@@ -51,6 +51,7 @@ mod streamdeck;
 mod streamlabs;
 mod temps;
 mod tray;
+mod trouble;
 mod twitch;
 mod update;
 mod weather;
@@ -372,6 +373,11 @@ fn run(args: Args) -> anyhow::Result<()> {
                 && let Some(s) = m["mode"].as_str().and_then(config::LightSwitch::from_name)
             {
                 let _ = commands.send(service::Command::Lights(s));
+            }
+            if m["t"] == "pin"
+                && let Some(on) = m["on"].as_bool()
+            {
+                let _ = commands.send(service::Command::Pin(on));
             }
             if m["t"] == "on_screen"
                 && let Some(ask) = m["ask"].as_str()

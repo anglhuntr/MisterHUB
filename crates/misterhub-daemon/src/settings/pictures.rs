@@ -79,7 +79,7 @@ impl Reading {
             };
         }
         let art = match self.kind {
-            Live::Cpu | Live::Ram | Live::Gpu => Art::Load(self.was),
+            Live::Cpu | Live::Ram | Live::Gpu | Live::Disk => Art::Load(self.was),
             Live::CpuTemp | Live::GpuTemp => Art::Temperature,
             Live::Weather => self
                 .code

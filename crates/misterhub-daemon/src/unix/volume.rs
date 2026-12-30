@@ -110,39 +110,55 @@ impl Volume {
         Ok(Some((level, muted)))
     }
 
-    /// Change program `exe`'s level by `delta` percent; turning up also unmutes. `None` if it
-    /// has no sound to change.
-    pub fn app_change(&self, exe: &str, delta: i32) -> anyhow::Result<Option<u8>> {
-        let Some((now, _)) = self.app_get(exe)? else {
-            return Ok(None);
-        };
-        let new = clamp(i32::from(now) + delta);
-        for s in imp::app_streams(exe)? {
-            imp::app_set(&s, new, delta > 0)?;
+    /// Change the level of each of the programs `apps` by `delta` percent from where it is;
+    /// turning up also unmutes. False if none has sound to change.
+    pub fn app_change(&self, apps: &[String], delta: i32) -> anyhow::Result<bool> {
+        let mut any = false;
+        for exe in apps {
+            let streams = imp::app_streams(exe)?;
+            let Some(now) = streams.iter().map(|s| s.level).max() else {
+                continue;
+            };
+            any = true;
+            for s in &streams {
+                imp::app_set(s, clamp(i32::from(now) + delta), delta > 0)?;
+            }
         }
-        Ok(Some(new))
+        Ok(any)
     }
 
-    /// Mute program `exe` if any of its sound is on, unmute it if it's all muted. Returns
-    /// whether it's muted now; `None` if it has no sound.
-    pub fn app_toggle_mute(&self, exe: &str) -> anyhow::Result<Option<bool>> {
-        let Some((_, muted)) = self.app_get(exe)? else {
+    /// Mute the programs `apps` if any of their sound is on, unmute them if it's all muted.
+    /// Returns whether they're muted now; `None` if they have no sound.
+    pub fn app_toggle_mute(&self, apps: &[String]) -> anyhow::Result<Option<bool>> {
+        let streams = streams_of(apps)?;
+        if streams.is_empty() {
             return Ok(None);
-        };
-        for s in imp::app_streams(exe)? {
-            imp::app_mute(&s, !muted)?;
         }
-        Ok(Some(!muted))
+        let mute = !streams.iter().all(|s| s.muted);
+        for s in &streams {
+            imp::app_mute(s, mute)?;
+        }
+        Ok(Some(mute))
     }
 
-    /// Set program `exe`'s level, 0..=100; above 0 also unmutes. False if it has no sound.
-    pub fn app_set(&self, exe: &str, level: u8) -> anyhow::Result<bool> {
-        let streams = imp::app_streams(exe)?;
+    /// Set the programs `apps` to `level`, 0..=100; above 0 also unmutes. False if none has
+    /// sound.
+    pub fn app_set(&self, apps: &[String], level: u8) -> anyhow::Result<bool> {
+        let streams = streams_of(apps)?;
         for s in &streams {
             imp::app_set(s, level.min(100), level > 0)?;
         }
         Ok(!streams.is_empty())
     }
+}
+
+/// The sound of all the programs `apps`.
+fn streams_of(apps: &[String]) -> anyhow::Result<Vec<Stream>> {
+    let mut all = Vec::new();
+    for exe in apps {
+        all.extend(imp::app_streams(exe)?);
+    }
+    Ok(all)
 }
 
 /// One app's sound: a stream that can be set on its own.

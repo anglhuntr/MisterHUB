@@ -942,6 +942,39 @@ fn draw_dot(img: &mut RgbImage, dot: Dot) {
     }
 }
 
+/// The mark on a key whose action didn't work: a red disc with a "!" in its top right corner.
+pub fn draw_trouble(img: &mut RgbImage) {
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let r = w.min(h) * 0.17;
+    let (cx, cy) = (w - r - 2.0, r + 2.0);
+    // The "!": a bar and a dot, as distances from the disc's centre in parts of its radius.
+    let inked = |x: f32, y: f32| {
+        let bar = x.abs() < 0.14 && (-0.58..0.18).contains(&y);
+        bar || (x.abs() < 0.15 && (0.36..0.64).contains(&y))
+    };
+    for y in 0..((r * 2.0 + 4.0) as u32).min(img.height()) {
+        for x in img.width().saturating_sub((r * 2.0 + 4.0) as u32)..img.width() {
+            // Four points a pixel, each way: soft edges.
+            let (mut disc, mut ink) = (0.0, 0.0);
+            for sub in 0..16 {
+                let px = x as f32 + ((sub % 4) as f32 + 0.5) / 4.0 - cx;
+                let py = y as f32 + ((sub / 4) as f32 + 0.5) / 4.0 - cy;
+                if px.hypot(py) < r {
+                    disc += 1.0 / 16.0;
+                    if inked(px / r, py / r) {
+                        ink += 1.0 / 16.0;
+                    }
+                }
+            }
+            let px = img.get_pixel_mut(x, y);
+            for (c, red) in px.0.iter_mut().zip([229.0, 57.0, 53.0]) {
+                let under = f32::from(*c) * (1.0 - disc);
+                *c = (under + red * (disc - ink) + 255.0 * ink).round() as u8;
+            }
+        }
+    }
+}
+
 /// Draw `ch` from `font` centred on `centre`, its larger side `size` pixels, in `color`.
 fn draw_icon(
     img: &mut RgbImage,

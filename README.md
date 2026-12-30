@@ -18,22 +18,25 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   sit on the base, and shows the same key pictures and lights as the hub itself.
 - **Actions:** shortcuts, typed text, media keys, volume (master, per app, mic), audio devices,
   monitor brightness, programs and websites, closing apps, sounds (a soundboard, with a random
-  one from a folder), macros, game hotkeys, timers, lighting, profile switches.
-  Keys can also act on a hold or a double press, or toggle between two states. A key for an app
-  shows when it's open.
+  one from a folder), macros, game hotkeys, timers, lighting, profile switches,
+  push to talk, a monitor's input. Keys can also act on a hold or a double press, toggle between
+  two states, or ask for a second press first. A key for an app shows when
+  it's open, and one that didn't work says so.
 - **Key styles:** soft gradient, solid, glow or classic, for one profile or all of them at once,
   with rings and graphs for live levels.
 - **Key looks:** icons, colors, label size and place, GIFs, and looks that change with a
-  condition (muted, recording, a timer running).
-- **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, temperatures,
-  weather, timer, and what's playing with its cover art. GIFs play on keys and the dial.
-- **Profiles** that switch with the app in front (`obs64`, `chrome: YouTube`), with pages of
-  keys. A [gallery](https://github.com/anglhuntr/MisterHUB-profiles) of ready-made ones for
-  popular apps and games, and for media, calls and everyday work (each shown with a safety
-  review before it's added), and import from Cooler Master's MasterHUB and from Stream Deck
-  profiles.
-- **Faders** that set the master, app or mic volume, monitor or hub brightness, a MIDI
-  controller, an OBS or Streamlabs source's volume or a Home Assistant light.
+  condition (muted, recording, a timer running, the app in front, the time of day, a busy PC).
+- **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, disk, network,
+  battery, temperatures, weather, timer, stopwatch, and what's playing with its cover art. GIFs
+  play on keys and the dial.
+- **Profiles** that switch with the app in front (`obs64`, `chrome: YouTube`), or stay put when
+  you pin one, with pages of keys. A [gallery](https://github.com/anglhuntr/MisterHUB-profiles)
+  of ready-made ones for popular apps and games, and for media, calls and everyday work (each
+  shown with a safety review before it's added), and import from Cooler Master's MasterHUB and
+  from Stream Deck profiles.
+- **Faders** that set the master, mic or an app's volume (or several apps' at once),
+  monitor or hub brightness, a MIDI controller, an OBS or Streamlabs source's volume or a Home
+  Assistant light.
 - **Lighting** for the base, knobs and faders, per profile. Status lights show a muted mic,
   a camera in use or a running timer.
 - **Connections:** OBS Studio (scenes, sources, filters, transitions, recording, streaming, replay

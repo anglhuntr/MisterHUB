@@ -127,7 +127,7 @@ pub fn call(url: &str, c: &HaCall) {
             let mut next = Some(first);
             while let Some(c) = next {
                 if let Err(e) = send(&at.0, &c) {
-                    log!("Home Assistant {}: {e:#}", c.service);
+                    failed(&c.service, &format!("{e:#}"));
                 }
                 let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
                 next = lines.get_mut(&at).and_then(|l| take(l, Instant::now()));
@@ -140,8 +140,14 @@ pub fn call(url: &str, c: &HaCall) {
         Ok(_) => {
             lines.insert(target, VecDeque::new());
         }
-        Err(e) => log!("Home Assistant {}: {e}", c.service),
+        Err(e) => failed(&c.service, &e.to_string()),
     }
+}
+
+/// `what` (a service, or a light a fader sets) didn't work out.
+fn failed(what: &str, why: &str) {
+    log!("Home Assistant {what}: {why}");
+    crate::trouble::tell(crate::trouble::HOME_ASSISTANT, format!("{what}: {why}"));
 }
 
 /// Add `c` to the calls waiting. A brightness step like the last one waiting is added to it, so
@@ -167,10 +173,7 @@ fn take(line: &mut VecDeque<Waiting>, now: Instant) -> Option<HaCall> {
         if now.saturating_duration_since(w.since) <= TIMEOUT {
             return Some(w.call);
         }
-        log!(
-            "Home Assistant {}: left out, it waited too long",
-            w.call.service
-        );
+        failed(&w.call.service, "left out, it waited too long");
     }
     None
 }
@@ -236,7 +239,7 @@ pub fn set_light(url: &str, entity: &str, level: u8) {
                     for (url, entity, level) in todo {
                         let c = light_call(&entity, level);
                         if let Err(e) = send(&url, &c) {
-                            log!("Home Assistant {entity}: {e:#}");
+                            failed(&entity, &format!("{e:#}"));
                         }
                     }
                 }

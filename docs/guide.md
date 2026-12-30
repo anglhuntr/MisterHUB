@@ -16,6 +16,8 @@ The right-click menu shows how many modules are connected and has:
 - **Profile**: switch profiles.
 - **Follow the app in front**: turns app profiles (below) on or off. While one has taken over,
   the menu shows which program it is for.
+- **Stay on this profile**: keeps the hub on the profile it's on, whatever app is in front,
+  until you untick it or MisterHUB restarts.
 - **Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
   picked up on their own within a second; a config with errors is ignored and the old one kept,
   with the reason in the log.
@@ -65,12 +67,13 @@ from a terminal, it prints its log there too.
   wheels are `left`, `right`. Turn bindings follow the direction for `volume` and `scroll`, or take
   separate `clockwise` / `anticlockwise` actions.
 - Faders are `1` to `5` from the left (`[profiles.faders.1]`). Each `sets` a level to where it
-  stands, bottom 0 % to top 100 %: `"volume"`, `"app_in_front"`, `{ app_volume = "spotify" }`,
-  `"mic"`, `"brightness"` (every monitor) or `{ monitor = 2 }`, `"hub_brightness"`,
+  stands, bottom 0 % to top 100 %: `"volume"`, `"app_in_front"`, `{ app_volume = "spotify" }`
+  (or several apps at once: `{ app_volume = ["spotify", "vlc"] }`), `"mic"`, `"brightness"` (every monitor) or `{ monitor = 2 }`, `"hub_brightness"`,
   `{ midi = { cc = 7 } }` (0 to 127, with an optional `device` and `channel`),
   `{ obs = "Mic/Aux" }` or `{ streamlabs = "Mic/Aux" }` (a source's volume) or `{ light = "light.desk" }` (a Home Assistant
   light; the bottom turns it off). A fader sends only when it moves, so nothing jumps when
-  MisterHUB starts or the profile changes, and no faster than what it sets takes it. A `color`
+  MisterHUB starts or the profile changes, and no faster than what it sets takes it. One that
+  rests between two values and flickers between them counts as lying still. A `color`
   lights that fader's LED over the fader lighting.
 - Actions: key combinations, typed text, media keys, exact master volume steps, scrolling,
   starting programs, switching profiles, and macros: several of those in a row, with pauses
@@ -79,6 +82,17 @@ from a terminal, it prints its log there too.
   (`double`). A control with only a press action still fires the moment it goes down; with a
   hold, a short press fires on release; with a double press, a short press waits a moment
   (300 ms) for a second one. `[timing]` sets `hold_ms` and `double_ms`.
+- Push to talk: `{ hold_keys = "f13" }` holds keys down for as long as you hold the key, the
+  knob or the dial. Give the app the same keys. They go up when you let go, and also when the
+  profile or page changes, the module is unplugged, the hub goes dark or MisterHUB stops, so
+  nothing stays stuck. A control that holds keys has no `hold` or `double` of its own, and a
+  macro can't hold keys.
+- Asking first: a key with `confirm = true` (**Ask before it does it**) shows "Press again" on
+  the first press, and does what it does only when pressed again within 4 seconds. `hold` and
+  `double` aren't asked about.
+- When something doesn't work (an app that isn't open, OBS that can't be reached, a sound file
+  that's gone), the key it was on shows a red "!" for a few seconds, and Settings says why. The
+  reason is in the log too.
 - A menu on the dial: turn to choose a line, press to run it. The screen shows the chosen line
   between the ones before and after it. In Settings pick **Dial** › **A menu**, and click an
   action in the list, or drag it onto the dial, to add it as a line. In a config:
@@ -89,7 +103,8 @@ from a terminal, it prints its log there too.
 - Live keys and dial: a key with `show = "..."`, or the dial's `screen`, shows a reading that
   keeps itself up to date: `clock` (in Windows' own time and date format), `volume`,
   `app_volume` (the app in front), `mic`, `cpu`, `ram`, `gpu`, `timer`, `weather`, `cpu_temp`,
-  `gpu_temp`, or `now_playing` (the cover, or title,
+  `gpu_temp`, `net_down` and `net_up` (what comes in and goes out over the network), `disk` (how
+  busy the disks are), `battery`, `stopwatch`, or `now_playing` (the cover, or title,
   of whatever plays in an app that shows in Windows' media controls). Percentages get a level
   bar on keys and a ring on the dial. A key or screen is only sent again when what it shows
   changes, and the GPU counters and media session are only read while something shows them.
@@ -97,6 +112,8 @@ from a terminal, it prints its log there too.
   `{ app_volume = { app = "spotify", step = 2 } }` a named one, as Windows' volume mixer does.
   On a turn it follows the direction. `"mute"` in place of the step mutes the app, or unmutes
   it: `{ app_volume = "mute" }`, `{ app_volume = { app = "spotify", step = "mute" } }`.
+  `app = ["spotify", "vlc"]` does the same to several apps together. An app is found on
+  whichever speakers or headphones it plays, not only the default ones.
 - A knob or the dial that turns the volume, an app's volume or the microphone's level mutes
   what it turns when pressed: Settings sets that up when you pick such a turn (**Press** ›
   **Mute**), unless the press already does something else. **Something else** gives the
@@ -110,6 +127,11 @@ from a terminal, it prints its log there too.
   setting (DDC/CI, which most desktop monitors take and most laptop screens don't), and
   `{ brightness = { monitor = 2, step = 10 } }` one of them. `{ hub_brightness = -10 }` dims
   the keypad and dial screens until MisterHUB stops. On a turn both follow the direction.
+- A monitor's input: `{ monitor_input = { input = "hdmi1" } }` switches the first monitor to
+  that input, and `{ monitor_input = { monitor = 2, input = ["dp1", "hdmi1"] } }` the second one
+  to the next of those each time. The names are `dp1`, `dp2`, `hdmi1`, `hdmi2`, `usbc`, `dvi1`,
+  `dvi2`, `vga1` and `vga2`; a monitor whose maker numbers them differently takes the number
+  itself (`input = 144`). It uses DDC/CI, as the brightness does.
 - Games: `{ game_keys = "shift+f5" }` presses keys by their place on the keyboard (scan codes)
   and holds them a moment, for games that ignore ordinary shortcuts. `{ seek = 10 }` jumps
   ten seconds on in what's playing (on a turn, back when turned back), where the player lets
@@ -191,7 +213,8 @@ from a terminal, it prints its log there too.
 - More tiles: a clock can show another time zone (`zone = "Tokyo Standard Time"`, any of
   Windows' own; the key's label names the place). `{ timer = 25 }` starts a 25-minute
   countdown, or pauses and resumes it, and `{ timer = "stop" }` clears it; the `timer` reading
-  shows it. `weather` shows the temperature and sky at the `[weather]` place
+  shows it. `{ stopwatch = "start" }` starts, pauses and resumes a stopwatch, `"reset"` sets it
+  back to zero, and the `stopwatch` reading shows it. `weather` shows the temperature and sky at the `[weather]` place
   (`place = "Berlin"` or `"52.52, 13.41"`, `units = "fahrenheit"` for °F), from
   [Open-Meteo](https://open-meteo.com), which needs no account: only the place is sent, at
   most every ten minutes while a tile shows it. `cpu_temp` and `gpu_temp` come from
@@ -227,12 +250,16 @@ from a terminal, it prints its log there too.
 - How a level is drawn: `gauge = "ring"` on a key with a live level (volume, CPU, memory, GPU,
   temperatures and the like) draws it as a ring; the PC's loads and temperatures turn it amber
   when they're high and red near the top;
-  `gauge = "graph"` draws the last 40 seconds of CPU, memory or GPU as a line. A style draws
+  `gauge = "graph"` draws the last 40 seconds of CPU, memory, GPU or disk as a line. A style draws
   rings when nothing is said. In Settings it's **Drawn as**, under the key's live reading.
 - Looks that follow what's going on: `[[profiles.keys.looks]]` tables, each with a `when` (as
   for status lights) and any of `label`, `icon`, `image`, `color`, `text_color` and
   `icon_color`. While one holds the key takes on what it sets; the first that holds wins, and
-  it lays over a toggle key's state.
+  it lays over a toggle key's state. A `when` can also go by the app in front
+  (`{ app = "chrome: YouTube" }`), the time of day (`{ time = "22:00-07:00" }`, over midnight if
+  need be), a level (`{ cpu_over = 80 }`, `ram_over`, `gpu_over`, `cpu_temp_over`,
+  `gpu_temp_over`, `battery_under`) or `"pinned"` (see below). A load counts as its mean over the
+  last few readings, so a short spike doesn't make the key flicker.
 - `[lighting]` sets the base, knob and slider LEDs (effect, color, brightness), for all
   profiles or per profile, with a color per knob if wanted. Profiles can use it to show which
   one is active. A profile's color with no effect of its own is a steady color. On Quit the
@@ -243,7 +270,7 @@ from a terminal, it prints its log there too.
   lighting, and MisterHUB remembers it across restarts. It covers the LEDs, not the screens.
 - Status lights show what's going on, over the lighting: `[[status_lights]]` with
   `when = "mic_muted"` (or `muted`, `mic_in_use`, `camera_in_use`, `playing`,
-  `timer_running`, `timer_done`, `always`), the `lights` they take (`all`, `base`, `knobs`,
+  `timer_running`, `timer_done`, `always`, or any of those for key looks), the `lights` they take (`all`, `base`, `knobs`,
   `sliders`) and an `effect`, `color` and `brightness`. A brightness of `"volume"` or `"mic"`
   follows that level, so the base can dim with the volume. For each module the first that
   applies wins; when none does, the profile's lighting comes back. `mic_in_use` and
@@ -306,6 +333,10 @@ from a terminal, it prints its log there too.
   beats a plain one. Picking a profile by hand (tray, a key, settings) makes it the one to go
   back to, and it stays put until you change to another program. Each app belongs to one
   profile.
+- To keep the hub on a profile whatever app is in front, pin it: the pin beside the profile's
+  name in Settings, **Stay on this profile** in the tray menu, or a key with
+  `{ pin = "toggle" }` (`"on"`, `"off"`), which has a green dot meanwhile. You can still pick
+  another profile by hand. Beside the pin Settings says why the hub is on the profile it's on.
 - A profile for a call app can stay on the hub for the whole call: `stay_in_calls = true` (in
   Settings, the profile's **During a call** switch) keeps it on while one of its apps uses the
   microphone or camera, as Windows' "in use" icon shows, whatever app you're in. It comes back
@@ -501,7 +532,7 @@ restarts. Requests addressed to any other host name are refused, so web pages ca
 
 | Request                | Body                                                         |
 |------------------------|--------------------------------------------------------------|
-| `GET /api/status`      | (active profile, profiles, app in front, modules, messages)  |
+| `GET /api/status`      | (active profile and why, profiles, app in front, modules, messages, what last didn't work) |
 | `POST /api/profile`    | `{"name": "media"}`                                          |
 | `POST /api/follow`     | `{"on": false}` (profiles that follow the app in front)      |
 | `POST /api/press`      | `{"control": "key:3", "how": "hold"}`: what that control does |

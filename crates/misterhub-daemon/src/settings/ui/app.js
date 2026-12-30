@@ -220,6 +220,7 @@ function titleWords(s, atStart = true, atEnd = true) {
 const ICONS = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
+  pin: '<path d="M12 16v5.5"/><path d="M8 3h8l-1 7 3 3.5V16H6v-2.5L9 10z"/>',
   more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -566,16 +567,29 @@ const LIGHT_SWITCH_ACTIONS = [['toggle', 'Lights off, or back on'], ['cycle', 'L
 const LIGHT_SWITCH = [['on', 'On'], ['dim', 'Dim'], ['off', 'Off']];
 
 const ACTIONS = [
-  ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['text', 'Type text'], ['media', 'Media key'],
-  ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'],
+  ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['hold_keys', 'Keys held down'], ['text', 'Type text'], ['media', 'Media key'],
+  ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'], ['pin', 'Stay on this profile'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
-  ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
-  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
+  ['brightness', 'Monitor brightness'], ['monitor_input', 'Monitor input'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
+  ['seek', 'Seek in media'], ['timer', 'Timer'], ['stopwatch', 'Stopwatch'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
   ['sound', 'Play a sound'], ['close', 'Close an app'],
   ['obs', 'OBS Studio'], ['streamlabs', 'Streamlabs Desktop'], ['twitch', 'Twitch'], ['discord', 'Discord'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
   ['plugin', 'Plugin action'],
   ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
+/** A monitor's inputs, as the config and people call them. */
+const MONITOR_INPUTS = [['dp1', 'DisplayPort 1'], ['dp2', 'DisplayPort 2'], ['hdmi1', 'HDMI 1'], ['hdmi2', 'HDMI 2'], ['usbc', 'USB-C'],
+  ['dvi1', 'DVI 1'], ['dvi2', 'DVI 2'], ['vga1', 'VGA 1'], ['vga2', 'VGA 2']];
+const inputName = (v) => MONITOR_INPUTS.find(([k]) => k === String(v).toLowerCase())?.[1] || `Input ${v}`;
+/** One thing or a list of them, as a list. */
+const listOf = (v) => (Array.isArray(v) ? v : v === undefined || v === '' ? [] : [v]);
+/** The apps an action or fader is for, as they're typed, and back: one, or a list. */
+const appsText = (v) => listOf(v).join(', ');
+function appsOf(text) {
+  const all = text.split(',').map((s) => s.trim()).filter(Boolean);
+  return all.length > 1 ? all : all[0] || '';
+}
+const PIN_TO = [['toggle', 'Switch'], ['on', 'Stay'], ['off', 'Follow apps again']];
 /** What pressing a sound's key again does while it plays. */
 const SOUND_AGAIN = [['stop', 'Stops it'], ['restart', 'Starts it over'], ['overlap', 'Plays it on top']];
 /** What an OBS action can do. */
@@ -622,14 +636,16 @@ const LIVE = [
   ['cpu', 'CPU', '23%', 'CPU'], ['ram', 'Memory', '61%', 'RAM'], ['gpu', 'GPU', '8%', 'GPU'], ['now_playing', 'Now playing', '♫', 'Playing'],
   ['mic', 'Microphone', '80%', 'MIC'], ['timer', 'Timer', '25:00', 'TIMER'], ['weather', 'Weather', '12\u00b0', 'Cloudy'],
   ['cpu_temp', 'CPU temperature', '54\u00b0', 'CPU TEMP'], ['gpu_temp', 'GPU temperature', '48\u00b0', 'GPU TEMP'],
+  ['net_down', 'Download speed', '12.4', '\u2193 MB/s'], ['net_up', 'Upload speed', '860', '\u2191 KB/s'], ['disk', 'Disk', '12%', 'DISK'],
+  ['battery', 'Battery', '82%', 'BATTERY'], ['stopwatch', 'Stopwatch', '1:23', 'STOPWATCH'],
 ];
 /** Readings with a history, which a key can show as a line. */
-const LOADS = ['cpu', 'ram', 'gpu'];
+const LOADS = ['cpu', 'ram', 'gpu', 'disk'];
 /** A made-up history, for pictures of keys that aren't on the hub. */
 const MADE_UP = [8, 10, 9, 14, 22, 19, 30, 41, 36, 48, 55, 47, 38, 41, 30, 24, 28, 19, 15, 12, 14, 9];
 const liveOf = (name) => LIVE.find(([n]) => typeof name === 'string' && n === name.trim().toLowerCase());
 /** Readings that fill a ring on the dial. */
-const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu', 'mic', 'timer', 'cpu_temp', 'gpu_temp']);
+const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu', 'mic', 'timer', 'cpu_temp', 'gpu_temp', 'disk', 'battery']);
 
 /** What a live reading might show, for a picture of a key that isn't on the hub. */
 function madeUp(name, dial) {
@@ -679,6 +695,13 @@ function liveNow(name, dial, zone, label) {
         cover: m.cover != null ? `/cover?t=${m.cover}` : null,
       };
     }
+    case 'net_down':
+    case 'net_up': {
+      const way = name === 'net_down' ? '\u2193' : '\u2191';
+      return L[name] ? { value: L[name][0], caption: `${way} ${L[name][1]}`, level: null, dim: false } : none(`${way} KB/s`);
+    }
+    case 'battery': return L.battery ? pct(L.battery.level, L.battery.charging ? 'CHARGING' : 'BATTERY') : none('NO BATTERY');
+    case 'stopwatch': return { value: '0:00', caption: 'STOPWATCH', level: null, dim: true };
     default: return { ...pct(L[name], name.toUpperCase()), was: L.was?.[name] };
   }
 }
@@ -917,6 +940,19 @@ function showInput(e) {
     else setNotice('tilt', null);
     return;
   }
+  if (e.t === 'why') {
+    S.why = e.why;
+    renderWhy();
+    if (S.sel.t === 'profile' && !busy()) renderPanel();
+    return;
+  }
+  if (e.t === 'failed') {
+    // Something the hub was asked to do didn't work: say so, and on its key's panel.
+    S.failed = { key: e.key, text: e.text, profile: S.onHub, page: S.onHubPage || 0 };
+    toast(e.key == null ? `That didn’t work: ${e.text}` : `Key ${e.key + 1} didn’t work: ${e.text}`);
+    if (S.sel.t === 'key' && S.sel.i === e.key && !busy()) renderPanel();
+    return;
+  }
   const flash = (el) => {
     if (!el) return;
     el.classList.remove('turned');
@@ -1079,8 +1115,8 @@ function pluginStepEditor(pa, set) {
       : 'This action’s plugin isn’t installed, so it does nothing.', !known),
   ];
 }
-/** Inside a macro: no nested macros, and a pause. */
-const STEP_ACTIONS = [...ACTIONS.filter(([t]) => t !== 'macro' && t !== 'by_app'), ['wait', 'Wait']];
+/** Inside a macro: no nested macros, nothing that lasts as long as the press, and a pause. */
+const STEP_ACTIONS = [...ACTIONS.filter(([t]) => !['macro', 'by_app', 'hold_keys'].includes(t)), ['wait', 'Wait']];
 /** For one app's action inside a 'Depends on the app'. */
 const INNER_ACTIONS = ACTIONS.filter(([t]) => t !== 'by_app');
 const MACRO_STEPS = 100;
@@ -1096,9 +1132,10 @@ const WHEELS = { left: 'Left wheel', right: 'Right wheel' };
 const FADERS = [1, 2, 3, 4, 5];
 /** What a fader can set: config `sets`, as the kind the menu shows. */
 const FADER_SETS = [['', 'Nothing'], ['volume', 'Master volume'], ['app_in_front', 'Volume of the app in front'],
-  ['app_volume', 'One app’s volume'], ['mic', 'Microphone level'], ['brightness', 'Monitor brightness'],
+  ['app_volume', 'Volume of apps you name'], ['mic', 'Microphone level'], ['brightness', 'Monitor brightness'],
   ['hub_brightness', 'Hub screen brightness'], ['midi', 'MIDI control change'], ['obs', 'OBS source volume'],
   ['streamlabs', 'Streamlabs Desktop source volume'], ['light', 'Home Assistant light']];
+const bigFirst = (s) => `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`;
 /** The menu's kind for a fader's `sets`. */
 function faderKind(s) {
   if (!s) return '';
@@ -1113,7 +1150,10 @@ function faderLabel(f) {
   const s = f?.sets;
   const k = faderKind(s);
   if (!k) return null;
-  if (k === 'app_volume') return raw(s.app_volume ? `${s.app_volume[0].toUpperCase()}${s.app_volume.slice(1)}` : '');
+  if (k === 'app_volume') {
+    const all = listOf(s.app_volume);
+    return raw(all.length ? `${bigFirst(all[0])}${all.length > 1 ? ` +${all.length - 1}` : ''}` : '');
+  }
   if (k === 'brightness' && s.monitor) return `Monitor ${s.monitor}`;
   if (k === 'midi') return `CC ${s.midi?.cc ?? ''}`;
   if (k === 'obs' || k === 'streamlabs') return raw(s[k]);
@@ -1405,6 +1445,13 @@ const shows = (what) => `Shows ${T.lang === 'en' ? what.replace(/^\p{Lu}(?=\p{Ll
 function describeAction(a) {
   if (!a) return 'Nothing';
   if (a.keys !== undefined) return a.keys || 'Shortcut';
+  if (a.hold_keys !== undefined) return a.hold_keys ? `Hold ${a.hold_keys}` : 'Keys held down';
+  if (a.pin) return a.pin === 'off' ? 'Follow apps again' : 'Stay on this profile';
+  if (a.stopwatch) return a.stopwatch === 'reset' ? 'Reset the stopwatch' : 'Start or pause the stopwatch';
+  if (a.monitor_input) {
+    const names = listOf(a.monitor_input.input).map(inputName);
+    return names.length ? `Monitor ${a.monitor_input.monitor || 1}: ${names.join(' / ')}` : 'Monitor input';
+  }
   if (a.app_keys) return a.app_keys.keys ? `${a.app_keys.keys} in ${a.app_keys.app || '?'}` : 'Shortcut in another app';
   if (a.text !== undefined) return `Type “${a.text}”`;
   if (a.media) return (MEDIA.find((m) => m[0] === a.media) || [, a.media])[1];
@@ -1442,8 +1489,8 @@ function describeAction(a) {
   if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
   if (a.app_volume !== undefined) {
     const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
-    if (v.step === 'mute') return v.app ? `Mute ${v.app}` : 'Mute the app in front';
-    return `${v.app || 'App in front'} ${v.step > 0 ? '+' : ''}${v.step} %`;
+    if (v.step === 'mute') return v.app ? `Mute ${appsText(v.app)}` : 'Mute the app in front';
+    return `${appsText(v.app) || 'App in front'} ${v.step > 0 ? '+' : ''}${v.step} %`;
   }
   if (a.mic !== undefined) return a.mic === 'mute' ? 'Mic on / off' : `Mic ${a.mic > 0 ? '+' : ''}${a.mic} %`;
   if (a.output !== undefined) return a.output === 'next' ? 'Next speakers' : `Sound to ${a.output}`;
@@ -1520,7 +1567,7 @@ function turnName(b) {
   if (t.scroll !== undefined) return 'Scroll';
   if (t.app_volume !== undefined) {
     const app = typeof t.app_volume === 'object' ? t.app_volume.app : null;
-    return app ? `${app[0].toUpperCase()}${app.slice(1)} volume` : 'App volume';
+    return app?.length ? `${bigFirst(appsText(app))} volume` : 'App volume';
   }
   if (t.mic !== undefined) return 'Mic level';
   if (t.seek !== undefined) return 'Seek';
@@ -1564,6 +1611,7 @@ const LIBRARY = [
     { name: 'App volume', icon: 'music', turn: { app_volume: 2 }, press: { app_volume: 'mute' } },
     { name: 'Microphone on / off', icon: 'mic', label: 'Mic', action: { mic: 'mute' }, looks: [{ when: 'mic_muted', icon: 'mic-off', color: '#C62828' }] },
     { name: 'Microphone level', icon: 'mic', turn: { mic: 2 }, press: { mic: 'mute' } },
+    { name: 'Push to talk', icon: 'mic', label: 'Talk', action: { hold_keys: '' } },
     { name: 'Next speakers', icon: 'speaker', label: 'Speakers', action: { output: 'next' } },
     { name: 'Next microphone', icon: 'headphones', label: 'Mic in', action: { input: 'next' } },
     { name: 'Play a sound', icon: 'music', label: 'Sound', action: { sound: '' } },
@@ -1588,6 +1636,7 @@ const LIBRARY = [
     { name: 'Browser tabs', icon: 'web', turn: { clockwise: { keys: 'ctrl+tab' }, anticlockwise: { keys: 'ctrl+shift+tab' } } },
     { name: 'Zoom', icon: 'zoom-in', turn: { clockwise: { keys: 'ctrl+=' }, anticlockwise: { keys: 'ctrl+-' } } },
     { name: 'Monitor brightness', icon: 'brightness', label: 'Bright +', action: { brightness: 10 }, turn: { brightness: 5 } },
+    { name: 'Switch the monitor’s input', icon: 'monitor', label: 'Input', action: { monitor_input: { input: ['dp1', 'hdmi1'] } } },
     { name: 'Hub brightness', icon: 'light', label: 'Hub +', action: { hub_brightness: 10 }, turn: { hub_brightness: 5 } },
   ]],
   ['Open and type', [
@@ -1599,11 +1648,14 @@ const LIBRARY = [
     { name: 'Game hotkey', icon: 'game', label: 'Game', action: { game_keys: '' } },
     { name: 'Timer', icon: 'stopwatch', label: '25 min', action: { timer: 25 } },
     { name: 'Stop the timer', icon: 'stop', label: 'Stop', action: { timer: 'stop' } },
+    { name: 'Start or pause the stopwatch', icon: 'stopwatch', label: 'Start', action: { stopwatch: 'start' } },
+    { name: 'Reset the stopwatch', icon: 'undo', label: 'Reset', action: { stopwatch: 'reset' } },
   ]],
 ];
 const LIVE_ICONS = {
   clock: 'clock', volume: 'volume', app_volume: 'music', cpu: 'bolt', ram: 'bolt', gpu: 'monitor', now_playing: 'music',
   mic: 'mic', timer: 'stopwatch', weather: 'cloud', cpu_temp: 'bolt', gpu_temp: 'bolt',
+  net_down: 'down', net_up: 'up', disk: 'save', battery: 'bolt', stopwatch: 'stopwatch',
 };
 /** What people also call the things in the list, for its search. */
 const ALSO = {
@@ -1617,6 +1669,7 @@ const ALSO = {
   'App volume': 'mixer louder quieter sound program',
   'Microphone on / off': 'mute unmute mic talk voice',
   'Microphone level': 'mic volume gain louder quieter',
+  'Push to talk': 'ptt mic voice hold keys discord teamspeak',
   'Next speakers': 'headphones headset audio output switch sound device',
   'Next microphone': 'headset mic audio input switch device',
   'Play a sound': 'soundboard effect mp3 clip',
@@ -1632,6 +1685,12 @@ const ALSO = {
   'Zoom': 'bigger smaller magnify',
   'Monitor brightness': 'screen display dim brighter',
   'Hub brightness': 'keys screens dim brighter',
+  'Switch the monitor’s input': 'screen display hdmi displayport kvm source',
+  'Stay on this profile': 'pin lock keep follow apps',
+  'Download speed': 'network internet traffic',
+  'Upload speed': 'network internet traffic',
+  'Disk': 'drive ssd storage activity',
+  'Battery': 'laptop power charge',
   'Open a program': 'start launch run app exe',
   'Open a website': 'link url browser internet page',
   'Keyboard shortcut': 'hotkey keys combination press',
@@ -1659,6 +1718,9 @@ function libraryGroups() {
   if (others.length) {
     groups.push(['Profiles', others.map((p) => ({ name: `Go to “${p.name}”`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
   }
+  const profiles = groups.find(([g]) => g === 'Profiles') || ['Profiles', []];
+  if (!groups.includes(profiles)) groups.push(profiles);
+  profiles[1].push({ name: 'Stay on this profile', icon: 'pin', label: 'Pin', action: { pin: 'toggle' } });
   groups.push(['Lights', [
     { name: 'Lights off / on', icon: 'light', label: 'Lights', action: { lights: 'toggle' } },
     { name: 'Lights on, dim, off', icon: 'tabler:sun-low', label: 'Lights', action: { lights: 'cycle' } },
@@ -2259,8 +2321,44 @@ function renderTop() {
   const had = document.activeElement === $('#save');
   $('#save').hidden = !stuck;
   if (had && !stuck) $('#prefs').focus();
+  renderWhy();
   $('#undo').disabled = !S.undo.length;
   $('#redo').disabled = !S.redo.length;
+}
+
+/** Why the hub is on the profile it's on, in a few words. */
+function whyText() {
+  const w = S.why;
+  if (!w || !S.onHub) return null;
+  return {
+    pinned: 'Stays on this profile until you let it go',
+    not_following: 'Following apps is off',
+    call: 'For the call you’re in',
+    app: `Because ${w.app} is in front`,
+    picked: 'Picked by you, until you go to another app',
+    home: 'The profile for when no app has its own',
+  }[w.because] || null;
+}
+const isPinned = () => S.why?.because === 'pinned';
+
+/** Beside the profile's name: why the hub shows it, and a pin to keep it there. */
+function renderWhy() {
+  const el = $('#why');
+  const text = S.onHub === P()?.name ? whyText() : null;
+  el.hidden = !text;
+  if (!text) { el.replaceChildren(); return; }
+  keepFocus(el, () => el.replaceChildren(
+    h('button', {
+      class: `icon-btn pin${isPinned() ? ' on' : ''}`, 'aria-pressed': String(isPinned()), 'aria-label': 'Stay on this profile',
+      title: isPinned() ? 'The hub stays on this profile: press to follow apps again' : 'Keep the hub on this profile, whatever app is in front',
+      onclick: () => pinHub(!isPinned()),
+    }, icon('pin')),
+    h('span', { class: 'why-text', title: text }, text)));
+}
+
+/** Keep the hub on its profile, or let it follow apps again. */
+function pinHub(on) {
+  MH.call('pin', { on }).catch((e) => toast(`Couldn’t do that: ${e.message || e}`));
 }
 
 /** Pick the profile to edit, which the hub then shows. */
@@ -3026,6 +3124,10 @@ function actionType(a) {
 function defaultAction(t) {
   switch (t) {
     case 'keys': return { keys: '' };
+    case 'hold_keys': return { hold_keys: '' };
+    case 'pin': return { pin: 'toggle' };
+    case 'stopwatch': return { stopwatch: 'start' };
+    case 'monitor_input': return { monitor_input: { input: ['dp1', 'hdmi1'] } };
     case 'text': return { text: '' };
     case 'media': return { media: 'play_pause' };
     case 'volume': return { volume: 2 };
@@ -3090,11 +3192,11 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   }, (step ? STEP_ACTIONS : inner ? INNER_ACTIONS : ACTIONS).filter(([v]) => v !== 'plugin' || t === 'plugin' || pluginSteps().length).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
   kids.push(h('div', { class: 'field' }, typeSel));
 
-  if (t === 'keys' || t === 'game_keys') {
+  if (t === 'keys' || t === 'game_keys' || t === 'hold_keys') {
     const problem = h('div', { class: 'hint bad' }, a[t] ? comboProblem(a[t]) : '');
     const input = h('input', {
-      type: 'text', class: 'mono', value: a[t], placeholder: t === 'keys' ? 'ctrl+shift+m' : 'shift+f5', spellcheck: 'false',
-      'aria-label': t === 'keys' ? 'Shortcut' : 'Game hotkey',
+      type: 'text', class: 'mono', value: a[t], placeholder: { keys: 'ctrl+shift+m', game_keys: 'shift+f5', hold_keys: 'f13' }[t], spellcheck: 'false',
+      'aria-label': { keys: 'Shortcut', game_keys: 'Game hotkey', hold_keys: 'Keys to hold' }[t],
       oninput: (e) => { problem.textContent = e.target.value ? tr(comboProblem(e.target.value) || '') : ''; set({ [t]: e.target.value.trim() }, false, tag); },
     });
     const rec = h('button', {
@@ -3107,6 +3209,10 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
         class: 'chip', onclick: () => set({ keys: c }, true),
       }, c)))));
     if (t === 'game_keys') kids.push(hint('Pressed the way games read the keyboard, by each key’s place, and held a moment. Use it when a game ignores a keyboard shortcut.'));
+    if (t === 'hold_keys') {
+      kids.push(hint(turning ? 'A turn has no moment of letting go, so the keys are only pressed.'
+        : 'Down for as long as you hold the control, for push to talk and games. Set the same keys in the app. One nothing else uses, such as f13, is best.'));
+    }
   } else if (t === 'app_keys') {
     const v = a.app_keys || {};
     const problem = h('div', { class: 'hint bad' }, v.keys ? comboProblem(v.keys) : '');
@@ -3454,13 +3560,37 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     }, [['next', 'Next page'], ['previous', 'Previous page'], ...Array.from({ length: n }, (_, i) => [String(i + 1), `Page ${i + 1}`])]
       .map(([v, l]) => h('option', { value: v, selected: String(a.page) === v }, l)))),
     hint(pageCount(P()) > 1 ? 'Next and previous go round from the last page to the first.' : 'This profile has one page: add one with + above the hub.'));
+  } else if (t === 'pin') {
+    kids.push(h('div', { class: 'field' }, seg(PIN_TO, a.pin, (v) => set({ pin: v }, true))),
+      hint('While it stays, the hub doesn’t change profile by itself, whatever app is in front. The key has a green dot then. It’s over when MisterHUB restarts.'));
+  } else if (t === 'stopwatch') {
+    kids.push(h('div', { class: 'field' }, seg([['start', 'Start / pause'], ['reset', 'Reset']], a.stopwatch, (v) => set({ stopwatch: v }, true))),
+      hint('Show it with the Stopwatch reading, on another key or on this one.'));
+  } else if (t === 'monitor_input') {
+    const store = (patch) => set({ monitor_input: { ...now().monitor_input, ...patch } }, true);
+    const m = a.monitor_input;
+    const picked = listOf(m.input).map((x) => (typeof x === 'string' ? x.toLowerCase() : x));
+    const others = picked.filter((x) => !MONITOR_INPUTS.some(([v]) => v === x));
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'Which monitor', onchange: (e) => store({ monitor: Number(e.target.value) === 1 ? undefined : Number(e.target.value) }),
+    }, [1, 2, 3, 4].concat(m.monitor > 4 ? [m.monitor] : []).map((n) => h('option', { value: n, selected: n === (m.monitor || 1) }, `Monitor ${n}`)))),
+    field('Inputs', h('div', { class: 'chips inputs' }, [...MONITOR_INPUTS, ...others.map((x) => [x, inputName(x)])].map(([v, label]) => h('button', {
+      class: `chip${picked.includes(v) ? ' on' : ''}`, 'aria-pressed': String(picked.includes(v)),
+      onclick: () => {
+        const next = picked.includes(v) ? picked.filter((x) => x !== v) : [...picked, v];
+        if (!next.length) { toast('Pick at least one input.'); return; }
+        store({ input: next.length === 1 ? next[0] : next });
+      },
+    }, label)))),
+    hint(picked.length > 1 ? 'Each press goes to the next of these inputs.' : 'Goes to this input. Pick another too, and the key goes back and forth.'),
+    hint('Works on monitors that allow it (DDC/CI), as most desktop ones do. Some makers number their inputs differently: try another if the wrong one shows. Monitors are counted in the order Windows lists them.'));
   } else if (t === 'app_volume') {
     const v = typeof a.app_volume === 'object' ? a.app_volume : { step: a.app_volume };
     const muting = v.step === 'mute';
     const store = (step, app) => set({ app_volume: app ? { app, step } : step }, false, tag);
     const appInput = h('input', {
-      type: 'text', value: v.app || '', placeholder: 'The app in front', spellcheck: 'false', 'aria-label': 'App',
-      oninput: (e) => store(muting ? 'mute' : Number(stepInput.value) || 0, e.target.value.trim()),
+      type: 'text', value: appsText(v.app), placeholder: 'The app in front', spellcheck: 'false', 'aria-label': 'App',
+      oninput: (e) => store(muting ? 'mute' : Number(stepInput.value) || 0, appsOf(e.target.value)),
     });
     if (!turning) {
       kids.push(h('div', { class: 'field' }, seg([['level', 'Change volume'], ['mute', 'Mute / unmute']], muting ? 'mute' : 'level',
@@ -3468,16 +3598,16 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     }
     if (muting) {
       kids.push(h('div', { class: 'field' }, appInput),
-        hint('Mutes one app, as in Windows’ volume mixer, or unmutes it. Name a program (spotify) or leave it empty for the app in front.'));
+        hint('Mutes one app, as in Windows’ volume mixer, or unmutes it. Name a program (spotify), several with commas between (spotify, vlc), or leave it empty for the app in front.'));
     }
     const stepInput = h('input', {
       type: 'number', step: 1, value: v.step, 'aria-label': 'Volume change',
-      oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) store(n, appInput.value.trim()); },
+      oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) store(n, appsOf(appInput.value)); },
     });
     if (!muting) kids.push(h('div', { class: 'field' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, stepInput),
       h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, '%'))),
     h('div', { class: 'field' }, appInput),
-    hint(`${turning ? 'Each notch changes' : 'Changes'} one app’s volume, as in Windows’ volume mixer. Name a program (spotify) or leave it empty for the app in front.`));
+    hint(`${turning ? 'Each notch changes' : 'Changes'} one app’s volume, as in Windows’ volume mixer. Name a program (spotify), several with commas between (spotify, vlc), or leave it empty for the app in front.`));
   } else if (t === 'mic') {
     const toggle = a.mic === 'mute';
     kids.push(h('div', { class: 'field' }, seg([['mute', 'Turn on / off'], ['level', 'Change level']], toggle ? 'mute' : 'level',
@@ -3914,6 +4044,10 @@ function keyPanel(i) {
         h('span', null, keyHas(k) ? `This profile’s own key, over the one in “${underBase}”.` : `Left empty here, over the key in “${underBase}”.`),
         h('button', { class: 'btn small', onclick: () => useBaseKey(i) }, `Use the key from “${underBase}”`))
       : null;
+  const f = S.failed;
+  const failed = f && f.key === i && f.profile === p.name && f.page === curPage()
+    ? h('div', { class: 'key-failed', role: 'status' }, icon('warn'), h('span', null, h('b', null, 'It didn’t work the last time.'), ' ', f.text),
+      h('button', { class: 'icon-btn', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => { S.failed = null; renderPanel(); } }, icon('x'))) : null;
   const plugin = section('Plugin', pluginChooser({
     obj: () => keyOf(P(), i), ensure: () => keyEnsure(P(), i), forKeys: true,
     clear: (x) => { delete x.action; delete x.hold; delete x.double; delete x.show; },
@@ -3953,9 +4087,11 @@ function keyPanel(i) {
   const action = k.plugin ? plugin : section('When pressed', actionEditor({
     caption: null, tag: `key${i}:action`,
     get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => setOrDel(kk, 'action', a), s, t),
-  }), live ? null : markFields(k, edit));
+  }), live ? null : markFields(k, edit), k.action || k.confirm ? h('div', { class: 'field' },
+    toggle('Ask before it does it', !!k.confirm, (on) => edit((kk) => setOrDel(kk, 'confirm', on ? true : undefined))),
+    hint('The first press only shows “Press again”; a second one within 4 seconds does it. For things such as ending a stream.')) : null);
   return [
-    head, note, look, action,
+    head, note, failed, look, action,
     moreOptions([
       k.plugin ? null : section('Hold and press twice', holdEditors({
         id: `key${i}`, get: () => keyOf(P(), i),
@@ -4054,17 +4190,18 @@ function looksSection(i, k, bg, fg, edit) {
   const looks = k.looks || [];
   const editL = (j, fn, structural = true, tag = null) => edit((kk) => fn(kk.looks[j]), structural, tag);
   return section('Changes with',
-    hint('The key can look different while something is going on, such as the microphone being muted. The first look that applies wins, and what it leaves out stays as above.'),
+    hint('The key can look different while something is going on: the microphone is muted, an app is in front, it’s evening, or the PC is busy. The first look that applies wins, and what it leaves out stays as above.'),
     looks.map((l, j) => h('div', { class: 'look' },
       h('div', { class: 'look-head' },
         h('select', {
           'aria-label': `Look ${j + 1}: when`,
-          onchange: (e) => editL(j, (x) => { x.when = e.target.value; }),
-        }, WHEN.filter(([w]) => w !== 'always').map(([w, text]) => h('option', { value: w, selected: w === l.when }, text))),
+          onchange: (e) => editL(j, (x) => { x.when = newWhen(e.target.value); }),
+        }, WHEN.filter(([w]) => w !== 'always').map(([w, text]) => h('option', { value: w, selected: w === whenKind(l.when) }, text))),
         h('button', {
           class: 'icon-btn', title: 'Remove this look', 'aria-label': `Remove look ${j + 1}`,
           onclick: () => edit((kk) => { kk.looks.splice(j, 1); if (!kk.looks.length) delete kk.looks; }),
         }, icon('x'))),
+      whenFields(l.when, `Look ${j + 1}`, `key${i}:look${j}:when`, (w, structural, tag) => editL(j, (x) => { x.when = w; }, structural, tag)),
       field('Label', h('input', {
         type: 'text', value: l.label ?? '', placeholder: k.label || 'As above', 'aria-label': `Look ${j + 1}: label`,
         oninput: (e) => editL(j, (x) => setOrDel(x, 'label', e.target.value), false, `key${i}:look${j}:label`),
@@ -4692,10 +4829,10 @@ function faderPanel(n) {
     kids.push(hint('Sets the volume of whichever app is in front, as in Windows’ volume mixer.'));
   } else if (kind === 'app_volume') {
     kids.push(field(null, h('input', {
-      type: 'text', value: s.app_volume || '', placeholder: 'spotify', spellcheck: 'false', list: 'fader-apps', 'aria-label': 'App',
-      oninput: (e) => setSets({ app_volume: e.target.value.trim() }, false, tag),
+      type: 'text', value: appsText(s.app_volume), placeholder: 'spotify, vlc', spellcheck: 'false', list: 'fader-apps', 'aria-label': 'App',
+      oninput: (e) => setSets({ app_volume: appsOf(e.target.value) }, false, tag),
     }), h('datalist', { id: 'fader-apps' }, (S.openApps || []).map((w) => h('option', { value: w.exe }, w.title)))),
-    hint('Sets one app’s volume, as in Windows’ volume mixer, even while another app is in front. Name the program (spotify, discord).'));
+    hint('Sets their volume, as in Windows’ volume mixer, even while another app is in front. Name a program (spotify), or several with commas between (spotify, vlc).'));
     if (!S.openApps) {
       S.openApps = [];
       MH.call('windows').then((list) => { S.openApps = list || []; if (S.sel.t === 'fader') renderPanel(); }).catch(() => {});
@@ -4964,6 +5101,10 @@ function profilePanel() {
         : 'Build this profile on another to share keys: set the volume knob, mute and clock once in a profile such as “Base”, and every profile built on it has them.'),
       used.length ? hint(`Built on this one: ${used.map((q) => `“${q.name}”`).join(', ')}.`) : null) : null,
     appsSection(p),
+    S.onHub === p.name && whyText() ? section('On the hub now',
+      hint(whyText()),
+      toggle('Stay on this profile', isPinned(), (on) => pinHub(on)),
+      hint('While it stays, the hub doesn’t change profile by itself, whatever app is in front. The tray menu and a key can do this too.')) : null,
     S.doc.profiles.length > 1 ? section('Keys',
       field('Copy every key from', h('select', {
         'aria-label': 'Copy every key from',
@@ -5613,8 +5754,60 @@ const WHEN = [
   ['obs_recording', 'OBS is recording'], ['obs_streaming', 'OBS is streaming'],
   ['streamlabs_recording', 'Streamlabs Desktop is recording'], ['streamlabs_streaming', 'Streamlabs Desktop is streaming'],
   ['discord_muted', 'You’re muted in Discord'], ['discord_deafened', 'You’re deafened in Discord'], ['discord_in_voice', 'You’re in a voice channel in Discord'],
+  ['app', 'An app is in front'], ['time', 'It’s a certain time of day'], ['pinned', 'The hub stays on its profile'],
+  ['cpu_over', 'The CPU is busy'], ['ram_over', 'Memory is filling up'], ['gpu_over', 'The GPU is busy'],
+  ['cpu_temp_over', 'The CPU is hot'], ['gpu_temp_over', 'The GPU is hot'], ['battery_under', 'The battery is low'],
   ['always', 'Always'],
 ];
+/** What those that go by something start out as: [value, least, most, unit]. */
+const WHEN_LEVELS = {
+  cpu_over: [80, 1, 99, '%'], ram_over: [85, 1, 99, '%'], gpu_over: [80, 1, 99, '%'],
+  cpu_temp_over: [85, 1, 120, '°C'], gpu_temp_over: [80, 1, 120, '°C'], battery_under: [20, 1, 100, '%'],
+};
+/** Which of WHEN a condition is, and a new one of that kind. */
+const whenKind = (w) => (w && typeof w === 'object' ? Object.keys(w)[0] : w);
+function newWhen(kind) {
+  if (kind === 'app') return { app: (P().apps || []).map(normalApp).find(Boolean) || 'spotify' };
+  if (kind === 'time') return { time: '22:00-07:00' };
+  return WHEN_LEVELS[kind] ? { [kind]: WHEN_LEVELS[kind][0] } : kind;
+}
+
+/** The app, the hours or the level a condition goes by. */
+function whenFields(w, who, tag, set) {
+  const kind = whenKind(w);
+  if (kind === 'app') {
+    loadOpenApps();
+    return field('App', h('input', {
+      type: 'text', value: w.app, placeholder: 'obs64, or chrome: YouTube', spellcheck: 'false', 'aria-label': `${who}: app`, list: 'open-apps-when',
+      onchange: (e) => {
+        const rule = normalApp(e.target.value);
+        if (!rule) { toast('Give a program name, such as obs64 or chrome: YouTube.'); e.target.value = w.app; return; }
+        set({ app: rule }, true, null);
+      },
+    }), h('datalist', { id: 'open-apps-when' }, (S.openApps || []).map((x) => h('option', { value: x.exe }, x.title))));
+  }
+  if (kind === 'time') {
+    const [from, to] = String(w.time).split('-').map((x) => x.trim().padStart(5, '0'));
+    const at = { from, to };
+    const box = (which, label) => h('input', {
+      type: 'time', value: at[which], 'aria-label': `${who}: ${label}`,
+      onchange: (e) => {
+        const next = { ...at, [which]: e.target.value };
+        if (!e.target.value || next.from === next.to) { toast('Pick two different times.'); e.target.value = at[which]; return; }
+        set({ time: `${next.from}-${next.to}` }, true, null);
+      },
+    });
+    return field('Between', h('div', { class: 'row hours' }, box('from', 'from'), h('span', { class: 'hint' }, 'and'), box('to', 'to')));
+  }
+  const level = WHEN_LEVELS[kind];
+  if (!level) return null;
+  const [, min, max, unit] = level;
+  return field(kind === 'battery_under' ? 'Below' : 'Over', h('div', { class: 'row' },
+    h('div', { class: 'grow' }, h('input', {
+      type: 'number', min, max, step: 1, value: w[kind], 'aria-label': `${who}: level`,
+      oninput: (e) => { const n = Math.round(Number(e.target.value)); if (n >= min && n <= max) set({ [kind]: n }, false, tag); },
+    })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, unit)));
+}
 const LIGHTS = [['all', 'All LEDs'], ['base', 'The base'], ['knobs', 'The knobs'], ['sliders', 'The faders']];
 
 /** Status lights: LEDs that show what's going on, over the profiles' lighting. */
@@ -5631,10 +5824,11 @@ function statusSection() {
     return h('div', { class: 'status-light' },
       h('div', { class: 'row' },
         h('div', { class: 'step-n' }, `${j + 1}`),
-        h('div', { class: 'grow' }, h('select', { 'aria-label': `Status light ${j + 1}: when`, onchange: (e) => at((o) => { o.when = e.target.value; }) },
-          WHEN.map(([v, label]) => h('option', { value: v, selected: v === s.when }, label)))),
+        h('div', { class: 'grow' }, h('select', { 'aria-label': `Status light ${j + 1}: when`, onchange: (e) => at((o) => { o.when = newWhen(e.target.value); }) },
+          WHEN.map(([v, label]) => h('option', { value: v, selected: v === whenKind(s.when) }, label)))),
         h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move status light ${j + 1} up`, disabled: j === 0, onclick: () => edit((l) => l.splice(j - 1, 0, ...l.splice(j, 1))) }, '\u2191'),
         h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove status light ${j + 1}`, onclick: () => edit((l) => l.splice(j, 1)) }, icon('x'))),
+      whenFields(s.when, `Status light ${j + 1}`, `status${j}:when`, (w, structural, tag) => at((o) => { o.when = w; }, structural, tag)),
       field('Lights', h('select', { 'aria-label': `Status light ${j + 1}: lights`, onchange: (e) => at((o) => setOrDel(o, 'lights', e.target.value === 'all' ? undefined : e.target.value)) },
         LIGHTS.map(([v, label]) => h('option', { value: v, selected: v === (s.lights || 'all') }, label)))),
       field('Effect', h('select', { 'aria-label': `Status light ${j + 1}: effect`, onchange: (e) => at((o) => setOrDel(o, 'effect', e.target.value === 'static' ? undefined : e.target.value)) },
@@ -6352,9 +6546,10 @@ function problems() {
         say('Set an action for both directions, or choose “Same action both ways”.');
       }
       walk(o, (x) => {
-        for (const k of ['keys', 'game_keys']) if (typeof x[k] === 'string' && x[k] && comboProblem(x[k])) say(comboProblem(x[k]));
-        if (x.app_volume && typeof x.app_volume === 'object' && x.app_volume.app && !normalApp(x.app_volume.app)) {
-          say(`“${x.app_volume.app}” is not a program name; use one like spotify.`);
+        for (const k of ['keys', 'game_keys', 'hold_keys']) if (typeof x[k] === 'string' && x[k] && comboProblem(x[k])) say(comboProblem(x[k]));
+        const named = Array.isArray(x.app_volume) || typeof x.app_volume !== 'object' ? x.app_volume : x.app_volume?.app;
+        for (const app of listOf(named)) {
+          if (typeof app === 'string' && !normalApp(app)) say(`“${app}” is not a program name; use one like spotify.`);
         }
       });
     };
@@ -6366,6 +6561,7 @@ function problems() {
     if (p.dial) check(p.dial, ['dial'], on({ t: 'dial' }));
     for (const [k, v] of Object.entries(p.knobs || {})) check(v, [KNOBS[k] || k], on({ t: 'knob', pos: k }));
     for (const [k, v] of Object.entries(p.wheels || {})) check(v, [WHEELS[k] || k], on({ t: 'wheel', side: k }));
+    for (const [k, v] of Object.entries(p.faders || {})) check(v?.sets, [faderTitle(k)], on({ t: 'fader', n: Number(k) }));
   });
   if (S.doc.screensaver?.show === 'picture' && !S.doc.screensaver.image) out.push({ text: tr('Screensaver: choose a picture.'), at: { sel: { t: 'general' } } });
   return out;
@@ -6530,7 +6726,11 @@ async function load() {
   S.update = r.update || null;
   S.portable = !!r.portable;
   updateBanner();
-  MH.call('notice').then((t) => { if (t) tiltBanner(t); }).catch(() => {});
+  MH.call('said').then((all) => {
+    // Which profile the hub is on comes first: the rest is about it. It isn't gone to here.
+    S.onHub ??= (all || []).find((m) => m.t === 'profile')?.name;
+    for (const m of all || []) if (m.t !== 'profile') showInput(m);
+  }).catch(() => {});
   MH.call('getLights').then((m) => { if (m && m !== S.lights) { S.lights = m; renderStage(); } }).catch(() => {});
   loadApps();
   renderAll();

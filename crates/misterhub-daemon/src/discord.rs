@@ -42,6 +42,8 @@ struct Seen {
     channel: Option<String>,
 }
 
+pub const NAME: &str = "Discord";
+
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
 static KEEPER: Keeper<Conn> = Keeper::new();
 
@@ -439,7 +441,7 @@ impl Conn {
 
 impl Link for Conn {
     type Do = DiscordDo;
-    const NAME: &'static str = "Discord";
+    const NAME: &'static str = NAME;
 
     fn connect(client_id: &str) -> anyhow::Result<Self> {
         // Nothing to connect for until someone has signed in.

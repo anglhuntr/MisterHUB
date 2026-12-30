@@ -401,6 +401,7 @@ fn combo(action: &Json) -> Option<Vec<enigo::Key>> {
     [
         &action["keys"],
         &action["game_keys"],
+        &action["hold_keys"],
         &action["app_keys"]["keys"],
     ]
     .iter()
@@ -496,6 +497,11 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                         );
                     }
                     ("close", c) => review_close(c, out),
+                    ("monitor_input", _) => push(
+                        out,
+                        "note",
+                        "Switches a monitor to another of its inputs.".to_owned(),
+                    ),
                     ("sound", s) => review_sound(s, out),
                     ("obs", _) => push(
                         out,

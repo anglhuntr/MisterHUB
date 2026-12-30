@@ -173,8 +173,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tab.on { background: var(--mark-soft); border-color: var(--line-2); color: var(--text); }
 .tab .star { color: var(--mark); font-size: 11px; }
 .tab.add { width: 32px; padding: 0; justify-content: center; color: var(--text-3); }
+.why { display: flex; align-items: center; gap: 4px; min-width: 32px; flex: 0 1 auto; color: var(--text-3); font-size: 13.5px; }
+.why-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.why .pin.on { color: var(--text); background: var(--mark-soft); }
+.why .pin { flex: none; }
 .top-actions { display: flex; align-items: center; gap: 6px; }
 .status { color: var(--text-3); font-size: 13.5px; margin-right: 6px; white-space: nowrap; }
+@media (max-width: 1000px) { .why-text { display: none; } }
 .status.dirty { color: var(--warn); }
 
 .btn {
@@ -702,7 +707,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .section > .hint + :not(.hint) { margin-top: 14px; }
 .hint.bad { color: var(--bad); }
 
-input[type=text], input[type=password], input[type=number], select, textarea {
+input[type=text], input[type=password], input[type=number], input[type=time], select, textarea {
   width: 100%; height: 34px; padding: 0 10px; border-radius: 8px;
   border: 1px solid var(--line-2); background: var(--field); outline: none;
   user-select: text;
@@ -815,6 +820,7 @@ input.invalid { border-color: var(--bad); }
 
 .action { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--tint); }
 .action + .action { margin-top: 10px; }
+.action + .field { margin-top: 14px; }
 .action .cap { font-size: 13px; color: var(--text-2); margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
 .action .cap svg { width: 14px; height: 14px; color: var(--text-3); }
 .action .field:last-child { margin-bottom: 0; }
@@ -831,6 +837,13 @@ input.invalid { border-color: var(--bad); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip { height: 24px; padding: 0 9px; border-radius: 12px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2); cursor: pointer; font-size: 13px; }
 .chip:hover { color: var(--text); border-color: var(--hover-line); }
+.chip.on { color: var(--text); background: var(--mark-soft); border-color: var(--text-3); }
+.row.hours { align-items: center; gap: 8px; }
+.row.hours .hint { margin-top: 0; }
+.row.hours input { flex: 1; min-width: 0; }
+.key-failed { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; font-size: 13.5px; overflow-wrap: anywhere; }
+.key-failed > svg { width: 18px; height: 18px; flex: none; color: var(--warn); }
+.key-failed > span { flex: 1; min-width: 0; }
 span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default; padding-right: 3px; color: var(--text); margin-bottom: 8px; }
 .chip-x { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 9px; background: transparent; color: var(--text-3); cursor: pointer; padding: 0; }
 .chip-x:hover { color: var(--text); background: var(--hover-soft); }

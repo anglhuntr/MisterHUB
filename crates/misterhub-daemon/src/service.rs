@@ -59,11 +59,19 @@ pub enum Command {
     Sleep(&'static str, std::sync::mpsc::Sender<()>),
     /// The computer woke up: light the hub again.
     Wake,
+    /// Keep the hub on the profile it's on, or let it follow apps again.
+    Pin(bool),
     /// The lights switch, from the tray or Settings.
     Lights(LightSwitch),
     /// The on-screen window is opening: listen for it, and leave it a key with this number.
     OnScreen(String),
 }
+
+/// Why the hub goes dark when the computer sleeps: see [`Service::set_up_again`].
+pub const GOING_TO_SLEEP: &str = "the computer is going to sleep";
+
+/// How long after waking the modules are set up once more.
+const SETTLED: Duration = Duration::from_secs(2);
 
 /// What the tray shows.
 #[derive(Debug, Clone, Default)]
@@ -78,6 +86,8 @@ pub struct Status {
     /// Something the user should know about the hub, such as [`TILT_WARNING`].
     pub warning: Option<&'static str>,
     pub lights: LightSwitch,
+    /// The hub stays on its profile, whatever app is in front.
+    pub pinned: bool,
 }
 
 /// Scans (one a second) before a module whose serial won't read is opened anyway.
@@ -220,8 +230,8 @@ struct Attached {
     drawn: Drawn,
     /// Keypad and dial: asked about its firmware and screen (once, in host mode).
     asked_info: bool,
-    /// Fader module: where its sliders stood at the last report.
-    faders: Option<[u8; 5]>,
+    /// Fader module: where its sliders stand.
+    faders: Option<[Slider; 5]>,
 }
 
 /// Fader levels waiting to be sent, so a slider moved fast doesn't flood what it sets.
@@ -556,6 +566,10 @@ pub struct Service {
     home: usize,
     /// Profiles follow the app in front.
     follow: bool,
+    /// The hub stays on its profile meanwhile, whatever app comes to the front.
+    pinned: bool,
+    /// [`Self::why`], as Settings was last told.
+    told_why: Json,
     /// Program and title of the window last seen in front.
     last_window: Option<(String, String)>,
     /// After a profile is picked by hand, leave it be until another program comes to the front.
@@ -568,9 +582,21 @@ pub struct Service {
     fader_queue: FaderQueue,
     /// The controls whose press a plugin was told of, and not yet that they were let go.
     told_down: std::collections::HashSet<Place>,
-    /// Macro steps still to run, and when the current wait ends.
-    steps: VecDeque<Action>,
+    /// Macro steps still to run, each with the control whose macro it is, and when the current
+    /// wait ends.
+    steps: VecDeque<(Option<Pressable>, Action)>,
     steps_wait: Option<Instant>,
+    /// The control whose action is being run, and whether it's held down as that happens.
+    acting: Option<Pressable>,
+    held_down: bool,
+    /// Who was last asked for something from which control: trouble with it can come later.
+    asked: HashMap<&'static str, (Pressable, Instant)>,
+    /// The trouble last told of, so the same isn't told over and over while a knob turns.
+    trouble: Option<(String, Instant)>,
+    /// Keys with a mark for something that didn't work, until when.
+    marks: [Option<Instant>; 15],
+    /// Keys that ask to be pressed once more, until when.
+    asking: [Option<Instant>; 15],
     live: Sampler,
     /// The program last seen in front, for live app volume.
     front: Option<String>,
@@ -587,6 +613,10 @@ pub struct Service {
     /// The computer is asleep or going away, or the monitors are off: the hub stays dark and
     /// nothing is drawn.
     asleep: bool,
+    /// The computer slept while the hub was dark, and when to set the modules up once more
+    /// after it woke.
+    slept: bool,
+    set_up_at: Option<Instant>,
     /// Whether the base keeps the computer awake.
     tilt: TiltWatch,
     /// Modules whose serial won't read, by where they're plugged in: how many scans in a row.
@@ -606,6 +636,10 @@ pub struct Service {
     dots: [Option<Dot>; 15],
     /// The `timer` action's countdown.
     countdown: Countdown,
+    /// What the `stopwatch` action counts.
+    stopwatch: Stopwatch,
+    /// The app last seen in front, and its window's title, for looks that go by it.
+    window: (String, String),
     /// When the hub was last touched, for the screensaver.
     touched: Instant,
     /// The screensaver is on: the clock it last drew.
@@ -630,6 +664,17 @@ pub struct Service {
     /// The status light that applies now to each kind of LED module, as `LedModule` counts them.
     status_looks: [Option<StatusLook>; 3],
 }
+
+/// How long a key that asks to be pressed again waits for it.
+const ASKED: Duration = Duration::from_secs(4);
+/// How long the mark for something that didn't work stays on its key.
+const MARKED: Duration = Duration::from_secs(5);
+/// Trouble that comes later than this after a press isn't put on its key.
+const BLAMED: Duration = Duration::from_secs(20);
+/// The same trouble with something that's turned or slid is told of again after this long.
+const SAID_AGAIN: Duration = Duration::from_secs(10);
+/// The colour of a key that asks to be pressed again.
+const ASKING_COLOR: Color = Color([0xC6, 0x28, 0x28]);
 
 /// How long a menu line stays lit after a press.
 const MENU_LIT: Duration = Duration::from_millis(250);
@@ -703,6 +748,8 @@ impl Service {
             active,
             home: active,
             follow: true,
+            pinned: false,
+            told_why: Json::Null,
             last_window: None,
             held_for: None,
             in_call: None,
@@ -712,6 +759,12 @@ impl Service {
             told_down: Default::default(),
             steps: VecDeque::new(),
             steps_wait: None,
+            acting: None,
+            held_down: false,
+            asked: HashMap::new(),
+            trouble: None,
+            marks: [None; 15],
+            asking: [None; 15],
             live: Sampler::start(),
             front: None,
             messages: Default::default(),
@@ -719,6 +772,8 @@ impl Service {
             api_failed: None,
             watchers: None,
             asleep: false,
+            slept: false,
+            set_up_at: None,
             tilt: TiltWatch::default(),
             unnamed: HashMap::new(),
             failing: HashMap::new(),
@@ -729,6 +784,8 @@ impl Service {
             open_checked: Instant::now(),
             dots: [None; 15],
             countdown: Countdown::default(),
+            stopwatch: Stopwatch::default(),
+            window: Default::default(),
             touched: Instant::now(),
             saver: None,
             lights: crate::state::lights(),
@@ -767,7 +824,51 @@ impl Service {
             error: self.config_error.clone(),
             warning: self.shown_warning(),
             lights: self.lights,
+            pinned: self.pinned,
         }
+    }
+
+    /// Why the hub is on this profile, for the tray, Settings and scripts: a word for it, and
+    /// the app it's for.
+    fn why(&self) -> Json {
+        let because = if self.pinned {
+            "pinned"
+        } else if !self.follow {
+            "not_following"
+        } else if self.in_call == Some(self.active) && self.held_for.is_none() {
+            "call"
+        } else if self.app.is_some() {
+            "app"
+        } else if self.held_for.is_some() {
+            "picked"
+        } else {
+            "home"
+        };
+        let app = self.app.as_deref().filter(|_| because == "app");
+        json!({ "because": because, "app": app.map(app_name) })
+    }
+
+    /// Keep the hub on the profile it's on, whatever app comes to the front, or stop that.
+    fn set_pinned(&mut self, on: bool) {
+        if on == self.pinned {
+            return;
+        }
+        self.pinned = on;
+        if on {
+            log!("pinned to {}", self.profile().name);
+        } else {
+            log!("no longer pinned");
+            // Whoever is in front now has its say again.
+            self.last_window = None;
+            self.held_for = None;
+            if self.follow {
+                self.follow_app();
+            } else {
+                self.app = None;
+                self.show(self.home);
+            }
+        }
+        self.refresh_live(false);
     }
 
     pub fn run(mut self, ctl: Control) -> anyhow::Result<()> {
@@ -809,11 +910,13 @@ impl Service {
                 self.app.clone(),
                 self.shown_warning(),
                 self.lights,
+                self.pinned,
             );
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_scan = Some(Instant::now());
                 self.attach_new(&mut api);
             }
+            self.set_up_again();
             self.tick_on_screen();
             self.poll_input();
             self.flush_faders();
@@ -821,6 +924,8 @@ impl Service {
             self.tick_gestures();
             self.run_steps();
             self.expire_messages();
+            self.hear_of_trouble();
+            self.expire_marks();
             self.sync_api(&ctl.api_commands);
             let places = self.deck.tick();
             self.redraw_places(&places);
@@ -860,6 +965,7 @@ impl Service {
                 self.app.clone(),
                 self.shown_warning(),
                 self.lights,
+                self.pinned,
             ) != before
             {
                 let _ = ctl.status.send(self.status());
@@ -867,10 +973,18 @@ impl Service {
                     w.notice(self.shown_warning());
                 }
             }
+            let why = self.why();
+            if why != self.told_why {
+                if let Some(w) = &self.watchers {
+                    w.why(&why);
+                }
+                self.told_why = why;
+            }
             if self.mods.is_empty() {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        self.let_go();
 
         self.api = None;
         self.on_screen.stop();
@@ -925,6 +1039,7 @@ impl Service {
             }
             Command::Reload => self.reload(status),
             Command::FollowApps(on) => self.set_follow(on),
+            Command::Pin(on) => self.set_pinned(on),
             Command::Lights(s) => self.set_lights(s),
             Command::OnScreen(ask) => self.on_screen.open_window(&ask, &self.cfg.on_screen),
             Command::Api(call, reply) => {
@@ -938,9 +1053,11 @@ impl Service {
     fn go_dark(&mut self, why: &str) {
         log!("{why}: putting the hub's screens and lights out");
         self.asleep = true;
+        self.slept |= why == GOING_TO_SLEEP;
+        self.set_up_at = None;
         self.saver = None;
         crate::guard::tell("dark");
-        self.gestures.reset();
+        self.start_keys_over();
         self.steps.clear();
         self.fader_queue = FaderQueue::default();
         self.let_go_of_plugins();
@@ -988,6 +1105,9 @@ impl Service {
         self.ignore_input();
         log!("lighting the hub again");
         self.asleep = false;
+        if std::mem::take(&mut self.slept) {
+            self.set_up_at = Some(Instant::now() + SETTLED);
+        }
         self.touched = Instant::now();
         crate::guard::tell("lit");
         // Look at the window in front afresh.
@@ -998,6 +1118,40 @@ impl Service {
         }
         self.setup_all();
         self.tell_pages();
+    }
+
+    /// Waking up, Windows can start the modules afresh a moment after they were set up, which
+    /// leaves the dial on the animation it starts with. So a little later they're sent
+    /// everything once more.
+    fn set_up_again(&mut self) {
+        if self.set_up_at.is_none_or(|t| Instant::now() < t) {
+            return;
+        }
+        self.set_up_at = None;
+        log!("setting the hub up once more after waking");
+        for a in self.mods.iter_mut().filter(|a| !a.module.is_page()) {
+            a.drawn = Drawn::default();
+        }
+        self.setup_all();
+    }
+
+    /// Whatever is held down on the hub counts as let go: nothing more comes of it, and the keys
+    /// it held down go up.
+    fn let_go(&mut self) {
+        self.gestures.reset();
+        self.runner.let_go_all();
+    }
+
+    /// The keys do something else from now on: what was pressed, asked or marked on them is
+    /// over, and no trouble from before is put on them.
+    fn start_keys_over(&mut self) {
+        self.let_go();
+        self.asking = [None; 15];
+        self.marks = [None; 15];
+        self.asked.clear();
+        for (by, _) in &mut self.steps {
+            *by = None;
+        }
     }
 
     /// Listen for pages as the config says, attach their keypad and dial while there are any,
@@ -1027,6 +1181,8 @@ impl Service {
             Need::Remove => {
                 self.on_screen.shared.unplug();
                 self.mods.retain(|a| !a.module.is_page());
+                // What was held on it is never heard of again.
+                self.let_go();
             }
         }
         for ask in self.on_screen.asks() {
@@ -1223,7 +1379,7 @@ impl Service {
                 crate::i18n::set(cfg.language.as_deref());
                 crate::update::set_enabled(cfg.update_check);
                 self.cfg = cfg;
-                self.gestures.reset();
+                self.start_keys_over();
                 self.renderer = renderer;
                 self.config_error = None;
                 self.api_failed = None;
@@ -1364,7 +1520,7 @@ impl Service {
             Err(e) if device_trouble(&e) => {
                 self.failed(a, &e.context(what.to_owned()));
                 // What's held down on it now is never heard of again.
-                self.gestures.reset();
+                self.let_go();
                 self.let_go_of_plugins();
                 false
             }
@@ -1648,14 +1804,14 @@ impl Service {
     /// Tell the sampler what's on show, so it reads only that.
     fn want_live(&self) {
         let (keys, dial) = self.live_shown();
-        let playing = self
-            .cfg
-            .status_lights
-            .iter()
-            .any(|s| s.when == When::Playing)
-            .then_some(Live::NowPlaying);
-        self.live
-            .want(keys.into_iter().map(|(_, l)| l).chain(dial).chain(playing));
+        let looks = self.profile().keys.iter().flat_map(|k| &k.looks);
+        let whens = (self.cfg.status_lights.iter().map(|s| &s.when)).chain(looks.map(|l| &l.when));
+        self.live.want(
+            keys.into_iter()
+                .map(|(_, l)| l)
+                .chain(dial)
+                .chain(whens.filter_map(When::needs)),
+        );
     }
 
     /// What `kind` looks like now, on `key` or (`dial`) the round screen.
@@ -1735,6 +1891,20 @@ impl Service {
                 }
             }
             Live::Timer => self.countdown.view(dial),
+            Live::Stopwatch => self.stopwatch.view(),
+            Live::Disk => load(snap.disk, "DISK", &snap.disk_was),
+            Live::NetDown | Live::NetUp => {
+                let down = kind == Live::NetDown;
+                net_view(snap.net.map(|(i, o)| if down { i } else { o }), down)
+            }
+            Live::Battery => match snap.battery {
+                Some(b) => reading(
+                    Some(b.level),
+                    if b.charging { "CHARGING" } else { "BATTERY" },
+                    false,
+                ),
+                None => reading(None, "NO BATTERY", true),
+            },
             Live::Weather => match &self.cfg.weather {
                 Some(w) => {
                     let f = w.units == crate::config::Units::Fahrenheit;
@@ -1830,6 +2000,18 @@ impl Service {
             self.send_key(a, key, &DynamicImage::ImageRgb8(face))?;
             return Ok(());
         }
+        if self.asking[key as usize].is_some() {
+            let text = crate::i18n::tr("Press again");
+            let face =
+                self.renderer
+                    .key_face(a.key_size(), ASKING_COLOR, None, Some(&text), DEFAULT_FG);
+            a.shown[key as usize] = None;
+            self.send_key(a, key, &DynamicImage::ImageRgb8(face))?;
+            return Ok(());
+        }
+        if self.marks[key as usize].is_some() {
+            return self.draw_marked_key(a, key);
+        }
         if p.key(key).is_some_and(|k| k.plugin.is_some())
             && let Some(face) = self.deck.key_face(&self.renderer, imaging::KEY, key)
         {
@@ -1867,6 +2049,34 @@ impl Service {
                 self.show_frames(a, AnimAt::Key(key), frames)
             }
         }
+    }
+
+    /// Draw `key` as it is, held still, with a mark on it: what it did last didn't work.
+    fn draw_marked_key(&self, a: &mut Attached, key: u8) -> anyhow::Result<()> {
+        let p = self.profile();
+        let plugin = p.key(key).is_some_and(|k| k.plugin.is_some());
+        let plugin = plugin.then(|| self.deck.key_face(&self.renderer, imaging::KEY, key));
+        let mut face = match (plugin.flatten(), p.key(key).and_then(|k| k.show)) {
+            (Some(face), _) => face,
+            (None, Some(kind)) => {
+                let view = self.view(kind, false, Some(key));
+                live_key_face(&self.renderer, p, key, a.key_size(), &view)
+            }
+            (None, None) => {
+                let state = KeyState {
+                    toggled: self.is_toggled(key),
+                    look: self.looks[key as usize],
+                    dot: None,
+                };
+                key_faces(&self.renderer, p, key, state, None, a.key_size())?
+                    .swap_remove(0)
+                    .0
+                    .to_rgb8()
+            }
+        };
+        crate::render::draw_trouble(&mut face);
+        a.shown[key as usize] = None;
+        self.send_key(a, key, &DynamicImage::ImageRgb8(face))
     }
 
     /// The dial's screen as the plugin action on it draws it.
@@ -2058,6 +2268,9 @@ impl Service {
             "home_profile": self.cfg.profiles[self.home].name,
             "app_in_front": self.app,
             "follow_apps": self.follow,
+            "pinned": self.pinned,
+            "why": self.why(),
+            "last_problem": self.trouble.as_ref().map(|(why, _)| why),
             "modules": self.mods.iter().filter(|a| !a.module.is_page()).map(|a| json!({
                 "model": a.module.model.name(),
                 "serial": a.module.serial,
@@ -2106,6 +2319,7 @@ impl Service {
                     self.redraw_places(&redraw);
                     return Ok(json!({ "ran": "the plugin action" }));
                 }
+                self.acting = Some(control);
                 let Some(action) = action else {
                     let what = match how {
                         How::Press => "press",
@@ -2124,7 +2338,9 @@ impl Service {
                         self.profile().name
                     ));
                 };
-                self.try_act(&action).map_err(|e| format!("{e:#}"))?;
+                let done = self.try_act(&action);
+                self.acting = None;
+                done.map_err(|e| format!("{e:#}"))?;
                 Ok(json!({ "ran": format!("{action:?}") }))
             }
             Call::Run(action) => {
@@ -2576,7 +2792,7 @@ impl Service {
             }
             // A message is on the key: wait under it.
             if let AnimAt::Key(k) = anim.at
-                && self.messages[k as usize].is_some()
+                && self.is_covered(k)
             {
                 anim.due = now + Duration::from_millis(200);
                 continue;
@@ -2606,7 +2822,7 @@ impl Service {
                 // Only the keys whose part of the picture changed; for a scene, not those
                 // it doesn't cover or that show a message.
                 let jpeg = &ka.frames[ka.frame].0[key];
-                if jpeg.is_empty() || (ka.scene.is_some() && self.messages[key].is_some()) {
+                if jpeg.is_empty() || (ka.scene.is_some() && self.is_covered(key as u8)) {
                     continue;
                 }
                 if *jpeg != ka.frames[before].0[key] {
@@ -2659,7 +2875,8 @@ impl Service {
     /// Redraw live keys and screens whose reading changed (or all of them, with `force`).
     /// Show the status lights that apply now, and the profile's lighting where none does.
     /// Whether `w` holds now.
-    fn fact(&self, w: When) -> bool {
+    fn fact(&self, w: &When) -> bool {
+        let hot = |t: Option<f32>, over: u8| t.is_some_and(|t| t > f32::from(over));
         match w {
             When::Always => true,
             When::Muted => self.current_volume().is_some_and(|(_, m)| m),
@@ -2680,6 +2897,31 @@ impl Service {
             When::DiscordMuted => crate::discord::muted(),
             When::DiscordDeafened => crate::discord::deafened(),
             When::DiscordInVoice => crate::discord::in_voice(),
+            When::Pinned => self.pinned,
+            When::App(rule) => rule.matches(&self.window.0, &self.window.1),
+            When::Time(hours) => hours.has(crate::live::minute()),
+            When::CpuOver(n) => crate::live::over(&self.live.get().cpu_was, *n),
+            When::RamOver(n) => crate::live::over(&self.live.get().ram_was, *n),
+            When::GpuOver(n) => crate::live::over(&self.live.get().gpu_was, *n),
+            When::CpuTempOver(n) => hot(crate::temps::now().cpu, *n),
+            When::GpuTempOver(n) => hot(crate::temps::now().gpu, *n),
+            When::BatteryUnder(n) => {
+                let battery = self.live.get().battery;
+                battery.is_some_and(|b| !b.charging && b.level < *n)
+            }
+        }
+    }
+
+    /// Look at which app is in front, for looks that go by it. A window that only passes by,
+    /// such as the taskbar, doesn't count.
+    fn look_in_front(&mut self) {
+        let lights = self.cfg.status_lights.iter().map(|s| &s.when);
+        let looks = self.profile().keys.iter().flat_map(|k| &k.looks);
+        if !(lights.chain(looks.map(|l| &l.when))).any(|w| matches!(w, When::App(_))) {
+            return;
+        }
+        if let Some(w) = foreground::current().filter(|w| !w.is_passing() && !w.exe.is_empty()) {
+            self.window = (w.exe, w.title);
         }
     }
 
@@ -2691,7 +2933,7 @@ impl Service {
     ) -> Vec<(u8, Option<usize>)> {
         let mut changed = Vec::new();
         for k in self.profile().keys.iter().filter(|k| !k.looks.is_empty()) {
-            let now = k.look_holding(|w| *facts.entry(w).or_insert_with(|| self.fact(w)));
+            let now = k.look_holding(|w| *facts.entry(w.clone()).or_insert_with(|| self.fact(w)));
             if k.key < 15 && now != self.looks[k.key as usize] {
                 changed.push((k.key, now));
             }
@@ -2701,6 +2943,7 @@ impl Service {
 
     /// Work out every key's look afresh, before the profile is drawn.
     fn settle_looks(&mut self) {
+        self.look_in_front();
         self.looks = [None; 15];
         for (key, look) in self.looks_now(&mut Default::default()) {
             self.looks[key as usize] = look;
@@ -2719,6 +2962,7 @@ impl Service {
         for k in self.profile().keys.iter().filter(|k| k.key < 15) {
             dots[k.key as usize] = match &k.action {
                 _ if k.running.is_some() => self.open[k.key as usize].then_some(Dot::Green),
+                Some(Action::Pin(_)) if self.pinned && k.dot != Some(false) => Some(Dot::Green),
                 Some(a) if k.dot != Some(false) && k.looks.is_empty() && k.toggle.is_none() => {
                     dot_for(a)
                 }
@@ -2773,6 +3017,7 @@ impl Service {
         if self.asleep {
             return;
         }
+        self.look_in_front();
         let mut facts: std::collections::HashMap<When, bool> = Default::default();
         for (key, look) in self.looks_now(&mut facts) {
             self.looks[key as usize] = look;
@@ -2786,8 +3031,9 @@ impl Service {
         if self.cfg.status_lights.is_empty() && self.mods.iter().all(|a| a.status.is_none()) {
             return;
         }
-        let mut holds =
-            |w: When, this: &Self| -> bool { *facts.entry(w).or_insert_with(|| this.fact(w)) };
+        let mut holds = |w: &When, this: &Self| -> bool {
+            *facts.entry(w.clone()).or_insert_with(|| this.fact(w))
+        };
         let lights = |a: &Attached| {
             matches!(a.module.model, Model::Base | Model::Knob3 | Model::Slider5)
                 .then(|| led_module(a.module.model))
@@ -2805,7 +3051,7 @@ impl Service {
                 .iter()
                 .filter(|_| self.lights != LightSwitch::Off)
                 .filter(|s| s.lights.covers(module))
-                .find(|s| holds(s.when, self))
+                .find(|s| holds(&s.when, self))
                 .map(|s| StatusLook {
                     effect: s.effect.unwrap_or(LedEffect::Static),
                     color: s.color,
@@ -2887,7 +3133,7 @@ impl Service {
         }
         let key_views: Vec<(u8, View)> = keys
             .iter()
-            .filter(|&&(k, _)| self.messages[k as usize].is_none())
+            .filter(|&&(k, _)| !self.is_covered(k))
             .map(|&(k, l)| (k, self.view(l, false, Some(k))))
             .collect();
         let dial_view = dial.map(|l| self.view(l, true, None));
@@ -2947,7 +3193,7 @@ impl Service {
                         let slid = matches!(e, Event::Sliders(_));
                         if slid && a.module.is_page() {
                             // It tells only of the slider that moved, not where the rest are.
-                            a.faders = Some([UNMOVED; 5]);
+                            a.faders = Some([Slider::at(UNMOVED); 5]);
                         } else if let Some(w) = &self.watchers {
                             w.tell(&e);
                         }
@@ -2962,7 +3208,7 @@ impl Service {
             }
         }
         if !lost.is_empty() {
-            self.gestures.reset();
+            self.let_go();
             self.let_go_of_plugins();
         }
         for i in lost.into_iter().rev() {
@@ -2981,11 +3227,13 @@ impl Service {
             if self.saver.is_some() {
                 // The touch that wakes the screens does nothing else.
                 self.end_saver();
-                self.gestures.reset();
+                self.let_go();
                 return;
             }
         }
         for input in todo {
+            let mut by = None;
+            self.held_down = false;
             let action = match input {
                 Input::Act(a) => Some(a),
                 Input::Plugin(place, down) => {
@@ -3009,17 +3257,22 @@ impl Service {
                 Input::Fader(..) => None,
                 Input::Press(c) => {
                     let b = Binding::of(&self.cfg.profiles[self.active], c);
+                    by = Some(c);
+                    self.held_down = true;
                     self.gestures.press(c, now, b)
                 }
                 Input::Release(c) => {
                     let b = Binding::of(&self.cfg.profiles[self.active], c);
+                    by = Some(c);
+                    self.runner.let_go(c);
                     self.gestures.release(c, now, b)
                 }
             };
             if let Some(a) = action {
-                self.act(&a);
+                self.act(by, &a);
             }
         }
+        self.held_down = false;
     }
 
     /// Holds whose time is up, single presses no second press followed.
@@ -3029,8 +3282,8 @@ impl Service {
         let due = self
             .gestures
             .tick(Instant::now(), t.hold(), t.double(), |c| Binding::of(p, c));
-        for a in due {
-            self.act(&a);
+        for (c, a) in due {
+            self.act(Some(c), &a);
         }
     }
 
@@ -3043,18 +3296,101 @@ impl Service {
                 }
                 self.steps_wait = None;
             }
-            let Some(step) = self.steps.pop_front() else {
+            let Some((by, step)) = self.steps.pop_front() else {
                 return;
             };
-            self.act(&step);
+            self.act(by, &step);
         }
     }
 
-    fn act(&mut self, action: &Action) {
+    /// Do `action`, which `by` asked for. What goes wrong is said there.
+    fn act(&mut self, by: Option<Pressable>, action: &Action) {
+        let before = std::mem::replace(&mut self.acting, by);
         if let Err(e) = self.try_act(action) {
             // Not what it types or runs: that could be a password.
-            log!("{}: {e:#}", action.kind());
+            self.failed_at(by, &action.kind(), &format!("{e:#}"));
         }
+        self.acting = before;
+    }
+
+    /// Something `by` asked for didn't work: mark the key, and say why in the log and in
+    /// Settings. `what` is for the log only.
+    fn failed_at(&mut self, by: Option<Pressable>, what: &str, why: &str) {
+        let now = Instant::now();
+        if let Some(Pressable::Key(k)) = by
+            && !self.asleep
+        {
+            let marked = self.marks[usize::from(k)].replace(now + MARKED).is_some();
+            if !marked {
+                self.redraw_key(k);
+            }
+        }
+        let same = self
+            .trouble
+            .as_ref()
+            .is_some_and(|(w, at)| w == why && now.duration_since(*at) < SAID_AGAIN);
+        // A press is answered each time; a knob that turns isn't, step after step.
+        if same && by.is_none() {
+            return;
+        }
+        self.trouble = Some((why.to_owned(), now));
+        if !what.is_empty() {
+            log!("{what}: {why}");
+        }
+        if let Some(w) = &self.watchers {
+            w.failed(by, why);
+        }
+    }
+
+    /// Trouble found out about after the press was over, on a thread of its own.
+    fn hear_of_trouble(&mut self) {
+        for (who, why) in crate::trouble::take() {
+            let by = self
+                .asked
+                .get(who)
+                .filter(|(_, at)| at.elapsed() < BLAMED)
+                .map(|(c, _)| *c);
+            // Whoever tells of it has put it in the log already.
+            self.failed_at(by, "", &format!("{who}: {why}"));
+        }
+    }
+
+    /// Take down marks and questions whose time is up.
+    fn expire_marks(&mut self) {
+        let now = Instant::now();
+        for key in 0..15u8 {
+            let i = usize::from(key);
+            let mut due = false;
+            for at in [&mut self.marks[i], &mut self.asking[i]] {
+                due |= at.take_if(|t| now >= *t).is_some();
+            }
+            if due {
+                self.redraw_key(key);
+            }
+        }
+    }
+
+    /// A key with `confirm` was pressed: ask, or if that was the answer, do what it does.
+    fn confirm(&mut self, key: u8) -> anyhow::Result<()> {
+        let i = usize::from(key);
+        let now = Instant::now();
+        let asked = self.asking[i].take().is_some_and(|until| now < until);
+        if !asked {
+            self.asking[i] = Some(now + ASKED);
+        }
+        self.redraw_key(key);
+        let action = self.profile().key(key).and_then(|k| k.press()).cloned();
+        match action {
+            Some(a) if asked => self.try_act(&a),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `key` shows something else than its own face now, which comes and goes: a
+    /// message, a question or a mark.
+    fn is_covered(&self, key: u8) -> bool {
+        let i = usize::from(key);
+        self.messages[i].is_some() || self.asking[i].is_some() || self.marks[i].is_some()
     }
 
     fn try_act(&mut self, action: &Action) -> anyhow::Result<()> {
@@ -3069,8 +3405,31 @@ impl Service {
                 }
             };
         }
+        if let Some(by) = self.acting
+            && let Some(who) = crate::trouble::who(action)
+        {
+            self.asked.insert(who, (by, Instant::now()));
+        }
         if let Action::Toggle(key) = action {
             return self.toggle(*key);
+        }
+        if let Action::Confirm(key) = action {
+            return self.confirm(*key);
+        }
+        if let (Action::HoldKeys(combo), true, Some(by)) = (action, self.held_down, self.acting) {
+            return self.runner.hold(by, combo);
+        }
+        if let Action::Pin(to) = action {
+            self.set_pinned(to.from(self.pinned));
+            return Ok(());
+        }
+        if let Action::Stopwatch(what) = action {
+            match what {
+                crate::config::StopwatchDo::Start => self.stopwatch.press(),
+                crate::config::StopwatchDo::Reset => self.stopwatch = Stopwatch::default(),
+            }
+            self.refresh_live(false);
+            return Ok(());
         }
         if let Action::Menu(what) = action {
             return self.menu(*what);
@@ -3106,7 +3465,8 @@ impl Service {
                 self.show_page(to.from(p.page, p.page_count()));
             }
             Effect::Steps(steps) => {
-                self.steps.extend(steps);
+                let by = self.acting;
+                self.steps.extend(steps.into_iter().map(|s| (by, s)));
                 self.run_steps();
             }
             Effect::Wait(ms) => {
@@ -3154,8 +3514,12 @@ impl Service {
                 .runner
                 .set_level(&sets, level)
                 .and_then(|e| self.take_effect(e));
+            if let Some(who) = crate::trouble::who_for(&sets) {
+                // It isn't the key's doing, whatever goes wrong now.
+                self.asked.remove(who);
+            }
             if let Err(e) = done {
-                log!("fader {}: {e:#}", i + 1);
+                self.failed_at(None, &format!("fader {}", i + 1), &format!("{e:#}"));
             }
         }
     }
@@ -3202,7 +3566,7 @@ impl Service {
         if let Some(w) = &self.watchers {
             w.page(n);
         }
-        self.gestures.reset();
+        self.start_keys_over();
         let started = Instant::now();
         self.setup_all();
         log!(
@@ -3235,7 +3599,7 @@ impl Service {
         self.menu_pressed = None;
         // A profile comes in on its first page.
         self.cfg.profiles[i].show_page(0);
-        self.gestures.reset();
+        self.start_keys_over();
         match &self.app {
             Some(exe) => log!("profile: {} (for {exe})", self.profile().name),
             None => log!("profile: {}", self.profile().name),
@@ -3282,7 +3646,7 @@ impl Service {
         self.follow = on;
         self.last_window = None;
         self.held_for = None;
-        if !on {
+        if !on && !self.pinned {
             self.app = None;
             self.show(self.home);
         }
@@ -3292,7 +3656,7 @@ impl Service {
     /// camera, as Windows records. A call starting puts its profile on the hub; once it ends,
     /// the profile follows the app in front again.
     fn check_calls(&mut self) {
-        if !self.follow || !self.cfg.profiles.iter().any(|p| p.stay_in_calls) {
+        if !self.follow || self.pinned || !self.cfg.profiles.iter().any(|p| p.stay_in_calls) {
             return;
         }
         let now = self.cfg.profile_for_call(&crate::in_use::apps());
@@ -3316,7 +3680,7 @@ impl Service {
 
     /// Switch to the profile of the app in front, or back home when it has none.
     fn follow_app(&mut self) {
-        if !self.follow {
+        if !self.follow || self.pinned {
             return;
         }
         let Some(w) = foreground::current() else {
@@ -3447,6 +3811,9 @@ fn action_word(a: &Action) -> Option<&'static str> {
         Action::Brightness(_) | Action::HubBrightness(_) => "Brightness",
         Action::Page(_) => "Page",
         Action::Timer(_) => "Timer",
+        Action::Stopwatch(_) => "Stopwatch",
+        Action::MonitorInput(_) => "Monitor input",
+        Action::Pin(_) => "Pin",
         Action::Media(_) | Action::Seek(_) => "Media",
         Action::Lights(_) | Action::Lighting(_) => "Lights",
         Action::Sound(_) => "Sound",
@@ -3562,6 +3929,51 @@ impl Countdown {
     }
 }
 
+/// What the `stopwatch` action counts: started, paused, resumed.
+#[derive(Debug, Default)]
+struct Stopwatch {
+    /// What it had counted when it was last paused.
+    before: Duration,
+    /// Running: since when.
+    since: Option<Instant>,
+}
+
+impl Stopwatch {
+    /// Start, pause or resume it.
+    fn press(&mut self) {
+        match self.since.take() {
+            Some(at) => self.before += at.elapsed(),
+            None => self.since = Some(Instant::now()),
+        }
+    }
+
+    fn view(&self) -> View {
+        let so_far = self.before + self.since.map_or(Duration::ZERO, |at| at.elapsed());
+        let paused = self.since.is_none() && !self.before.is_zero();
+        View::Reading {
+            // Whole seconds gone by, where a countdown shows the one it's in.
+            value: clock_text(Duration::from_secs(so_far.as_secs())),
+            caption: if paused { "PAUSED" } else { "STOPWATCH" }.into(),
+            level: None,
+            dim: self.since.is_none(),
+            art: Art::Plain,
+        }
+    }
+}
+
+/// How much is coming in (`down`) or going out over the network.
+fn net_view(bytes: Option<u64>, down: bool) -> View {
+    let way = if down { "\u{2193}" } else { "\u{2191}" };
+    let (value, unit) = bytes.map_or(("\u{2013}".to_owned(), "KB/s"), crate::live::rate);
+    View::Reading {
+        value,
+        caption: format!("{way} {unit}"),
+        level: None,
+        dim: bytes.is_none(),
+        art: Art::Plain,
+    }
+}
+
 /// 25:00, or 1:05:00 past an hour. Rounded up, so it shows 0:00 only when it's over.
 fn clock_text(d: Duration) -> String {
     let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
@@ -3592,7 +4004,7 @@ const SAMPLE_LOAD: [u8; 40] = [
 /// Made-up readings, for `--preview` and for pictures of keys that aren't on the hub.
 pub(crate) fn sample_view(kind: Live, dial: bool) -> View {
     let art = match kind {
-        Live::Cpu | Live::Ram | Live::Gpu => Art::Load(SAMPLE_LOAD.to_vec()),
+        Live::Cpu | Live::Ram | Live::Gpu | Live::Disk => Art::Load(SAMPLE_LOAD.to_vec()),
         Live::CpuTemp | Live::GpuTemp => Art::Temperature,
         Live::Weather => Art::Weather(2, false),
         _ => Art::Plain,
@@ -3615,6 +4027,11 @@ pub(crate) fn sample_view(kind: Live, dial: bool) -> View {
         Live::AppVolume => reading(&pct(65), "Spotify", Some(65)),
         Live::Mic => reading(&pct(80), "MIC", Some(80)),
         Live::Timer => reading("25:00", "TIMER", Some(100)),
+        Live::Stopwatch => reading("1:23", "STOPWATCH", None),
+        Live::Disk => reading(&pct(12), "DISK", Some(12)),
+        Live::Battery => reading(&pct(82), "BATTERY", Some(82)),
+        Live::NetDown => net_view(Some(12_400_000), true),
+        Live::NetUp => net_view(Some(860_000), false),
         Live::Weather => reading("12\u{b0}", "Cloudy", None),
         Live::CpuTemp => reading("54\u{b0}", "CPU TEMP", Some(54)),
         Live::GpuTemp => reading("48\u{b0}", "GPU TEMP", Some(48)),
@@ -3841,8 +4258,9 @@ mod tilt_tests {
     fn only_sliders_that_moved_count() {
         let mut last = None;
         // The report when the module is attached says where they stand, and does nothing.
-        assert!(moved_sliders(&mut last, [10, 20, 30, 40, 50]).is_empty());
-        let moved = moved_sliders(&mut last, [10, 25, 30, 40, 0]);
+        let t = Instant::now();
+        assert!(moved_sliders(&mut last, [10, 20, 30, 40, 50], t).is_empty());
+        let moved = moved_sliders(&mut last, [10, 25, 30, 40, 0], t);
         let got: Vec<(u8, u8)> = moved
             .iter()
             .filter_map(|i| match i {
@@ -3851,6 +4269,44 @@ mod tilt_tests {
             })
             .collect();
         assert_eq!(got, [(1, 25), (4, 0)]);
+    }
+
+    /// The reports, `gap` apart, that a slider standing at `from` takes for moves.
+    fn slid(from: u8, gap: u64, to: &[u8]) -> Vec<u8> {
+        let mut s = Slider::at(from);
+        let t = Instant::now();
+        (to.iter().zip(1..))
+            .filter(|&(&n, i)| s.moved(n, t + Duration::from_millis(gap * i)))
+            .map(|(n, _)| *n)
+            .collect()
+    }
+
+    #[test]
+    fn a_slider_resting_between_two_values_isnt_moving() {
+        let nothing: [u8; 0] = [];
+        assert_eq!(slid(50, 30, &[51, 50, 51, 50, 51, 50]), nothing);
+        assert_eq!(slid(50, 5000, &[51, 50, 51, 50]), nothing);
+        // Left there by a hand: it settles on one of the two.
+        assert_eq!(
+            slid(40, 30, &[45, 49, 50, 51, 50, 51, 50, 51]),
+            [45, 49, 50, 51]
+        );
+        // One that shakes by more is found out.
+        let shaky: Vec<u8> = [52, 50].repeat(20);
+        assert!(slid(50, 100, &shaky).len() < 10);
+    }
+
+    #[test]
+    fn a_slider_follows_the_hand_to_both_ends() {
+        // Slowly up, step by step, and back.
+        assert_eq!(slid(50, 100, &[51, 52, 53, 54]), [52, 53, 54]);
+        assert_eq!(slid(54, 100, &[52, 51, 50]), [52, 51, 50]);
+        assert_eq!(slid(50, 3000, &[51, 52, 53, 54]), [52, 54]);
+        // All the way, however slowly.
+        assert_eq!(slid(1, 3000, &[0]), [0]);
+        assert_eq!(slid(99, 3000, &[100]), [100]);
+        // Then it shakes at the end without starting again.
+        assert_eq!(slid(3, 100, &[1, 0, 1, 0, 1, 0]), [1, 0]);
     }
 
     #[test]
@@ -3960,24 +4416,85 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
                     .map(|t| Input::Act(t.action(*down))),
             );
         }
-        Event::Sliders(now) => out.extend(moved_sliders(&mut a.faders, *now)),
+        Event::Sliders(now) => {
+            out.extend(moved_sliders(&mut a.faders, *now, Instant::now()));
+        }
         _ => {}
     }
     out
 }
 
 /// The module reports every slider together, and once on its own when attached: only a slider
-/// that moved since the `last` report counts.
-fn moved_sliders(last: &mut Option<[u8; 5]>, now: [u8; 5]) -> Vec<Input> {
-    let Some(was) = last.replace(now) else {
+/// that a hand moved since then counts.
+fn moved_sliders(sliders: &mut Option<[Slider; 5]>, now: [u8; 5], when: Instant) -> Vec<Input> {
+    let Some(sliders) = sliders else {
+        *sliders = Some(now.map(Slider::at));
         return Vec::new();
     };
-    now.iter()
-        .zip(was.iter())
-        .enumerate()
-        .filter(|(_, (n, w))| n != w)
-        .filter_map(|(i, (&n, _))| FaderNo::from_index(i as u8).map(|no| Input::Fader(no, n)))
+    (sliders.iter_mut().zip(now).enumerate())
+        .filter_map(|(i, (s, n))| {
+            let no = FaderNo::from_index(i as u8)?;
+            s.moved(n, when).then_some(Input::Fader(no, n))
+        })
         .collect()
+}
+
+/// Where a slider stands. One that rests between two values reports both in turn, for as long
+/// as it rests there: that's no hand moving it, and would set its volume over and over, against
+/// whatever else changed it meanwhile.
+#[derive(Debug, Clone, Copy)]
+struct Slider {
+    at: u8,
+    /// The way it moved last (up when true), and when.
+    last: Option<(bool, Instant)>,
+    /// How far it has to go, against the way it moved last or from rest, to count as moved:
+    /// more once it's seen to shake by more.
+    slack: u8,
+    /// How many times in a row it went back a little way.
+    shakes: u8,
+}
+
+impl Slider {
+    /// Moving within this long of its last step, it's still being moved.
+    const MOVING: Duration = Duration::from_millis(1000);
+    /// The most it's taken to shake by.
+    const SLACK: u8 = 5;
+
+    fn at(at: u8) -> Self {
+        Self {
+            at,
+            last: None,
+            slack: 2,
+            shakes: 0,
+        }
+    }
+
+    /// Whether a report of `now` means it was moved there.
+    fn moved(&mut self, now: u8, when: Instant) -> bool {
+        if now == self.at {
+            return false;
+        }
+        let (by, up) = (now.abs_diff(self.at), now > self.at);
+        let moving = (self.last).filter(|(_, t)| when.saturating_duration_since(*t) < Self::MOVING);
+        let onward = moving.is_some_and(|(way, _)| way == up);
+        // The ends are always reached: a volume all the way down is to be silent.
+        if by < self.slack && !onward && now != 0 && now != 100 {
+            return false;
+        }
+        let back = moving.is_some_and(|(way, _)| way != up);
+        self.shakes = if back && by < Self::SLACK {
+            self.shakes + 1
+        } else {
+            0
+        };
+        if self.shakes >= 4 {
+            self.slack = self.slack.max(by + 1);
+            self.shakes = 0;
+        }
+        self.at = now;
+        self.last = Some((up, when));
+        true
+    }
 }
 
 /// The knob at `index`, when a plugin action is on it.
@@ -4346,6 +4863,211 @@ mod tests {
     }
 
     #[cfg(windows)]
+    const HELD: &str = r##"
+        [[profiles]]
+        name = "First"
+        [[profiles.keys]]
+        key = 0
+        action = { hold_keys = "f23" }
+        hold = { page = "next" }
+        [[profiles.keys]]
+        key = 1
+        label = "End"
+        color = "#00ff00"
+        confirm = true
+        action = { stopwatch = "start" }
+        [[profiles.keys]]
+        key = 2
+        color = "#00ff00"
+        action = { profile = "Second" }
+        [[profiles.keys]]
+        key = 3
+        color = "#00ff00"
+        action = { home_assistant = { service = "light.toggle", entity = "light.desk" } }
+        [[profiles.keys]]
+        key = 4
+        action = { pin = "toggle" }
+        [[profiles.keys]]
+        key = 5
+        color = "#00ff00"
+        action = { sound = "nothing-here.mp3" }
+        [[profiles]]
+        name = "Second"
+    "##;
+
+    #[cfg(windows)]
+    #[test]
+    fn keys_stay_down_as_long_as_the_control_does() {
+        let mut b = bench("held", HELD);
+        let held = |b: &Bench| b.s.runner.holding();
+        b.press(0, true);
+        b.read();
+        assert_eq!(held(&b), [Pressable::Key(0)]);
+        // However long: it's no hold.
+        std::thread::sleep(Duration::from_millis(600));
+        b.s.tick_gestures();
+        assert_eq!(held(&b), [Pressable::Key(0)]);
+        b.press(0, false);
+        b.read();
+        assert!(held(&b).is_empty());
+        // Nothing is left down when what holds it goes: the profile, the light, the module.
+        let ways: [fn(&mut Bench); 4] = [
+            |b| b.s.switch_profile("Second"),
+            |b| b.s.go_dark("test"),
+            |b| b.s.show_page(0),
+            |b| {
+                let gone = Event::Keys([false; 15]);
+                b.pad.send(gone).unwrap();
+                b.read();
+            },
+        ];
+        for (i, way) in ways.into_iter().enumerate() {
+            b.press(0, true);
+            b.read();
+            assert_eq!(held(&b).len(), 1, "{i}");
+            way(&mut b);
+            if i == 2 {
+                // It's on that page already: the key is held still.
+                assert_eq!(held(&b).len(), 1);
+                b.s.let_go();
+            }
+            assert!(held(&b).is_empty(), "{i}");
+            b.press(0, false);
+            b.s.wake();
+            b.read();
+            b.s.switch_profile("First");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_that_asks_first_waits_for_a_second_press() {
+        let mut b = bench("asks", HELD);
+        let runs = |b: &Bench| b.s.stopwatch.since.is_some();
+        let press = |b: &mut Bench, k| {
+            b.press(k, true);
+            b.press(k, false);
+            b.read();
+        };
+        press(&mut b, 1);
+        assert!(!runs(&b));
+        let asks = b.shown(1).unwrap();
+        assert!(has(&asks, ASKING_COLOR.0) && !has(&asks, [0, 255, 0]));
+        press(&mut b, 1);
+        assert!(runs(&b));
+        assert!(has(&b.shown(1).unwrap(), [0, 255, 0]));
+        // Unanswered, it goes back to how it was, and the next press asks again.
+        press(&mut b, 1);
+        b.s.asking[1] = Instant::now().checked_sub(Duration::from_millis(1));
+        b.s.expire_marks();
+        assert!(has(&b.shown(1).unwrap(), [0, 255, 0]));
+        press(&mut b, 1);
+        assert!(runs(&b));
+        // Another profile forgets the question.
+        b.s.switch_profile("Second");
+        assert_eq!(b.s.asking, [None; 15]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_says_when_it_did_not_work() {
+        let mut b = bench("fails", HELD);
+        // Whatever other tests ran into meanwhile isn't this one's.
+        crate::trouble::take();
+        let press = |b: &mut Bench, k| {
+            b.press(k, true);
+            b.press(k, false);
+            b.read();
+        };
+        let red = [229, 57, 53];
+        press(&mut b, 3);
+        assert!(b.s.marks[3].is_some());
+        let marked = b.shown(3).unwrap();
+        assert!(has(&marked, red) && has(&marked, [0, 255, 0]));
+        assert!(b.s.trouble.as_ref().unwrap().0.contains("Home Assistant"));
+        b.s.marks[3] = Instant::now().checked_sub(Duration::from_millis(1));
+        b.s.expire_marks();
+        assert!(!has(&b.shown(3).unwrap(), red));
+        // Found out later, on another thread: it's put on the key that asked.
+        press(&mut b, 5);
+        let until = Instant::now() + Duration::from_secs(5);
+        while b.s.marks[5].is_none() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
+            b.s.hear_of_trouble();
+        }
+        assert!(has(&b.shown(5).unwrap(), red));
+        // What works leaves no mark.
+        press(&mut b, 4);
+        assert!(b.s.marks[4].is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pinned_profile_stays() {
+        let text = HELD.replace("name = \"Second\"", "name = \"Second\"\napps = [\"never\"]");
+        let mut b = bench("pinned", &text);
+        assert_eq!(b.s.why()["because"], "home");
+        b.press(4, true);
+        b.press(4, false);
+        b.read();
+        assert!(b.s.pinned);
+        assert_eq!(b.s.why()["because"], "pinned");
+        assert_eq!(b.s.dots_now()[4], Some(Dot::Green));
+        b.s.last_window = None;
+        b.s.follow_app();
+        assert_eq!(b.s.last_window, None);
+        // Picked by hand, another is on show, and stays then.
+        b.s.switch_profile("Second");
+        assert_eq!(b.s.profile().name, "Second");
+        assert_eq!(b.s.status_json()["pinned"], true);
+        b.s.set_pinned(false);
+        assert_eq!(b.s.profile().name, "Second");
+        b.s.set_follow(false);
+        assert_eq!(b.s.why()["because"], "not_following");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn after_sleep_the_modules_are_set_up_once_more() {
+        let mut b = bench("slept", HELD);
+        b.s.go_dark("the monitors turned off");
+        b.s.wake();
+        assert!(b.s.set_up_at.is_none());
+        b.s.go_dark("the monitors turned off");
+        b.s.go_dark(GOING_TO_SLEEP);
+        b.s.wake();
+        let at = b.s.set_up_at.unwrap();
+        b.s.set_up_again();
+        assert_eq!(b.s.set_up_at, Some(at));
+        b.s.set_up_at = Some(Instant::now());
+        b.s.set_up_again();
+        assert!(b.s.set_up_at.is_none() && !b.s.slept);
+    }
+
+    #[test]
+    fn a_stopwatch_counts_pauses_and_goes_on() {
+        let mut w = Stopwatch::default();
+        let shown = |w: &Stopwatch| match w.view() {
+            View::Reading {
+                value,
+                caption,
+                dim,
+                ..
+            } => (value, caption, dim),
+            _ => unreachable!(),
+        };
+        assert_eq!(shown(&w), ("0:00".into(), "STOPWATCH".into(), true));
+        w.press();
+        w.before = Duration::from_millis(83_900);
+        assert_eq!(shown(&w), ("1:23".into(), "STOPWATCH".into(), false));
+        w.press();
+        assert_eq!(shown(&w).1, "PAUSED");
+        w.press();
+        assert!(!shown(&w).2);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_slider_moved_in_the_dark_counts_from_where_it_ended_up() {
         let mut b = bench("dark-slider", PAGES);
@@ -4353,7 +5075,7 @@ mod tests {
         let port = Port::page(Model::Slider5, b.shared.clone(), from_sliders);
         b.s.mods.push(Attached::new(port));
         let i = b.s.mods.len() - 1;
-        b.s.mods[i].faders = Some([10, 20, 30, 40, 50]);
+        b.s.mods[i].faders = Some([10, 20, 30, 40, 50].map(Slider::at));
         b.s.fader_queue.moved(FaderNo::from_index(4).unwrap(), 50);
         b.s.go_dark("test");
         sliders.send(Event::Sliders([90, 20, 30, 40, 50])).unwrap();
@@ -4361,8 +5083,11 @@ mod tests {
         assert_eq!(b.s.fader_queue.waiting, [None; 5]);
         // It stands at 90 now: only what moves from there is a move.
         let faders = &mut b.s.mods[i].faders;
-        assert!(moved_sliders(faders, [90, 20, 30, 40, 50]).is_empty());
-        assert_eq!(moved_sliders(faders, [80, 20, 30, 40, 50]).len(), 1);
+        assert!(moved_sliders(faders, [90, 20, 30, 40, 50], Instant::now()).is_empty());
+        assert_eq!(
+            moved_sliders(faders, [80, 20, 30, 40, 50], Instant::now()).len(),
+            1
+        );
     }
 
     #[cfg(windows)]

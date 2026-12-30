@@ -180,6 +180,7 @@ function helpers() {
       document.querySelector('#modal .buttons .btn').click();
     }
     const actions = ACTIONS.map(([t]) => defaultAction(t)).filter(Boolean);
+    actions.push({ stopwatch: 'reset' }, { pin: 'off' }, { monitor_input: { monitor: 2, input: 'usbc' } }, { app_volume: { app: ['spotify', 'vlc'], step: 'mute' } });
     actions.push({ lighting: 'profile' }, { sound: 'stop' }, { sound: { folder: 'Sounds', volume: 40 } }, { close: { app: 'spotify', force: true } });
     actions.push(...OBS_DO.map(([k]) => ({ obs: OBS_NEW[k] || k })), { obs: { source: 'Webcam', scene: 'Desk', show: true } });
     actions.push(...SL_DO.map(([k]) => ({ streamlabs: OBS_NEW[k] || k })), ...TWITCH_DO.map(([k]) => ({ twitch: TWITCH_NEW[k] || k })), { twitch: { marker: 'Boss fight' } },
@@ -195,6 +196,29 @@ function helpers() {
     select({ t: 'none' });
     select({ t: 'key', i: 9 });
     await visit('a key for an app');
+    for (const [name] of LIVE) {
+      commit(() => putKey(P(), 9, { key: 9, show: name }));
+      select({ t: 'none' });
+      select({ t: 'key', i: 9 });
+      await visit(`a key showing ${name}`);
+    }
+    commit(() => putKey(P(), 9, { key: 9, label: '…', confirm: true, action: { volume: 1 }, looks: WHEN.filter(([w]) => w !== 'always').map(([w]) => ({ when: newWhen(w) })) }));
+    select({ t: 'none' });
+    select({ t: 'key', i: 9 });
+    window.MH.input({ t: 'failed', key: 9, text: '…' });
+    await visit('a key with every look');
+    for (const because of ['pinned', 'not_following', 'call', 'app', 'picked', 'home']) {
+      window.MH.input({ t: 'why', why: { because, app: 'spotify' } });
+      select({ t: 'none' });
+      select({ t: 'profile' });
+      await visit(`the profile, ${because}`);
+    }
+    for (const [k] of FADER_SETS) {
+      commit(() => { P().faders = { 1: k ? { sets: { app_volume: { app_volume: ['spotify', 'vlc'] }, midi: { midi: { cc: 7 } }, obs: { obs: '' }, streamlabs: { streamlabs: '' }, light: { light: '' } }[k] || k } : {} }; });
+      select({ t: 'none' });
+      select({ t: 'fader', n: 1 });
+      await visit(`a fader for ${k || 'nothing'}`);
+    }
   };
 }
 
@@ -648,7 +672,7 @@ const TESTS = {
       const box = document.querySelector('.lib-search');
       same(document.activeElement === box, true, 'Ctrl+F goes to the search');
       const names = LIBRARY.flatMap(([, list]) => list.map((a) => a.name));
-      const extra = ['Lights off / on', 'Record', 'Stream'];
+      const extra = ['Lights off / on', 'Record', 'Stream', 'Stay on this profile', ...LIVE.map(([, name]) => name)];
       same(Object.keys(ALSO).filter((n) => !names.includes(n) && !extra.includes(n)), [], 'words for things that aren’t there');
       const finds = async (q, name) => {
         box.value = q;
@@ -1003,6 +1027,112 @@ for (const lang of LANGUAGES) {
 
 /* -------------------------------------------------------------- run them */
 
+/* Holding, asking, pinning, and what didn't work. */
+Object.assign(TESTS, {
+  async 'looks go by an app, the time or a level'(page) {
+    await page.open();
+    await page.run(async () => {
+      const box = (label) => document.querySelector(`#panel [aria-label="${label}"]`);
+      const set = (label, v, type = 'change') => { const el = box(label); el.value = v; el.dispatchEvent(new Event(type, { bubbles: true })); };
+      const when = () => keyOf(P(), 9).looks[0].when;
+      commit(() => putKey(P(), 9, { key: 9, label: 'x', looks: [{ when: 'mic_muted', color: '#C62828' }] }));
+      select({ t: 'key', i: 9 });
+      await settle();
+      set('Look 1: when', 'app');
+      set('Look 1: app', 'Chrome.exe: YouTube');
+      same(when(), { app: 'chrome: YouTube' }, 'an app');
+      set('Look 1: app', 'C:\\x.exe');
+      same(when(), { app: 'chrome: YouTube' }, 'a path isn’t one');
+      set('Look 1: when', 'time');
+      same(when(), { time: '22:00-07:00' });
+      set('Look 1: from', '18:30');
+      same(when(), { time: '18:30-07:00' }, 'from');
+      set('Look 1: to', '18:30');
+      same(when(), { time: '18:30-07:00' }, 'never the same');
+      set('Look 1: when', 'cpu_over');
+      set('Look 1: level', '55', 'input');
+      same(when(), { cpu_over: 55 });
+      set('Look 1: level', '100', 'input');
+      same(when(), { cpu_over: 55 }, 'nothing is over 100 %');
+      set('Look 1: when', 'muted');
+      same(when(), 'muted');
+      select({ t: 'general' });
+    });
+  },
+
+  async 'several apps, and a monitor’s inputs'(page) {
+    await page.open('faders');
+    await page.run(async () => {
+      const box = (label) => document.querySelector(`#panel [aria-label="${label}"]`);
+      const type = (label, v) => { const el = box(label); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+      const chip = (text) => [...document.querySelectorAll('#panel .inputs button')].find((b) => b.textContent === text);
+      commit(() => { P().faders = { 1: { sets: { app_volume: '' } } }; });
+      select({ t: 'fader', n: 1 });
+      type('App', 'spotify, vlc ,');
+      same(P().faders[1].sets, { app_volume: ['spotify', 'vlc'] }, 'a group');
+      same(problems().length, 0);
+      type('App', 'spotify, ');
+      same(P().faders[1].sets, { app_volume: 'spotify' }, 'one');
+      type('App', 'spotify, C:\\vlc.exe');
+      same(problems().length, 1, 'a path is a problem');
+      type('App', 'spotify');
+      commit(() => putKey(P(), 9, { key: 9, action: defaultAction('monitor_input') }));
+      select({ t: 'key', i: 9 });
+      await settle();
+      const input = () => keyOf(P(), 9).action.monitor_input;
+      chip('USB-C').click();
+      same(input(), { input: ['dp1', 'hdmi1', 'usbc'] });
+      chip('DisplayPort 1').click();
+      chip('HDMI 1').click();
+      same(input(), { input: 'usbc' }, 'one is no list');
+      chip('USB-C').click();
+      same(input(), { input: 'usbc' }, 'never none');
+      const m = box('Which monitor');
+      m.value = '2';
+      m.dispatchEvent(new Event('change', { bubbles: true }));
+      same(input(), { input: 'usbc', monitor: 2 });
+    });
+  },
+
+  async 'why the hub is on its profile, and keeping it there'(page) {
+    await page.open();
+    await page.run(async () => {
+      const why = document.querySelector('#why');
+      await until(() => !why.hidden, 'the reason');
+      same(why.textContent, 'The profile for when no app has its own');
+      const pin = () => why.querySelector('button');
+      same(pin().getAttribute('aria-pressed'), 'false');
+      pin().click();
+      await until(() => pin().getAttribute('aria-pressed') === 'true', 'the pin');
+      same(window.__calls.includes('pin'), true);
+      window.MH.input({ t: 'why', why: { because: 'app', app: 'code' } });
+      same(why.textContent, 'Because code is in front');
+      // Another profile is being edited than the hub shows: it isn't about that one.
+      S.p = 1;
+      renderAll();
+      same(why.hidden, true);
+    });
+  },
+
+  async 'what didn’t work is said on its key'(page) {
+    await page.open();
+    await page.run(async () => {
+      await until(() => !document.querySelector('#why').hidden, 'the hub’s profile');
+      select({ t: 'key', i: 4 });
+      const note = () => document.querySelector('#panel .key-failed');
+      same(note(), null);
+      window.MH.input({ t: 'failed', key: 4, text: 'OBS isn’t running' });
+      same(note().textContent.includes('OBS isn’t running'), true);
+      same(document.querySelector('#toast').textContent, 'Key 5 didn’t work: OBS isn’t running');
+      select({ t: 'key', i: 5 });
+      same(note(), null, 'another key');
+      select({ t: 'key', i: 4 });
+      note().querySelector('button').click();
+      same(note(), null, 'dismissed');
+    });
+  },
+});
+
 /* What 0.3.8 put right. */
 Object.assign(TESTS, {
   async 'what’s set in one box stays when another is changed'(page) {
@@ -1239,6 +1369,7 @@ Object.assign(TESTS, {
     const bad = await page.run(async () => {
       const out = new Set();
       const look = (where) => document.querySelectorAll('button, input, select, textarea').forEach((el) => {
+        el.closest('details')?.setAttribute('open', '');
         if (el.checkVisibility() && /inset|outset/.test(getComputedStyle(el).borderTopStyle)) out.add(`${where}: ${el.outerHTML.slice(0, 120)}`);
       });
       await everywhere(async (where) => look(where));

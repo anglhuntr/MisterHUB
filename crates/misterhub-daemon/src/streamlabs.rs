@@ -62,6 +62,8 @@ struct Sound {
     muted: bool,
 }
 
+pub const NAME: &str = "Streamlabs Desktop";
+
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
 static KEEPER: Keeper<Conn> = Keeper::new();
 
@@ -346,7 +348,8 @@ impl Conn {
         // Something asked for that took a while, and didn't work out.
         if m["isRejected"].as_bool() == Some(true) {
             let said = d["message"].as_str().or(d.as_str()).unwrap_or("it failed");
-            log!("Streamlabs Desktop: {said}");
+            log!("{NAME}: {said}");
+            crate::trouble::tell(NAME, said);
             return;
         }
         let what = m["resourceId"].as_str().unwrap_or("");
@@ -457,7 +460,7 @@ impl Conn {
 
 impl Link for Conn {
     type Do = Do;
-    const NAME: &'static str = "Streamlabs Desktop";
+    const NAME: &'static str = NAME;
 
     fn connect(to: &str) -> anyhow::Result<Self> {
         let mut c = Self::open(to)?;
