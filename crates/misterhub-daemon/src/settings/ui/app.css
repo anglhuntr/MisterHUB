@@ -419,7 +419,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 /* ---------- the board of modules ---------- */
 /* The board is drawn at --s of its size. What's written on it gets bigger as that gets smaller,
    as far as there's room, so it can still be read. (What's on the keys is the hub's own.) */
-.board { --name-size: clamp(12.5px, 10.5px / var(--s, 1), 18px); --small-size: clamp(11px, 10px / var(--s, 1), 17px); position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
+.board { --small-size: clamp(11px, 10px / var(--s, 1), 17px); position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
 /* The light under the hub, on what it stands on. */
 .pool { position: absolute; border-radius: 40px; filter: blur(38px); transform: translateY(16px); opacity: 0.6; pointer-events: none; }
 .pool .lit { inset: -14px; border-radius: 40px; }
@@ -510,15 +510,11 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 /* Not plugged in: dimmed, but solid, so the light under the hub doesn't show through. */
 .card.away { filter: brightness(0.6) saturate(0.75); }
 .card-body { flex: 1; position: relative; }
-/* A module's name goes along its top edge, over its picture, so what's on it can be in the very
-   middle, as on the real one. The base's goes under its modules. */
+/* The way into a module's settings is in its top corner, over its picture, so what's on it can be
+   in the very middle, as on the real one. The base's are under its modules. */
 .card-foot {
-  position: absolute; z-index: 2; left: 0; right: 0; top: 0; height: 38px; flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 13px 0 18px;
-  pointer-events: none;
-  color: #d2d2da; font-size: var(--name-size); font-weight: 600;
+  position: absolute; z-index: 2; right: 0; top: 0; height: 38px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 4px 11px 0 0;
 }
-.card-foot > * { pointer-events: auto; }
-.card-foot .name { flex: 1; }
 /* A module's own settings: an icon that reads as a button against the dark card. */
 .card-foot .foot-btn {
   --size: clamp(28px, 24px / var(--s, 1), 36px); display: grid; place-items: center; width: var(--size); height: var(--size); padding: 0; flex: none;
@@ -528,12 +524,6 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .card-foot .foot-btn svg { width: 60%; height: 60%; }
 .card-foot .foot-btn:hover { background: rgba(255, 255, 255, 0.2); color: #fff; }
 .card-foot .foot-btn.on { color: #111; background: #fff; border-color: #fff; }
-.card-foot .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
-.dot.on { background: var(--good); box-shadow: 0 0 8px rgba(47, 212, 154, 0.7); }
-.away-note { color: var(--text-3); font-weight: 500; }
-/* The dial's rim comes up to where this would be: it's read out, and shown by pointing at the name. */
-.card.round .away-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .hit { cursor: pointer; }
 /* What's selected: a white line, with black inside it to keep it off a light key. */

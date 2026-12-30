@@ -306,7 +306,7 @@
     "Looking for modules…": "モジュールを検索しています…",
     "Firmware and screen sizes are what each module told MisterHUB when it last took it over.": "ファームウェアと画面サイズは、MisterHUB が最後に制御を引き継いだときに各モジュールから報告された値です。",
     "Not connected": "未接続",
-    "· not connected": "· 未接続",
+    "{0} · not connected": "{0} · 未接続",
     "Lighting": "ライティング",
     "(from “{0}”)": "(「{0}」から)",
     "Key {0}: {1}{2}": "キー {0}: {1}{2}",

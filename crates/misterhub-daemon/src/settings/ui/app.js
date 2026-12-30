@@ -173,7 +173,7 @@ function h(tag, attrs, ...kids) {
 /** Labels (buttons, headings, tabs, menu items, field names, choices) are written in Title
  * Case in English; hints and messages stay sentences. */
 const LABEL_TAGS = new Set(['button', 'h1', 'h2', 'h3', 'h4', 'label', 'option', 'summary', 'legend', 'th']);
-const LABEL_CLASS = /(^|\s)(lib-name|lbl|p-title|cap|pp-label|gallery-group|tab|mod-name)(\s|$)/;
+const LABEL_CLASS = /(^|\s)(lib-name|lbl|p-title|cap|pp-label|gallery-group|tab)(\s|$)/;
 function isLabel(tag, cls) {
   return LABEL_TAGS.has(tag) || LABEL_CLASS.test(cls || '');
 }
@@ -2441,24 +2441,10 @@ function layout(kinds) {
 }
 
 /** The size a module's drawing is made at: upright. Its controls are in the middle of it, as on
- * the real one, with the name along the top. */
+ * the real one. */
 function uprightBody(kind) {
   const m = MODULES[kind];
   return [m.w * GRID.pitch - GRID.gap, m.h * GRID.pitch - GRID.gap];
-}
-
-/** How wide the controls of a long module are together. On its side they go from top to bottom,
- * and have to fit clear of the name. On a square one they always do. */
-const REACH = { keypad: 480, roller: 482, sliders: 432 };
-
-/** "Connected", with the serial, firmware and screen the service learned, for a tooltip. */
-function moduleWords(d) {
-  if (!d) return 'Connected';
-  const i = d.info || {};
-  // Line by line (and MisterHUB's description piece by piece), so each is translated whole.
-  const about = i.about ? i.about.split(', ').map((s) => tr(s)).join(', ') : null;
-  return ['Connected', d.serial ? `Serial ${d.serial}` : null, i.firmware ? `Firmware ${i.firmware}` : null, about, i.warning || null]
-    .filter(Boolean).map((s) => tr(s)).join('\n');
 }
 
 /** The modules MisterHUB sees, for Advanced. */
@@ -2477,23 +2463,21 @@ function card(kind, name, box, body, foot = []) {
   const here = present(kind);
   let inner = body;
   if (box.rot !== undefined) {
-    // Draw the module upright, then turn (and if need be shrink) it to fit how it sits.
+    // Draw the module upright, then turn it to how it sits.
     const [uw, uh] = uprightBody(kind);
-    const s = box.rot % 180 ? Math.min(box.width / uh, (box.height - 64) / (REACH[kind] || 0), 1) : 1;
     inner = h('div', {
       class: `card-turn${box.rot % 180 ? ' sideways' : ''}`,
-      style: { width: `${uw}px`, height: `${uh}px`, transform: `translate(-50%, -50%) rotate(${box.rot}deg) scale(${s})`, '--unturn': `${-box.rot}deg` },
+      style: { width: `${uw}px`, height: `${uh}px`, transform: `translate(-50%, -50%) rotate(${box.rot}deg)`, '--unturn': `${-box.rot}deg` },
     }, body);
   }
-  const picture = h('div', { class: 'card-body' }, inner);
-  const names = h('div', { class: 'card-foot' },
-    h('span', { class: `dot${S.devices && here ? ' on' : ''}`, title: here ? moduleWords(S.devices?.find((d) => d.kind === kind)) : 'Not connected' }),
-    h('span', { class: 'name mod-name', title: here ? null : 'Not connected' }, name, here ? '' : h('span', { class: 'away-note' }, ' · not connected')),
-    foot);
+  // What a module is can be seen, so its name is only read out, or shown by pointing at one
+  // that isn't plugged in.
+  const words = here ? name : `${name} · not connected`;
   return h('div', {
     class: `card${here ? '' : ' away'}${box.onBase === false ? ' shelf' : ''}`,
+    role: 'group', 'aria-label': words, title: here ? null : words,
     style: { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` },
-  }, kind === 'base' ? [picture, names] : [names, picture]);
+  }, h('div', { class: 'card-body' }, inner), h('div', { class: 'card-foot' }, foot));
 }
 
 function footButton(name, title, sel) {
@@ -2619,7 +2603,6 @@ function renderStage() {
     .map(([x, y]) => h('i', { class: 'socket', style: { left: `${GRID.pad + x * GRID.pitch - GRID.gap / 2}px`, top: `${GRID.pad + y * GRID.pitch - GRID.gap / 2}px` } }));
   const baseCard = card('base', 'Base', plate,
     sockets, [footButton('gear', 'Base settings', { t: 'base' }), footButton('light', 'Base lighting', { t: 'lighting', m: 'base' })]);
-  dialCard?.classList.add('round');
   baseCard.classList.add('plate');
   baseCard.classList.toggle('sel-ring', isSel('base'));
   // Its light runs all round the edge, and falls on what the hub stands on.

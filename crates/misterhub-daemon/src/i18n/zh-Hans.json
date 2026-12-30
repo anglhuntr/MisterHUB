@@ -306,7 +306,7 @@
     "Looking for modules…": "正在查找模块…",
     "Firmware and screen sizes are what each module told MisterHUB when it last took it over.": "固件和屏幕尺寸是各模块在 MisterHUB 上次接管它时报告的信息。",
     "Not connected": "未连接",
-    "· not connected": "· 未连接",
+    "{0} · not connected": "{0} · 未连接",
     "Lighting": "灯光",
     "(from “{0}”)": "（来自“{0}”）",
     "Key {0}: {1}{2}": "按键 {0}：{1}{2}",

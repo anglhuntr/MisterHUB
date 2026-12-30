@@ -348,7 +348,8 @@ away, the list of ready-made actions and the PC's apps.
   the modules' gears, profiles and Settings. **Show the tour again** is under General › Start-up.
 - Click the light bulb on the base, the knobs or the faders for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
 MisterHUB starts in. Modules that aren't plugged in are hidden; **Show … modules that aren't
-connected** under the hub brings them back, dimmed, to set them up ahead.
+connected** under the hub brings them back, dimmed, to set them up ahead. Point at a dimmed one to
+see its name.
 
 The board is laid out the way your modules sit on the base, turned the way they are turned, and
 it follows along when you move one. Each connector on the base is a port of a USB hub inside it,

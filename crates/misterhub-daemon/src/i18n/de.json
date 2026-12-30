@@ -306,7 +306,7 @@
     "Looking for modules…": "Module werden gesucht…",
     "Firmware and screen sizes are what each module told MisterHUB when it last took it over.": "Firmware und Bildschirmgrößen hat jedes Modul MisterHUB gemeldet, als MisterHUB es zuletzt übernommen hat.",
     "Not connected": "Nicht verbunden",
-    "· not connected": "· nicht verbunden",
+    "{0} · not connected": "{0} · nicht verbunden",
     "Lighting": "Beleuchtung",
     "(from “{0}”)": "(aus „{0}“)",
     "Key {0}: {1}{2}": "Taste {0}: {1}{2}",
