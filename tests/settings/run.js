@@ -480,6 +480,22 @@ const TESTS = {
 };
 const LINK = '0123456789abcdef0123456789abcdef';
 Object.assign(TESTS, {
+  async 'the ideas scroll inside the window, down to the last one'(page) {
+    for (const [w, h] of [[1240, 800], [900, 600]]) {
+      await page.size(w, h);
+      await page.open();
+      await page.run(async () => {
+        browseIdeas();
+        await until(() => document.querySelector('.ideas'), 'the ideas');
+        const inside = (el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; };
+        same(inside([...document.querySelectorAll('.modal button')].pop()), true, 'the Close button is in the window');
+        const list = document.querySelector('.ideas');
+        list.scrollTop = list.scrollHeight;
+        same(inside([...list.querySelectorAll('.gallery-card')].pop()), true, 'the last idea can be reached');
+      });
+    }
+  },
+
   async 'on screen: the page seals as MisterHUB does, and as Node does'() {
     const Seal = vm.runInNewContext(`${fs.readFileSync(path.join(SRC, 'on_screen/ui/seal.js'), 'utf8')};Seal`, { TextEncoder, crypto: crypto.webcrypto });
     const same = (a, b, what) => { if (a !== b) throw new Error(`${what}: ${a}, not ${b}`); };
