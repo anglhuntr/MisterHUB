@@ -230,6 +230,11 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// A number to answer, as the server makes one for every page.
+    fn number() -> String {
+        random_hex(16).unwrap()
+    }
+
     #[test]
     fn hmac_matches_the_standards_examples() {
         // RFC 4231, test case 2; then a key longer than a block is hashed first.
@@ -240,10 +245,15 @@ mod tests {
         // The page works these out for itself: tests/settings/run.js has the same ones.
         let key = "0123456789abcdef0123456789abcdef";
         assert_eq!(
-            proof(key, "n1"),
+            hmac(key, "MisterHUB page n1"),
             "069d218b5346b8837f7a9389d45b102caa23ce70c7a981ec0caa31edc416533c"
         );
-        assert_eq!(own_key(key, "n1"), "3a0336391a7b1574531cb42759ba385b");
+        let own = hmac(key, "MisterHUB phone n1");
+        assert_eq!(&own[..32], "3a0336391a7b1574531cb42759ba385b");
+        let n = number();
+        assert_eq!(proof(key, &n), hmac(key, &format!("MisterHUB page {n}")));
+        let own = hmac(key, &format!("MisterHUB phone {n}"));
+        assert_eq!(own_key(key, &n), own[..32]);
         assert_eq!(hmac(&"k".repeat(64), "x").len(), 64);
         assert_ne!(hmac(&"k".repeat(65), "x"), hmac(&"k".repeat(64), "x"));
     }
@@ -251,25 +261,23 @@ mod tests {
     #[test]
     fn an_invitation_works_once_and_not_for_long() {
         let mut b = Book::default();
+        let [n1, n2, n3, n4] = std::array::from_fn(|_| number());
         b.invite("invitation".into(), 1000);
-        assert_eq!(b.check("n1", "wrong", "x", 1001), None);
-        let late = proof("invitation", "n1");
-        assert_eq!(b.check("n1", &late, "x", 1000 + GOOD_FOR), None);
+        assert_eq!(b.check(&n1, "wrong", "x", 1001), None);
+        let late = proof("invitation", &n1);
+        assert_eq!(b.check(&n1, &late, "x", 1000 + GOOD_FOR), None);
         // With the clock put back, it isn't good for longer either.
-        assert_eq!(b.check("n1", &late, "x", 10), None);
+        assert_eq!(b.check(&n1, &late, "x", 10), None);
 
         let got = b
-            .check("n1", &proof("invitation", "n1"), " My\nphone ", 1001)
+            .check(&n1, &proof("invitation", &n1), " My\nphone ", 1001)
             .unwrap();
         assert!(got.new);
         assert_eq!(got.name, "Myphone");
         // The invitation is used up; the phone goes on with its own key.
-        assert_eq!(
-            b.check("n2", &proof("invitation", "n2"), "other", 1002),
-            None
-        );
-        let own = own_key("invitation", "n1");
-        let again = b.check("n3", &proof(&own, "n3"), "ignored", 2000).unwrap();
+        assert_eq!(b.check(&n2, &proof("invitation", &n2), "other", 1002), None);
+        let own = own_key("invitation", &n1);
+        let again = b.check(&n3, &proof(&own, &n3), "ignored", 2000).unwrap();
         assert_eq!(
             again,
             Known {
@@ -280,26 +288,27 @@ mod tests {
         );
         assert_eq!(b.phones[0].seen, 2000);
         // An answer to another number is no good.
-        assert_eq!(b.check("n4", &proof(&own, "n3"), "x", 2001), None);
+        assert_eq!(b.check(&n4, &proof(&own, &n3), "x", 2001), None);
     }
 
     #[test]
     fn a_removed_phone_is_out() {
         let s = Store::Memory(Default::default());
+        let [n, m] = std::array::from_fn(|_| number());
         let key = s.invite().unwrap();
         let known = s
-            .check("n", &proof(&key, "n"), "Phone")
+            .check(&n, &proof(&key, &n), "Phone")
             .unwrap()
             .expect("the invited phone is let in");
         assert!(s.has(&known.id));
         s.remove(&known.id).unwrap();
         assert!(!s.has(&known.id));
-        let own = own_key(&key, "n");
-        assert_eq!(s.check("m", &proof(&own, "m"), "Phone").unwrap(), None);
+        let own = own_key(&key, &n);
+        assert_eq!(s.check(&m, &proof(&own, &m), "Phone").unwrap(), None);
         // Nor is one whose invitation was taken back.
         let key = s.invite().unwrap();
         s.uninvite().unwrap();
-        assert_eq!(s.check("n", &proof(&key, "n"), "Phone").unwrap(), None);
+        assert_eq!(s.check(&n, &proof(&key, &n), "Phone").unwrap(), None);
     }
 
     #[test]

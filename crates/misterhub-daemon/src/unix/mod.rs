@@ -59,7 +59,7 @@ pub fn runtime_dir() -> PathBuf {
 
 /// A lock that one process at a time can hold; the system lets go of it when the process ends,
 /// however it ends.
-pub struct Lock(#[allow(dead_code)] File);
+pub struct Lock(File);
 
 impl Lock {
     /// Take the lock called `name`, or `None` when another process holds it.
@@ -80,6 +80,15 @@ impl Lock {
     /// Whether another process holds the lock called `name`.
     pub fn held(name: &str) -> bool {
         Lock::take(name).is_none()
+    }
+}
+
+impl Drop for Lock {
+    /// Closing the file isn't enough: a program being started at this moment has a copy of it
+    /// until it's running, and would keep the lock that long.
+    fn drop(&mut self) {
+        // SAFETY: a valid descriptor, still owned by the file.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
