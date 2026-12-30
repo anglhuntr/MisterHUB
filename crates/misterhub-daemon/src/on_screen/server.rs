@@ -105,14 +105,15 @@ pub fn start(
     } else {
         Ipv4Addr::LOCALHOST
     };
-    let listener = bind(at, port).with_context(|| format!("listening on {at}:{port}"))?;
-    start_on(listener, open, shared, window, phones)
+    let listeners = bind(at, port).with_context(|| format!("listening on {at}:{port}"))?;
+    start_on(listeners, open, shared, window, phones)
 }
 
-/// Listen on `port` for this program alone. Windows otherwise lets one program have it on every
-/// address and another on 127.0.0.1, where the on-screen window would then give the other its key.
+/// Listen on `port` for this program alone. Windows and macOS otherwise let one program have it on
+/// every address and another on 127.0.0.1, where the on-screen window would then give the other
+/// its key.
 #[cfg(windows)]
-fn bind(at: Ipv4Addr, port: u16) -> std::io::Result<TcpListener> {
+fn bind(at: Ipv4Addr, port: u16) -> std::io::Result<Vec<TcpListener>> {
     use std::os::windows::io::FromRawSocket;
     use windows::Win32::Networking::WinSock::{
         AF_INET, IN_ADDR, IN_ADDR_0, INVALID_SOCKET, IPPROTO_TCP, SO_EXCLUSIVEADDRUSE, SOCK_STREAM,
@@ -156,23 +157,71 @@ fn bind(at: Ipv4Addr, port: u16) -> std::io::Result<TcpListener> {
         if bind(s, (&raw const addr).cast::<SOCKADDR>(), len) != 0 || listen(s, 64) != 0 {
             return Err(last());
         }
-        Ok(listener)
+        Ok(vec![listener])
     }
 }
 
+/// macOS has no way to ask for a port alone, but nobody else can have 127.0.0.1 while this
+/// program does: there it listens on that too. (Linux refuses the second, whoever asks.)
 #[cfg(unix)]
-fn bind(at: Ipv4Addr, port: u16) -> std::io::Result<TcpListener> {
-    TcpListener::bind((at, port))
+fn bind(at: Ipv4Addr, port: u16) -> std::io::Result<Vec<TcpListener>> {
+    if !cfg!(target_os = "macos") || !at.is_unspecified() {
+        return Ok(vec![TcpListener::bind((at, port))?]);
+    }
+    let here = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let all = TcpListener::bind((at, here.local_addr()?.port()))?;
+    // Whoever connected may be gone by the time it's their turn: don't wait for them.
+    here.set_nonblocking(true)?;
+    all.set_nonblocking(true)?;
+    Ok(vec![here, all])
+}
+
+/// The next connection to any of `listeners`.
+#[cfg(unix)]
+fn accept(listeners: &[TcpListener]) -> std::io::Result<TcpStream> {
+    use std::os::fd::AsRawFd;
+    if let [one] = listeners {
+        return Ok(one.accept()?.0);
+    }
+    let mut fds: Vec<libc::pollfd> = listeners
+        .iter()
+        .map(|l| libc::pollfd {
+            fd: l.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    loop {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for (l, _) in listeners.iter().zip(&fds).filter(|(_, f)| f.revents != 0) {
+            match l.accept() {
+                Ok((stream, _)) => {
+                    // On macOS it takes after its listener.
+                    stream.set_nonblocking(false)?;
+                    return Ok(stream);
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn accept(listeners: &[TcpListener]) -> std::io::Result<TcpStream> {
+    Ok(listeners[0].accept()?.0)
 }
 
 fn start_on(
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     open: bool,
     shared: Arc<Shared>,
     window: Arc<std::sync::Mutex<Option<String>>>,
     phones: Store,
 ) -> anyhow::Result<Server> {
-    let port = listener.local_addr()?.port();
+    let port = listeners[0].local_addr()?.port();
     let ctx = Arc::new(Ctx {
         shared,
         phones,
@@ -185,7 +234,7 @@ fn start_on(
     let mine = ctx.clone();
     let thread = std::thread::Builder::new()
         .name("on-screen".into())
-        .spawn(move || listen(&listener, &mine))?;
+        .spawn(move || listen(&listeners, &mine))?;
     Ok(Server {
         ctx,
         port,
@@ -193,8 +242,9 @@ fn start_on(
     })
 }
 
-fn listen(listener: &TcpListener, ctx: &Arc<Ctx>) {
-    for stream in listener.incoming() {
+fn listen(listeners: &[TcpListener], ctx: &Arc<Ctx>) {
+    loop {
+        let stream = accept(listeners);
         if ctx.stop.load(Ordering::SeqCst) {
             return;
         }
@@ -686,7 +736,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let (shared, _asks) = Shared::new();
         let phones = Store::Memory(Default::default());
-        let s = start_on(listener, true, shared, Default::default(), phones).unwrap();
+        let s = start_on(vec![listener], true, shared, Default::default(), phones).unwrap();
         let origin = format!("http://127.0.0.1:{}", s.port);
         let link = s.ctx.phones.invite().unwrap();
         let mut phone = connect(s.port, &origin).unwrap();
@@ -715,6 +765,31 @@ mod tests {
         from_a.clear();
         assert!(Waiting::new(&s.ctx, Some(a)).is_some());
         assert!(s.ctx.waiting.lock().unwrap().is_empty());
+    }
+
+    /// Not on Windows, whose firewall would ask about it.
+    #[cfg(unix)]
+    #[test]
+    fn open_to_the_network_it_still_answers_here_and_stops() {
+        let (shared, _asks) = Shared::new();
+        let phones = Store::Memory(Default::default());
+        let window = Arc::new(std::sync::Mutex::new(Some("k".to_owned())));
+        let s = start(0, true, shared, window, phones).unwrap();
+        let port = s.port;
+        assert!(get(port, "/").starts_with("HTTP/1.1 200"));
+        let mut ws = connect(port, &format!("http://127.0.0.1:{port}")).unwrap();
+        assert_eq!(prove(&mut ws, "k")["t"], "in");
+        // Nobody else gets it on 127.0.0.1 meanwhile.
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
+        drop(ws);
+        let since = Instant::now();
+        drop(s);
+        assert!(since.elapsed() < Duration::from_millis(500));
+        // The connections just closed may hold on to the port for a moment.
+        while let Err(e) = bind(Ipv4Addr::UNSPECIFIED, port) {
+            assert!(since.elapsed() < Duration::from_secs(20), "{e}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

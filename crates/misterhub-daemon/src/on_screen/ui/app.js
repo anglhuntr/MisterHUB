@@ -204,31 +204,32 @@
   // ---- Pictures: 0 to 14 the keys, 15 what's behind them, 16 the dial.
 
   const BEHIND = 15, DIAL = 16;
-  const canvases = [];
-  const newest = [];
+  const canvases = new Map();
+  const newest = new Map();
   /** The last picture in each place, to turn when the hub is stood up. */
-  const images = [];
+  const images = new Map();
   let tall = false;
 
   function picture(data) {
     const b = new Uint8Array(data);
     const [place, kind] = b;
-    const canvas = canvases[place];
+    const canvas = canvases.get(place);
     if (!canvas) return;
-    const n = (newest[place] = (newest[place] || 0) + 1);
+    const n = (newest.get(place) || 0) + 1;
+    newest.set(place, n);
     if (kind === 2) {
       createImageBitmap(new Blob([b.subarray(2)], { type: 'image/jpeg' }))
         .then((img) => {
-          if (newest[place] !== n) return img.close();
-          if (images[place]) images[place].close();
-          images[place] = img;
+          if (newest.get(place) !== n) return img.close();
+          images.get(place)?.close();
+          images.set(place, img);
           paint(canvas, img);
         })
         .catch(() => {});
       return;
     }
-    if (images[place]) images[place].close();
-    images[place] = null;
+    images.get(place)?.close();
+    images.delete(place);
     canvas.width = canvas.height = 1;
     if (kind === 1) {
       const c = canvas.getContext('2d');
@@ -252,7 +253,7 @@
   function stand(up) {
     if (tall === up) return;
     tall = up;
-    images.forEach((img, place) => { if (img) paint(canvases[place], img); });
+    images.forEach((img, place) => paint(canvases.get(place), img));
   }
 
   // ---- Pressing and turning.
@@ -299,7 +300,7 @@
     const canvas = make('canvas');
     const el = make('button', 'key', canvas);
     el.type = 'button';
-    canvases[k] = canvas;
+    canvases.set(k, canvas);
     const on = `key:${k}`;
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -499,13 +500,11 @@
     if (parts !== built) {
       built = parts;
       for (const on of [...held.keys()]) if (!on.startsWith('key:')) up(on);
-      const seen = canvases[DIAL];
       const d = j.dial;
       $('dial').hidden = !(d.turn || d.press || d.screen);
       const [row, face] = round('dial', d, say('Dial'));
       // The picture on it stays: it's sent only when it changes.
-      canvases[DIAL] = seen || make('canvas');
-      face.prepend(canvases[DIAL]);
+      face.prepend(canvases.get(DIAL));
       $('dial').replaceChildren(row);
 
       const named = (row, name) => {
@@ -525,7 +524,10 @@
       $('faders').replaceChildren(...j.faders.map(fader));
       $('faders').hidden = !j.faders.length;
     }
-    for (const f of j.faders) faders.get(f.n)(f.level);
+    for (const f of j.faders) {
+      const move = faders.get(f.n);
+      if (typeof move === 'function') move(f.level);
+    }
 
     $('hub').classList.toggle('off', j.asleep);
     // With the screens out on the hub, the page only goes dim: a phone's is lit anyway.
@@ -582,8 +584,8 @@
 
   // ---- Off we go.
 
-  canvases[BEHIND] = $('behind');
-  canvases[DIAL] = make('canvas');
+  canvases.set(BEHIND, $('behind'));
+  canvases.set(DIAL, make('canvas'));
   const pads = Array.from({ length: 15 }, (_, k) => key(k));
   $('pad').append(...pads);
   learn().then(() => { if (!inside && !refused) note(say('Connecting…')); });
