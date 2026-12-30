@@ -114,6 +114,13 @@
 # A knob, wheel or the dial can take label = "Brush size": Settings names it that on the
 # picture of the hub (the hub itself doesn't show it).
 #
+# The dial can have a menu instead of a turn and a press: turn to choose a line, press to run it.
+#   [profiles.dial]
+#   menu = [
+#     { label = "Mute the mic", icon = "mic", action = { mic = "mute" } },
+#     { label = "Work", action = { profile = "Work" } },
+#   ]
+#
 # Keys (`action`), the dial and the knobs (`press`) can also have `hold` (held down) and
 # `double` (pressed twice quickly). With only a press action, it fires the moment the control
 # goes down. With a hold, a short press fires on release; with a double press, a short press

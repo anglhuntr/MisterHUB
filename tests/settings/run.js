@@ -150,6 +150,17 @@ function helpers() {
       if (sel.t !== 'none') select(sel);
       await visit(`the ${sel.t}`);
     }
+    commit(() => { P().dial.menu = [...newMenu(), {}]; });
+    select({ t: 'none' });
+    select({ t: 'dial' });
+    await visit('the dial with a menu');
+    commit(() => { delete P().dial.menu; });
+    for (const fresh of [false, true]) {
+      browseIdeas(fresh);
+      await until(() => document.querySelector('.ideas'), 'the ideas');
+      await visit(`the ideas${fresh ? ' for a new profile' : ''}`);
+      document.querySelector('#modal .buttons .btn').click();
+    }
     const actions = ACTIONS.map(([t]) => defaultAction(t)).filter(Boolean);
     actions.push({ lighting: 'profile' }, { sound: 'stop' }, { sound: { folder: 'Sounds', volume: 40 } }, { close: { app: 'spotify', force: true } });
     actions.push(...OBS_DO.map(([k]) => ({ obs: OBS_NEW[k] || k })), { obs: { source: 'Webcam', scene: 'Desk', show: true } });
@@ -243,6 +254,120 @@ const TESTS = {
       window.__fail = false;
       document.querySelector('#save').click();
       await until(() => window.__config.profiles[0].keys.some((k) => k.label === 'Two'), 'the save by hand');
+    });
+  },
+
+  async 'every idea goes on in one click, and comes off again'(page) {
+    await page.open();
+    await page.run(async () => {
+      const before = JSON.stringify(finalDoc());
+      const all = IDEAS.flatMap(([, list]) => list);
+      same(all.length > 10, true, 'plenty of ideas');
+      // Their icons are ones every PC has.
+      const common = window.__common.map((i) => i.name);
+      const icons = all.flatMap((i) => [i, ...ideaItems(i.keys), ...ideaItems(i.dial)]).map((x) => x.icon).filter(Boolean);
+      same(icons.filter((i) => !common.includes(i)), [], 'icons to download');
+      for (const idea of all) {
+        if (Array.isArray(idea.keys || idea.dial)) same(ideaItems(idea.keys || idea.dial).length, (idea.keys || idea.dial).length, `every action of “${idea.name}” is known`);
+        browseIdeas();
+        await until(() => document.querySelector('.ideas'), 'the ideas');
+        [...document.querySelectorAll('.ideas .gallery-card')].find((c) => c.querySelector('strong').textContent.toLowerCase() === idea.name.toLowerCase()).click();
+        await until(() => document.querySelector('#modal').hidden && JSON.stringify(finalDoc()) !== before, idea.name);
+        if (idea.dial) same(P().dial.menu.length, ideaItems(idea.dial).length, idea.name);
+        else {
+          const has = view(P()).keys.filter(keyHas).length;
+          same(has >= idea.keys.length, true, `${idea.name}: ${has} keys`);
+          // None of the keys that were there made way.
+          same(ownKey(S.doc.profiles[0], 0, 0).label, 'Play\nPause', idea.name);
+        }
+        undo();
+        same(JSON.stringify(finalDoc()), before, `after undoing ${idea.name}`);
+      }
+    });
+  },
+
+  async 'an idea that doesn’t fit gets a page, with keys there and back'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => { for (let i = 0; i < 13; i++) putKey(P(), i, { key: i, label: 'x', action: { keys: 'a' } }); });
+      const music = IDEAS[0][1][0];
+      addIdea(music);
+      same([P().pages.length, curPage()], [2, 1], 'the page');
+      same(ownKey(P(), 13, 0).action, { page: 'next' }, 'the key there');
+      same(ownKey(P(), 14, 1).action, { page: 'previous' }, 'the key back');
+      same(P().pages[1].keys.length, music.keys.length + 1, 'its keys');
+      addIdea(music, true);
+      same([P().name, P().keys.length], ['Music', music.keys.length], 'as a profile');
+    });
+  },
+
+  async 'the dial’s menu is made, filled and left again'(page) {
+    await page.open();
+    await page.run(async () => {
+      select({ t: 'dial' });
+      const button = (text) => [...document.querySelectorAll('#panel button')].find((b) => b.textContent.trim().toLowerCase() === text);
+      button('a menu').click();
+      same(P().dial.menu.length, 3, 'its first lines');
+      same(document.querySelectorAll('.dial-menu i').length, 3, 'on the picture of the dial');
+      const find = (name) => libraryGroups().flatMap(([, l]) => l).find((a) => a.name === name);
+      applyAction(find('Lock the PC'), { t: 'dial' });
+      same(P().dial.menu[3].label, 'Lock', 'an action from the list is a line');
+      const up = document.querySelector('#panel [aria-label="Move line 4 up"]');
+      up.click();
+      same(P().dial.menu[2].label, 'Lock', 'moved up');
+      const input = document.querySelector('#panel .menu-line input');
+      input.value = 'Go';
+      input.dispatchEvent(new Event('input'));
+      await until(() => window.__config?.profiles[0].dial.menu?.[0].label === 'Go', 'the save');
+      button('a turn and a press').click();
+      same([finalDoc().profiles[0].dial.menu, P().dial.turn], [undefined, { volume: 2 }], 'back as it was');
+      // One built on it that leaves the menu says so, or the base's would come back.
+      commit((d) => { d.profiles[0].dial.menu = newMenu(); S.p = 2; });
+      same(partOf(P(), 'dial').menu.length, 3, 'from its base');
+      commit(() => { P().dial = { menu: [] }; });
+      same([partOf(P(), 'dial').menu, finalDoc().profiles[2].dial], [[], { menu: [] }], 'without it');
+    });
+  },
+
+  async 'plugin actions run as steps, and copies keep their settings'(page) {
+    await page.open();
+    await page.run(async () => {
+      await until(() => S.plugins?.plugins.length, 'the plugins');
+      commit(() => putKey(P(), 9, { key: 9, action: { macro: [defaultAction('plugin')] } }));
+      select({ t: 'key', i: 9 });
+      const step = () => keyOf(P(), 9).action.macro[0].plugin;
+      same(step().action, 'com.discord.mute', 'only one that can be a step');
+      const state = document.querySelector('#panel [aria-label="Set it to"]');
+      state.value = '1';
+      state.dispatchEvent(new Event('change'));
+      same(step().state, 1, 'its state');
+      window.__copied = [];
+      copyKey(9);
+      S.sel = { t: 'key', i: 10 };
+      pasteKey(10);
+      const copy = keyOf(P(), 10).action.macro[0].plugin;
+      same(copy.id !== step().id, true, 'an id of its own');
+      await until(() => window.__copied.some(([, to]) => to === copy.id), 'its settings');
+      // Copied any other way, too.
+      commit(() => { P().knobs.left.press = clone(keyOf(P(), 9).action); });
+      const ids = [];
+      walk(P(), (o) => { if (o.plugin) ids.push(o.plugin.id); });
+      same(new Set(ids).size, ids.length, 'no id twice');
+    });
+  },
+
+  async 'a plugin’s own profile is added'(page) {
+    await page.open();
+    await page.run(async () => {
+      await until(() => S.plugins?.plugins.length, 'the plugins');
+      select({ t: 'plugins' });
+      const button = () => [...document.querySelectorAll('.plugin button')].find((b) => /add its profile/i.test(b.textContent));
+      button().click();
+      await until(() => S.doc.profiles.some((p) => p.name === 'Discord'), 'the profile');
+      await until(() => !document.querySelector('#modal').hidden, 'what came');
+      document.querySelector('#modal .btn').click();
+      select({ t: 'plugins' });
+      same(button(), undefined, 'no button once it’s here');
     });
   },
 

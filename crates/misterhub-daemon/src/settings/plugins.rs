@@ -6,15 +6,18 @@
 //! script that connects it to the service once it has loaded, as Stream Deck does.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use serde_json::{Value as Json, json};
 use wry::http::{Request, Response, header};
 
+use crate::mhz::Imported;
 use crate::plugins::install::{self, Package};
-use crate::plugins::manifest::{self, Launch, Plugin};
+use crate::plugins::manifest::{self, Launch, Plugin, ProfileDef};
 use crate::plugins::{self as pl, host};
+use crate::streamdeck;
 
 /// Where plugin files are served from (see [`super::PAGE_ORIGIN`]).
 #[cfg(windows)]
@@ -133,6 +136,8 @@ pub fn list(config: &Path) -> Json {
                         "dials": a.on_dials(),
                         "inspector": p.inspector(a).is_some(),
                         "tooltip": a.tooltip,
+                        "steps": a.as_step(),
+                        "states": a.states.iter().map(|s| s.name.as_ref().or(s.title.as_ref())).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -148,6 +153,7 @@ pub fn list(config: &Path) -> Json {
                 "problem": problem,
                 "running": state.and_then(|s| s["running"].as_bool()).unwrap_or(false),
                 "actions": actions,
+                "profiles": for_us(p).iter().map(|(d, _)| d.title()).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -210,9 +216,122 @@ pub fn remove(config: &Path, uuid: &str) -> anyhow::Result<Json> {
     }
 }
 
+/// The profiles that come with `p` and suit this hub: those for a Stream Deck +, which plugins
+/// take it for, else for a Stream Deck of 15 keys, else any.
+fn for_us(p: &Plugin) -> Vec<(&ProfileDef, PathBuf)> {
+    let mut all: Vec<(&ProfileDef, PathBuf)> = Vec::new();
+    for d in &p.manifest.profiles {
+        let rel = format!("{}.streamDeckProfile", d.name.replace('\\', "/"));
+        if let Some(f) = manifest::inside(&p.dir, &rel).filter(|f| f.is_file())
+            && !all.iter().any(|(other, _)| other.name == d.name)
+        {
+            all.push((d, f));
+        }
+    }
+    for kind in [pl::DEVICE_TYPE, 0] {
+        if all.iter().any(|(d, _)| d.device_type == Some(kind)) {
+            all.retain(|(d, _)| d.device_type == Some(kind));
+            break;
+        }
+    }
+    all
+}
+
+/// The UUIDs of every installed plugin's actions.
+pub fn action_ids(config: &Path) -> HashSet<String> {
+    let (plugins, _) = manifest::installed(&pl::dir(config));
+    plugins
+        .iter()
+        .flat_map(|p| p.manifest.actions.iter().map(|a| a.uuid.clone()))
+        .collect()
+}
+
+/// The profiles that come with the plugin `uuid` and aren't among `taken` yet.
+pub fn profiles(config: &Path, uuid: &str, taken: &[String]) -> anyhow::Result<Imported> {
+    let (plugins, _) = manifest::installed(&pl::dir(config));
+    let p = plugins
+        .iter()
+        .find(|p| p.uuid == uuid)
+        .context("no such plugin")?;
+    let actions = action_ids(config);
+    let folder = config.parent().unwrap_or(Path::new("."));
+    let mut taken = taken.to_vec();
+    let mut all = Imported::default();
+    for (d, file) in for_us(p) {
+        let name = d.title();
+        if taken.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        match streamdeck::from_file(&file, folder, &taken, Some(name), &actions) {
+            Ok(got) => {
+                let got = streamdeck::tidy(got);
+                let names = got.profiles.iter().filter_map(|p| p["name"].as_str());
+                taken.extend(names.map(str::to_owned));
+                all.profiles.extend(got.profiles);
+                all.notes.extend(got.notes);
+                all.ids.extend(got.ids);
+                all.plugin_settings.extend(got.plugin_settings);
+            }
+            Err(e) => all.notes.push(format!("{name}: {e:#}")),
+        }
+    }
+    streamdeck::link(&mut all);
+    keep_settings(config, &all.plugin_settings)?;
+    Ok(all)
+}
+
+/// Hand settings for new uses of plugin actions to the service, which keeps them all.
+pub fn keep_settings(config: &Path, settings: &[(String, Json)]) -> anyhow::Result<()> {
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let dir = pl::new_settings_dir(config);
+    std::fs::create_dir_all(&dir)?;
+    for (id, s) in settings {
+        // It names a file.
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            bail!("a plugin action's id isn't one of ours: {id:?}");
+        }
+        // Passwords and keys are among them: only this account may read the file. It gets its
+        // name once it's whole, as the service may look at any time.
+        let part = dir.with_file_name(format!(".settings-{id}.part"));
+        crate::desktop::write_private(&part, s.to_string().as_bytes())?;
+        std::fs::rename(&part, dir.join(format!("{id}.json")))?;
+    }
+    Ok(())
+}
+
+/// Give each new use of a plugin action (the second id) the settings of the one it was copied
+/// from (the first).
+pub fn copy_settings(config: &Path, pairs: &[(String, String)]) -> anyhow::Result<()> {
+    let read =
+        |f: &Path| -> Option<Json> { serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok() };
+    let kept = read(&pl::settings_path(config)).unwrap_or_default();
+    let new = pl::new_settings_dir(config);
+    let mut out: Vec<(String, Json)> = Vec::new();
+    for (from, to) in pairs {
+        let own = |id: &str| id.bytes().all(|b| b.is_ascii_alphanumeric());
+        // A copy of a copy may still be on its way.
+        let settings = out
+            .iter()
+            .find(|(id, _)| id == from)
+            .map(|(_, s)| s.clone())
+            .or_else(|| {
+                own(from)
+                    .then(|| read(&new.join(format!("{from}.json"))))
+                    .flatten()
+            })
+            .unwrap_or_else(|| kept["actions"][from].clone());
+        if settings.is_object() {
+            out.push((to.clone(), settings));
+        }
+    }
+    keep_settings(config, &out)
+}
+
 /// What a settings page needs to connect: its address, and the arguments Stream Deck passes to
 /// `connectElgatoStreamDeckSocket`.
-pub fn inspector(config: &Path, action: &str, id: &str) -> anyhow::Result<Json> {
+pub fn inspector(config: &Path, action: &str, id: &str, step: bool) -> anyhow::Result<Json> {
     let status = host_status(config).context(
         "MisterHUB isn't running, so this action's settings can't open. Start it from the Start menu or the tray.",
     )?;
@@ -246,6 +365,7 @@ pub fn inspector(config: &Path, action: &str, id: &str) -> anyhow::Result<Json> 
                 "settings": settings,
                 "coordinates": { "column": 0, "row": 0 },
                 "controller": if a.on_keys() { "Keypad" } else { "Encoder" },
+                "isInMultiAction": step,
             },
         },
     }))
@@ -345,5 +465,73 @@ mod tests {
         assert!(file_of(&cfg, "com.t.sdPlugin", "ui/none.html").is_none());
         assert_eq!(encode("a b/c%.png"), "a%20b/c%25.png");
         let _ = std::fs::remove_dir_all(cfg.parent().unwrap());
+    }
+
+    #[test]
+    fn copies_take_their_settings_along() {
+        let folder = std::env::temp_dir().join(format!("mh-plugcopy-{}", std::process::id()));
+        let cfg = folder.join("config.toml");
+        std::fs::create_dir_all(&folder).unwrap();
+        let kept = json!({ "actions": { "a": { "n": 1 } } });
+        std::fs::write(pl::settings_path(&cfg), kept.to_string()).unwrap();
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let read = |id: &str| -> Option<Json> {
+            let f = pl::new_settings_dir(&cfg).join(format!("{id}.json"));
+            serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()
+        };
+        copy_settings(&cfg, &[pair("a", "b"), pair("none", "c"), pair("b", "d")]).unwrap();
+        assert_eq!(read("b"), Some(json!({ "n": 1 })));
+        assert_eq!(read("c"), None);
+        assert_eq!(read("d"), Some(json!({ "n": 1 })));
+        // A copy of one still on its way; and an id that would leave the folder.
+        copy_settings(&cfg, &[pair("d", "e")]).unwrap();
+        assert_eq!(read("e"), Some(json!({ "n": 1 })));
+        assert!(copy_settings(&cfg, &[pair("a", "../../x")]).is_err());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_plugins_profiles_for_this_hub_are_offered() {
+        let folder = std::env::temp_dir().join(format!("mh-plugprof-{}", std::process::id()));
+        let cfg = folder.join("config.toml");
+        let dir = pl::dir(&cfg).join("com.t.sdPlugin");
+        std::fs::create_dir_all(dir.join("profiles")).unwrap();
+        let manifest = json!({ "Name": "T", "Version": "1.0", "CodePath": "t.exe", "Actions": [
+            { "UUID": "com.t.do", "Name": "Do", "States": [{ "Image": "x" }] } ],
+            "Profiles": [
+                { "Name": "profiles/Small", "DeviceType": 0 }, { "Name": "profiles/Plus", "DeviceType": 7 },
+                { "Name": "profiles/Gone", "DeviceType": 7 }, { "Name": "../../out", "DeviceType": 7 } ] });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        for name in ["Small", "Plus"] {
+            let f = std::fs::File::create(
+                dir.join("profiles")
+                    .join(format!("{name}.streamDeckProfile")),
+            );
+            let mut zip = zip::ZipWriter::new(f.unwrap());
+            zip.start_file("manifest.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            let page = json!({ "Name": "Other name", "Actions": {
+                "0,0": { "UUID": "com.t.do", "Settings": { "n": 1 }, "States": [{}] } } });
+            std::io::Write::write_all(&mut zip, page.to_string().as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let got = profiles(&cfg, "com.t", &[]).unwrap();
+        assert_eq!(got.profiles.len(), 1);
+        assert_eq!(got.profiles[0]["name"], "Plus");
+        let pa = &got.profiles[0]["keys"][0]["plugin"];
+        assert_eq!(pa["action"], "com.t.do");
+        let id = pa["id"].as_str().unwrap();
+        assert!(
+            pl::new_settings_dir(&cfg)
+                .join(format!("{id}.json"))
+                .is_file()
+        );
+        assert!(
+            profiles(&cfg, "com.t", &["plus".into()])
+                .unwrap()
+                .profiles
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

@@ -79,7 +79,8 @@ fn fill(child: &mut Value, base: &Value) {
             "name" | "apps" | "base" | "keys" | "pages" | "icon" => {}
             // Settings of the keypad and dial one by one; knobs, wheels, faders and lighting a
             // level further: each knob's own settings, and the lighting of each kind of module.
-            "keypad" | "dial" => fill_part(c, k, v, 1),
+            "keypad" => fill_part(c, k, v, 1),
+            "dial" => fill_dial(c, v),
             "knobs" | "wheels" | "faders" | "lighting" => fill_part(c, k, v, 2),
             _ => fill_part(c, k, v, 0),
         }
@@ -100,6 +101,22 @@ fn fill(child: &mut Value, base: &Value) {
             }
         }
     }
+}
+
+/// Fill in the dial. A menu or a plugin takes the whole dial, so the base's stays behind once
+/// the child gives the dial something of its own to do or show.
+fn fill_dial(c: &mut Table, v: &Value) {
+    let own = c.get("dial").and_then(Value::as_table).is_some_and(|d| {
+        ["turn", "press", "screen", "menu", "plugin"]
+            .iter()
+            .any(|k| d.contains_key(*k))
+    });
+    let mut v = v.clone();
+    if own && let Some(t) = v.as_table_mut() {
+        t.remove("menu");
+        t.remove("plugin");
+    }
+    fill_part(c, "dial", &v, 1);
 }
 
 /// The keys of the base's page `n` (counted from 0), or of its first page when it has fewer.

@@ -789,6 +789,21 @@ mod tests {
     }
 
     #[test]
+    fn a_dial_menu_and_plugin_steps_are_looked_through() {
+        let got = levels(json!({ "name": "a", "dial": { "menu": [
+            { "label": "Fine", "action": { "media": "next" } },
+            { "label": "Bad", "action": { "run": ["powershell", "-c", "x"] } },
+            { "label": "Theirs", "action": { "macro": [{ "plugin": { "action": "com.t.do", "id": "1" } }] } }
+        ] } }));
+        assert!(got.iter().any(|(l, _)| l == "danger"), "{got:?}");
+        assert!(
+            got.iter()
+                .any(|(l, t)| l == "note" && t.contains("com.t.do")),
+            "{got:?}"
+        );
+    }
+
+    #[test]
     fn closing_apps_and_sounds_are_told() {
         let one =
             |action: Json| levels(json!({ "name": "a", "keys": [{ "key": 0, "action": action }] }));

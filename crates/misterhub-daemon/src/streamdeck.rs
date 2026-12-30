@@ -31,8 +31,15 @@ const ROWS: u64 = 3;
 const FILE_MAX: u64 = 8 << 20;
 const ALL_MAX: u64 = 64 << 20;
 
-/// The profile in a `.streamDeckProfile` file.
-pub fn from_file(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Result<Imported> {
+/// The profile in a `.streamDeckProfile` file, named `name` if given. Keys with the actions of
+/// `plugins` (their UUIDs) keep them; other plugins' are left out.
+pub fn from_file(
+    path: &Path,
+    config_dir: &Path,
+    taken: &[String],
+    name: Option<&str>,
+    plugins: &HashSet<String>,
+) -> anyhow::Result<Imported> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut zip = zip::ZipArchive::new(file).context("this isn't a Stream Deck profile file")?;
     let mut files = BTreeMap::new();
@@ -70,7 +77,7 @@ pub fn from_file(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Re
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Stream Deck");
-    convert(&files, stem, config_dir, taken)
+    convert(&files, stem, config_dir, taken, name, plugins)
 }
 
 /// One page of keys: where its manifest is, and its folder (for pictures).
@@ -84,6 +91,8 @@ fn convert(
     stem: &str,
     config_dir: &Path,
     taken: &[String],
+    name: Option<&str>,
+    plugins: &HashSet<String>,
 ) -> anyhow::Result<Imported> {
     let json_of = |name: &str| serde_json::from_slice::<Json>(files.get(name)?).ok();
     // The profile's own manifest: the one nearest the top.
@@ -95,8 +104,8 @@ fn convert(
         .clone();
     let top = json_of(&top_name).context("the profile's manifest.json can't be read")?;
     let top_dir = top_name.trim_end_matches("manifest.json").to_owned();
-    let name = top["Name"]
-        .as_str()
+    let name = name
+        .or(top["Name"].as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(stem)
         .trim()
@@ -131,6 +140,8 @@ fn convert(
         pages: &pages,
         done: HashSet::new(),
         out: Vec::new(),
+        plugins,
+        settings: Vec::new(),
     };
     let main = conv.unique(&name);
     conv.base = main.clone();
@@ -185,6 +196,13 @@ fn convert(
     }
     let mut p = Map::new();
     p.insert("name".into(), json!(main));
+    conv.dials(&keypad_pages[0], &mut p);
+    if keypad_pages[1..]
+        .iter()
+        .any(|page| !encoders(&page.doc).is_empty())
+    {
+        conv.note("only the first page's Stream Deck + dials came over");
+    }
     if page_keys.len() == 1 {
         let keys = page_keys.pop().unwrap_or_default();
         if !keys.is_empty() {
@@ -223,6 +241,7 @@ fn convert(
         profiles,
         notes,
         ids,
+        plugin_settings: conv.settings,
     })
 }
 
@@ -252,6 +271,16 @@ fn actions_of(doc: &Json) -> Map<String, Json> {
         .map(|c| &c["Actions"])
         .unwrap_or(&doc["Actions"]);
     found.as_object().cloned().unwrap_or_default()
+}
+
+/// A page's Stream Deck + dials by `"column,row"`.
+fn encoders(doc: &Json) -> Map<String, Json> {
+    doc["Controllers"]
+        .as_array()
+        .and_then(|cs| cs.iter().find(|c| c["Type"].as_str() == Some("Encoder")))
+        .and_then(|c| c["Actions"].as_object())
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Whether a page's folder name is the page `id` a manifest names. Stream Deck names the
@@ -320,6 +349,9 @@ struct Converter<'a> {
     done: HashSet<String>,
     /// The profiles made for folders.
     out: Vec<Json>,
+    /// Plugin actions there are plugins for, and the settings of those brought over.
+    plugins: &'a HashSet<String>,
+    settings: Vec<(String, Json)>,
 }
 
 impl Converter<'_> {
@@ -370,6 +402,12 @@ impl Converter<'_> {
             let index = r * COLS + c;
             let mut key = Map::new();
             key.insert("key".into(), json!(index));
+            if let Some(plugin) = self.plugin(&a) {
+                // The plugin draws the key itself.
+                key.insert("plugin".into(), plugin);
+                out.push(Json::Object(key));
+                continue;
+            }
             let state = a["States"]
                 .get(a["State"].as_u64().unwrap_or(0) as usize)
                 .or_else(|| a["States"].get(0))
@@ -413,14 +451,49 @@ impl Converter<'_> {
                 "{outside} key(s) outside the keypad's 5 × 3 were left out (made for a larger Stream Deck)"
             ));
         }
-        if page.doc["Controllers"]
-            .as_array()
-            .is_some_and(|cs| cs.iter().any(|c| c["Type"].as_str() == Some("Encoder")))
-        {
-            self.note("Stream Deck + dials were left out");
-        }
         out.sort_by_key(|k| k["key"].as_u64());
         out
+    }
+
+    /// A use of an installed plugin's action, with an id of its own to keep its settings under.
+    fn plugin(&mut self, a: &Json) -> Option<Json> {
+        let uuid = a["UUID"].as_str().filter(|u| self.plugins.contains(*u))?;
+        let id = crate::api::random_hex(6).ok()?;
+        if a["Settings"].as_object().is_some_and(|s| !s.is_empty()) {
+            self.settings.push((id.clone(), a["Settings"].clone()));
+        }
+        Some(json!({ "action": uuid, "id": id }))
+    }
+
+    /// A Stream Deck +'s four dials, as the dial and the knobs: those with an installed
+    /// plugin's action come over.
+    fn dials(&mut self, page: &PageDoc, p: &mut Map<String, Json>) {
+        let mut knobs = Map::new();
+        let mut left = false;
+        for (place, a) in encoders(&page.doc) {
+            let to = match place.split(',').next().map(str::trim) {
+                Some("0") => "dial",
+                Some("1") => "left",
+                Some("2") => "middle",
+                Some("3") => "right",
+                _ => "",
+            };
+            match self.plugin(&a).filter(|_| !to.is_empty()) {
+                Some(plugin) if to == "dial" => {
+                    p.insert("dial".into(), json!({ "plugin": plugin }));
+                }
+                Some(plugin) => {
+                    knobs.insert(to.into(), json!({ "plugin": plugin }));
+                }
+                None => left = true,
+            }
+        }
+        if !knobs.is_empty() {
+            p.insert("knobs".into(), Json::Object(knobs));
+        }
+        if left {
+            self.note("some Stream Deck + dials were left out");
+        }
     }
 
     /// A folder key: its page becomes a profile of its own, and the key switches to it.
@@ -548,6 +621,9 @@ impl Converter<'_> {
                 return None;
             }
             u => {
+                if let Some(plugin) = self.plugin(a) {
+                    return Some(json!({ "plugin": plugin }));
+                }
                 let plugin = u.rsplit_once('.').map_or(u, |(p, _)| p);
                 self.note(&format!(
                     "plugin actions ({plugin}) were left out: install the plugin in MisterHUB and set the key up again"
@@ -871,7 +947,7 @@ mod tests {
                 doc.to_string().into_bytes(),
             )]
             .into();
-            convert(&files, "file", &dir, taken).unwrap()
+            convert(&files, "file", &dir, taken, None, &HashSet::new()).unwrap()
         };
         let games = "0E9C1D2F-3A4B-4C5D-8E6F-708192A3B4C5";
         let switch = |id: &str| json!({ "UUID": "com.elgato.streamdeck.profile.rotate", "Settings": { "ProfileUUID": id }, "States": [{ "Title": "Go" }] });
@@ -964,7 +1040,9 @@ mod tests {
             format!("{root}Profiles/{}/manifest.json", folder_id.to_uppercase()),
             folder.to_string().into_bytes(),
         );
-        let got = tidy(convert(&files, "file", &dir, &["Streaming".into()]).unwrap());
+        let none = HashSet::new();
+        let taken = ["Streaming".to_owned()];
+        let got = tidy(convert(&files, "file", &dir, &taken, None, &none).unwrap());
         let main = &got.profiles[0];
         assert_eq!(main["name"], "Streaming 2");
         let keys = main["keys"].as_array().unwrap();
@@ -1004,5 +1082,45 @@ mod tests {
         assert!(got.notes.iter().any(|n| n.contains("5 × 3")));
         assert!(got.notes.iter().any(|n| n.contains("com.example.plugin")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_installed_plugins_keys_and_dials_come_over() {
+        let dir = std::env::temp_dir();
+        let does = |uuid: &str, n: u64| json!({ "UUID": uuid, "Settings": { "n": n }, "States": [{ "Title": "x" }] });
+        let page = json!({ "Name": "Theirs", "Actions": {}, "Controllers": [
+            { "Type": "Keypad", "Actions": {
+                "1,0": does("com.x.do", 1),
+                "2,0": does("com.y.do", 2),
+                "3,0": { "UUID": "com.elgato.streamdeck.multiactions.routine", "Settings": {}, "States": [{}],
+                    "Actions": [{ "Actions": [does("com.x.do", 3), does("com.y.do", 4)] }] } } },
+            { "Type": "Encoder", "Actions": { "0,0": does("com.x.dial", 5), "2,0": does("com.x.dial", 6), "3,0": does("com.y.dial", 7) } }
+        ]});
+        let mut files = BTreeMap::new();
+        files.insert("manifest.json".to_owned(), page.to_string().into_bytes());
+        let plugins: HashSet<String> = ["com.x.do", "com.x.dial"].map(str::to_owned).into();
+        let got = convert(&files, "file", &dir, &[], Some("Deck"), &plugins).unwrap();
+        let p = &got.profiles[0];
+        assert_eq!(p["name"], "Deck");
+        let set = |pa: &Json| {
+            let id = pa["id"].as_str().unwrap();
+            let found = got.plugin_settings.iter().find(|(i, _)| i == id).unwrap();
+            found.1["n"].as_u64().unwrap()
+        };
+        let keys = p["keys"].as_array().unwrap();
+        assert_eq!(keys[0]["key"], 1);
+        assert_eq!(keys[0]["plugin"]["action"], "com.x.do");
+        assert_eq!(set(&keys[0]["plugin"]), 1);
+        // The one without its plugin keeps its title only.
+        assert!(keys[1].get("plugin").is_none() && keys[1].get("action").is_none());
+        assert_eq!(set(&keys[2]["action"]["plugin"]), 3);
+        assert_eq!(set(&p["dial"]["plugin"]), 5);
+        assert_eq!(set(&p["knobs"]["middle"]["plugin"]), 6);
+        assert!(p["knobs"].get("right").is_none());
+        assert_eq!(got.plugin_settings.len(), 4);
+        assert!(got.notes.iter().any(|n| n.contains("dials")));
+        let (text, _) =
+            crate::settings::doc::apply("", &json!({ "profiles": got.profiles })).unwrap();
+        crate::config::Config::parse(&text).unwrap();
     }
 }

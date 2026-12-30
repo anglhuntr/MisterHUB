@@ -539,6 +539,66 @@ impl Renderer {
         img
     }
 
+    /// The dial's screen with a menu on it: the line `at` in the middle, the ones before and
+    /// after it small above and below, and a dot at the rim for each. `pressed` lights it up.
+    pub fn menu_screen(
+        &self,
+        (w, h): (u32, u32),
+        lines: &[(&str, Option<IconArt>)],
+        at: usize,
+        pressed: bool,
+    ) -> RgbImage {
+        let mut img = RgbImage::from_pixel(w, h, Rgb([5, 5, 6]));
+        let n = lines.len();
+        let Some((label, art)) = lines.get(at) else {
+            return img;
+        };
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        // Laid out for a screen 240 px across.
+        let s = w.min(h) as f32 / 240.0;
+        let white = Color([255, 255, 255]);
+        if pressed {
+            disc(&mut img, (cx, cy), 98.0 * s, ARC_FILL);
+        }
+        for i in 0..n {
+            let turn = std::f32::consts::TAU * i as f32 / n as f32;
+            let to = (cx + 110.0 * s * turn.sin(), cy - 110.0 * s * turn.cos());
+            if i == at {
+                disc(&mut img, to, 6.0 * s, ARC_FILL);
+            } else {
+                disc(&mut img, to, 3.0 * s, ARC_TRACK);
+            }
+        }
+        // A label takes one line here.
+        let line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let label = line(label);
+        let mut label_at = (cy, 40.0);
+        if let Some(art) = art {
+            let centre = (cx, if label.is_empty() { cy } else { cy - 24.0 * s });
+            match art {
+                IconArt::Glyph(font, ch) => {
+                    draw_icon(&mut img, font, *ch, centre, 64.0 * s, white, 1.0);
+                }
+                IconArt::Picture(pic) => draw_picture(&mut img, pic, centre, 64.0 * s, 1.0),
+            }
+            label_at = (cy + 32.0 * s, 32.0);
+        }
+        let (y, px) = label_at;
+        self.draw_text_in(&mut img, &label, cx, y, 176.0 * s, px * s, white);
+        if !pressed {
+            let small = |img: &mut RgbImage, i: usize, y: f32| {
+                self.draw_text_in(img, &line(lines[i].0), cx, y, 116.0 * s, 18.0 * s, GREY);
+            };
+            if n > 2 {
+                small(&mut img, (at + n - 1) % n, cy - 76.0 * s);
+            }
+            if n > 1 {
+                small(&mut img, (at + 1) % n, cy + 76.0 * s);
+            }
+        }
+        img
+    }
+
     /// A key showing `view` over the key colours.
     pub fn live_key(&self, (w, h): (u32, u32), bg: Color, fg: Color, view: &View) -> RgbImage {
         let mut img = RgbImage::from_pixel(w, h, Rgb(bg.0));
@@ -884,6 +944,22 @@ fn pause_bars(img: &mut RgbImage, cx: f32, cy: f32, size: f32) {
     }
 }
 
+/// A filled circle with smooth edges.
+fn disc(img: &mut RgbImage, (cx, cy): (f32, f32), r: f32, fill: Rgb<u8>) {
+    let (w, h) = img.dimensions();
+    let span = |c: f32, most: u32| {
+        let from = (c - r - 1.0).max(0.0) as u32;
+        from..((c + r + 2.0).max(0.0) as u32).min(most)
+    };
+    for y in span(cy, h) {
+        for x in span(cx, w) {
+            let away = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+            let p = img.get_pixel_mut(x, y);
+            *p = blend(*p, fill, r - away + 0.5);
+        }
+    }
+}
+
 /// The arc Settings draws on the dial: three quarters of a circle, open at the bottom, filled
 /// clockwise from the lower left to `level` percent.
 fn ring(img: &mut RgbImage, level: u8, fill: Rgb<u8>) {
@@ -1142,5 +1218,29 @@ mod tests {
         assert_eq!(*left, ARC_FILL, "{left:?}");
         assert_eq!(*top, ARC_TRACK, "{top:?}");
         assert!(bottom.0[2] < 20, "{bottom:?}");
+    }
+
+    #[test]
+    fn a_menu_shows_its_line_and_where_it_is() {
+        let Some(r) = renderer() else { return };
+        let lines = [
+            ("Mute the mic", None),
+            ("Work", None),
+            ("Games", None),
+            ("", None),
+        ];
+        let at = |i, pressed| r.menu_screen((240, 240), &lines, i, pressed);
+        // The dot for the first line is at the top, for the second at the right.
+        assert_eq!(at(0, false).get_pixel(120, 10).0, ARC_FILL.0);
+        assert_eq!(at(1, false).get_pixel(229, 120).0, ARC_FILL.0);
+        assert_ne!(at(0, false), at(1, false));
+        assert_ne!(at(0, false), at(0, true));
+        // Gone past the end, or empty: nothing to draw, and no trouble.
+        r.menu_screen((240, 240), &lines, 9, false);
+        r.menu_screen((240, 240), &[], 0, false);
+        if let Ok(dir) = std::env::var("MISTERHUB_PICTURES") {
+            at(1, false).save(format!("{dir}/menu.png")).unwrap();
+            at(1, true).save(format!("{dir}/menu-pressed.png")).unwrap();
+        }
     }
 }

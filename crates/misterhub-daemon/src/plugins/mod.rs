@@ -38,6 +38,12 @@ pub fn removing_dir(config: &Path) -> PathBuf {
     dir(config).join(".remove")
 }
 
+/// Settings for new uses of plugin actions (copied or imported), waiting for the service, which
+/// keeps them: one file per id.
+pub fn new_settings_dir(config: &Path) -> PathBuf {
+    dir(config).join(".settings")
+}
+
 /// What the service tells the settings window: the socket's port, the secret property
 /// inspectors register with, and each plugin's state.
 pub fn status_path(config: &Path) -> PathBuf {

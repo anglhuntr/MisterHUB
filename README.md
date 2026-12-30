@@ -37,7 +37,11 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 - **Connections:** OBS Studio (scenes, sources, filters, transitions, recording, streaming, replay
   buffer, studio mode, muting; keys show what's on air),
   Home Assistant and MIDI.
-- **Stream Deck plugins** on keys, the dial and the knobs.
+- **Ideas:** ready-made sets of keys (music, calls, Teams, Zoom, OBS, focus time, Windows
+  shortcuts and more) that go on with one click.
+- **A menu on the dial:** turn to choose, press to run.
+- **Stream Deck plugins** on keys, the dial and the knobs, inside multi-step actions, and with
+  the profiles they come with.
 - **Behaves well:** a screensaver, dark when the PC sleeps or the monitors turn off, the hub
   handed back to its firmware on exit, light or dark theme, changes saved as you make them,
   and a short tour the first time.

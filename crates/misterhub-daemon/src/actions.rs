@@ -286,8 +286,9 @@ impl Runner {
             }
             Action::Sound(s) => crate::sound::act(s, &self.folder),
             Action::Lighting(l) => return Ok(Effect::Lighting(*l)),
-            // The service switches toggle keys and runs the timer itself.
-            Action::Toggle(_) | Action::Timer(_) => {}
+            // The service switches toggle keys, runs the timer and the dial's menu, and has the
+            // plugins.
+            Action::Toggle(_) | Action::Timer(_) | Action::Menu(_) | Action::Plugin(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
             Action::Page(to) => return Ok(Effect::Page(*to)),
             Action::Lights(to) => return Ok(Effect::Lights(*to)),

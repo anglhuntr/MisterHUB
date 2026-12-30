@@ -498,10 +498,22 @@ impl State {
             "removePlugin" => {
                 plugins::remove(&self.opts.config, args["uuid"].as_str().unwrap_or(""))
             }
+            "pluginProfiles" => plugins::profiles(
+                &self.opts.config,
+                args["uuid"].as_str().unwrap_or(""),
+                &taken(args),
+            )
+            .map(imported_json),
+            "copyPluginSettings" => {
+                let pairs: Vec<(String, String)> =
+                    serde_json::from_value(args["pairs"].clone()).unwrap_or_default();
+                plugins::copy_settings(&self.opts.config, &pairs).map(|()| Json::Null)
+            }
             "inspector" => plugins::inspector(
                 &self.opts.config,
                 args["action"].as_str().unwrap_or(""),
                 args["id"].as_str().unwrap_or(""),
+                args["step"].as_bool().unwrap_or(false),
             ),
             "openConfig" => {
                 open_in_notepad(&self.opts.config);
@@ -714,6 +726,7 @@ impl State {
         };
         let mut taken = taken(args);
         let mut all = crate::mhz::Imported::default();
+        let plugin_actions = plugins::action_ids(&self.opts.config);
         for f in files {
             let name = f
                 .file_name()
@@ -723,7 +736,7 @@ impl State {
             let got = if lower.ends_with(".mhz") {
                 crate::mhz::from_mhz(&f, &self.config_dir(), &taken)
             } else if lower.ends_with(".streamdeckprofile") {
-                crate::streamdeck::from_file(&f, &self.config_dir(), &taken)
+                crate::streamdeck::from_file(&f, &self.config_dir(), &taken, None, &plugin_actions)
                     .map(crate::streamdeck::tidy)
             } else {
                 bundle::import(&f, &self.config_dir(), &taken)
@@ -738,11 +751,13 @@ impl State {
                     all.profiles.extend(got.profiles);
                     all.notes.extend(got.notes);
                     all.ids.extend(got.ids);
+                    all.plugin_settings.extend(got.plugin_settings);
                 }
                 Err(e) => all.notes.push(format!("{name}: {e:#}")),
             }
         }
         crate::streamdeck::link(&mut all);
+        plugins::keep_settings(&self.opts.config, &all.plugin_settings)?;
         log!("settings: imported {} profiles", all.profiles.len());
         Ok(imported_json(all))
     }

@@ -447,6 +447,8 @@ function finalDoc() {
       p.keys = tidy(p.keys, 0);
       if (!p.keys.length) delete p.keys;
     }
+    // An empty menu, too, stays where it keeps a base's off the dial.
+    if (own?.dial?.menu && !own.dial.menu.length && base && partOf(base, 'dial')?.menu?.length) (p.dial ||= {}).menu = [];
   }
   return d;
 }
@@ -464,10 +466,42 @@ function commit(fn, { panel = false, tag = null } = {}) {
   S.lastTag = tag;
   S.lastTime = now;
   fn(S.doc);
+  ownPluginIds();
   renderStage();
   if (panel) renderPanel();
   autosave();
   renderTop();
+}
+
+/** Each use of a plugin's action in a profile keeps its settings under an id of its own: a copy
+ * of one gets a new id, and the same settings to start with. */
+function ownPluginIds() {
+  const pairs = [];
+  for (const p of S.doc.profiles || []) {
+    const seen = new Set();
+    walk(p, (o) => {
+      if (!o.plugin?.id) return;
+      if (seen.has(o.plugin.id)) pairs.push(newPluginId(o.plugin));
+      seen.add(o.plugin.id);
+    });
+  }
+  copyPluginSettings(pairs);
+}
+/** Give this use of a plugin's action a new id: [the old one, the new one]. */
+function newPluginId(pa) {
+  const from = pa.id;
+  pa.id = newId();
+  return [from, pa.id];
+}
+function copyPluginSettings(pairs) {
+  if (pairs.length) MH.call('copyPluginSettings', { pairs }).catch((e) => toast(e.message));
+}
+/** `x` (a copy) with new ids for the plugin actions in it, which keep their settings. */
+function freshPlugins(x) {
+  const pairs = [];
+  walk(x, (o) => { if (o.plugin?.id) pairs.push(newPluginId(o.plugin)); });
+  copyPluginSettings(pairs);
+  return x;
 }
 
 /* Auto-save: a moment after the last change the config is saved, so the hub follows along
@@ -535,6 +569,7 @@ const ACTIONS = [
   ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
   ['sound', 'Play a sound'], ['close', 'Close an app'],
   ['obs', 'OBS Studio'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
+  ['plugin', 'Plugin action'],
   ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
 /** What pressing a sound's key again does while it plays. */
@@ -825,9 +860,9 @@ function pluginChooser({ obj, ensure, forKeys, clear }) {
 }
 
 /** The action's own settings page, from its plugin, connected to MisterHUB. */
-function inspectorFrame(pa) {
+function inspectorFrame(pa, step = false) {
   const box = h('div', { class: 'pi-box' }, h('div', { class: 'hint' }, 'Opening its settings…'));
-  MH.call('inspector', { action: pa.action, id: pa.id }).then((r) => {
+  MH.call('inspector', { action: pa.action, id: pa.id, step }).then((r) => {
     const args = { port: r.port, uuid: r.uuid, event: r.event, info: r.info, actionInfo: r.actionInfo };
     // Sandboxed: the plugin's page runs its scripts and forms, but can't take the window
     // elsewhere or open others.
@@ -839,11 +874,38 @@ function inspectorFrame(pa) {
   }, (e) => box.replaceChildren(hint(e.message, true)));
   return field('Settings', box);
 }
+
+/** The installed plugins with actions that can run as a step: [plugin, its actions]. */
+const pluginSteps = () => (S.plugins?.plugins || []).map((p) => [p, p.actions.filter((a) => a.steps)]).filter(([, as]) => as.length);
+
+/** A plugin's action run as an action: which one, the state it should go to, and its settings. */
+function pluginStepEditor(pa, set) {
+  const known = pluginAction(pa.action);
+  const states = known?.action.states || [];
+  return [
+    field('Action', h('select', {
+      'aria-label': 'Plugin action',
+      onchange: (e) => set({ plugin: { action: e.target.value, id: newId() } }, true),
+    }, known ? null : h('option', { value: pa.action, selected: true }, pa.action ? `${pa.action} (not installed)` : 'Choose…'),
+    pluginSteps().map(([p, as]) => h('optgroup', { label: p.name }, as.map((a) => h('option', { value: a.uuid, selected: a.uuid === pa.action }, raw(a.name))))))),
+    states.length > 1 ? field('Set it to', h('select', {
+      'aria-label': 'Set it to',
+      onchange: (e) => { const x = { ...pa }; setOrDel(x, 'state', e.target.value === '' ? undefined : Number(e.target.value)); set({ plugin: x }, true); },
+    }, h('option', { value: '', selected: pa.state === undefined }, states.length === 2 ? 'Its other state' : 'Up to the plugin'),
+    states.map((s, i) => h('option', { value: i, selected: pa.state === i }, s ? raw(s) : `State ${i + 1}`)))) : null,
+    known && !known.plugin.running ? hint(known.plugin.problem ? `${known.plugin.name} isn’t running: ${known.plugin.problem}.` : `${known.plugin.name} isn’t running yet.`, true) : null,
+    known?.action.inspector ? inspectorFrame(pa, true) : null,
+    hint(known ? 'Presses the plugin’s action, as in a Stream Deck multi-action. It can’t draw on the key here.'
+      : 'This action’s plugin isn’t installed, so it does nothing.', !known),
+  ];
+}
 /** Inside a macro: no nested macros, and a pause. */
 const STEP_ACTIONS = [...ACTIONS.filter(([t]) => t !== 'macro' && t !== 'by_app'), ['wait', 'Wait']];
 /** For one app's action inside a 'Depends on the app'. */
 const INNER_ACTIONS = ACTIONS.filter(([t]) => t !== 'by_app');
 const MACRO_STEPS = 100;
+const MENU_MAX = 30;
+const MAX_PAGES = 10;
 const WAIT_MAX_MS = 10000;
 const TIMING = { hold: [500, 150, 5000], double: [300, 100, 1000] }; // default, min, max (ms)
 const PRESETS = ['#FFFFFF', '#FF3B30', '#FF9500', '#FFCC00', '#34C759', '#00C7BE', '#1E88E5', '#5E5CE6', '#B05CF0', '#FF2D96', '#202124', '#000000'];
@@ -1048,9 +1110,14 @@ function over(own, base, depth) {
 function partOf(p, part) {
   const depth = ['knobs', 'wheels', 'faders', 'lighting'].includes(part) ? 2 : 1;
   let out;
-  for (const q of chainOf(p).reverse()) out = over(q[part], out, depth);
+  for (const q of chainOf(p).reverse()) {
+    // A menu or a plugin has the whole dial: a base's goes once the dial gets something of its own.
+    if (part === 'dial' && out && DIAL_OWN.some((f) => q.dial?.[f] !== undefined)) { out = { ...out }; delete out.menu; delete out.plugin; }
+    out = over(q[part], out, depth);
+  }
   return out;
 }
+const DIAL_OWN = ['turn', 'press', 'screen', 'menu', 'plugin'];
 /** `p` as the hub sees it on page `n` (default: the page open): every part and key with its
     bases filled in, that page's keys as `keys`. Only for reading. */
 function view(p, n = pageOpen(p)) {
@@ -1242,6 +1309,7 @@ const turnLabel = (b) => (b?.label ? raw(b.label) : turnName(b));
 
 function turnName(b) {
   if (b?.label) return b.label;
+  if (b?.menu?.length) return 'Menu';
   if (b?.plugin) return pluginAction(b.plugin.action)?.action.name || 'Plugin';
   const t = b?.turn;
   if (!t) return b?.press ? describeAction(b.press) : null;
@@ -1353,7 +1421,7 @@ function libraryGroups() {
     groups.push(['Profiles', others.map((p) => ({ name: `Go to ${p.name}`, icon: 'forward', label: p.name, action: { profile: p.name } }))]);
   }
   groups.push(['Lights', [
-    { name: 'Lights off / on', icon: 'tabler:bulb', label: 'Lights', action: { lights: 'toggle' } },
+    { name: 'Lights off / on', icon: 'light', label: 'Lights', action: { lights: 'toggle' } },
     { name: 'Lights on, dim, off', icon: 'tabler:sun-low', label: 'Lights', action: { lights: 'cycle' } },
     { name: 'Red lights', icon: 'light', label: 'Red', color: '#7F1D1D', action: { lighting: { effect: 'static', color: '#FF0000' } } },
     { name: 'Breathing lights', icon: 'light', label: 'Breathe', action: { lighting: { effect: 'breathing', color: '#1E88E5' } } },
@@ -1441,6 +1509,7 @@ async function saveAsAction(sel = S.sel) {
   } else if (['dial', 'knob', 'wheel'].includes(sel.t)) {
     const v = view(P());
     const o = sel.t === 'dial' ? v.dial : sel.t === 'knob' ? v.knobs?.[sel.pos] : v.wheels?.[sel.side];
+    if (o?.menu?.length) { toast('The dial’s menu can’t be saved as an action. Duplicate the profile to keep a copy.'); return; }
     if (!o || o.plugin || !(o.turn || o.press || o.screen)) { toast(`${sel.t === 'dial' ? 'The dial' : `That ${sel.t}`} does nothing yet: there is nothing to save.`); return; }
     what = {};
     if (o.turn) what.turn = clone(o.turn);
@@ -1531,8 +1600,177 @@ function fits(a, t) {
   return false;
 }
 
+/* ------------------------------------------------------------------ ideas */
+
+const inApp = (app, name, label, ic, keys) => ({ name, label, icon: ic, action: { app_keys: { app, keys } } });
+/**
+ * Ready-made sets of keys, put on with one click: `keys` are actions as in LIBRARY (or the name
+ * of one in the list), `dial` a menu for the dial. `needs` is a page under Settings to set up.
+ */
+const IDEAS = [
+  ['Every day', [
+    { name: 'Music', icon: 'music', about: 'Play, skip and set the volume, with what’s playing on a key.',
+      keys: ['Previous track', 'Play / pause', 'Next track', { show: 'now_playing' }, 'Volume down', 'Mute', 'Volume up'] },
+    { name: 'Focus time', icon: 'stopwatch', about: 'Work for 25 minutes, then rest for 5, with the time left on a key.',
+      keys: ['Timer', { name: 'Break', label: 'Break', icon: 'pause', action: { timer: 5 } }, 'Stop the timer', { show: 'timer' }, { show: 'clock' }] },
+    { name: 'How the PC is doing', icon: 'monitor', about: 'Processor, memory and graphics load and temperatures, live.',
+      keys: [{ show: 'cpu' }, { show: 'ram' }, { show: 'gpu' }, { show: 'cpu_temp' }, { show: 'gpu_temp' }, 'Task Manager'] },
+    { name: 'Lights', icon: 'light', about: 'Colours and effects for the hub’s lights, and off.',
+      keys: ['Lights off / on', 'Red lights', { name: 'Blue lights', label: 'Blue', icon: 'light', color: '#0D47A1', action: { lighting: { effect: 'static', color: '#1E88E5' } } },
+        'Breathing lights', 'Rainbow lights', 'Back to the profile’s lighting'] },
+  ]],
+  ['Calls and streaming', [
+    { name: 'Sound for calls', icon: 'mic', about: 'Mute the microphone and switch speakers and microphones, whatever app you call with.',
+      keys: ['Microphone on / off', { show: 'mic' }, 'Next microphone', 'Next speakers', 'Volume down', 'Volume up'] },
+    { name: 'Microsoft Teams', icon: 'people', about: 'Mute, camera, raise your hand, share and leave, even with Teams behind other windows.',
+      keys: [inApp('ms-teams', 'Mute', 'Mute', 'mic-off', 'ctrl+shift+m'), inApp('ms-teams', 'Camera', 'Camera', 'video', 'ctrl+shift+o'),
+        inApp('ms-teams', 'Raise hand', 'Hand', 'flag', 'ctrl+shift+k'), inApp('ms-teams', 'Share', 'Share', 'share', 'ctrl+shift+e'),
+        { ...inApp('ms-teams', 'Leave', 'Leave', 'phone', 'ctrl+shift+h'), color: '#7F1D1D' }] },
+    { name: 'Zoom', icon: 'video', about: 'Mute, camera, raise your hand, share and leave, even with Zoom behind other windows.',
+      keys: [inApp('zoom', 'Mute', 'Mute', 'mic-off', 'alt+a'), inApp('zoom', 'Camera', 'Camera', 'video', 'alt+v'),
+        inApp('zoom', 'Raise hand', 'Hand', 'flag', 'alt+y'), inApp('zoom', 'Share', 'Share', 'share', 'alt+s'),
+        { ...inApp('zoom', 'Leave', 'Leave', 'phone', 'alt+q'), color: '#7F1D1D' }] },
+    { name: 'Streaming with OBS', icon: 'stream', about: 'Go live, record, save a replay and run studio mode. The keys show what’s on.', needs: 'obs',
+      keys: [{ name: 'Stream', label: 'Stream', icon: 'stream', action: { obs: 'stream' } }, { name: 'Record', label: 'Record', icon: 'record', action: { obs: 'record' } },
+        { name: 'Pause recording', label: 'Pause', icon: 'pause', action: { obs: 'pause' } }, { name: 'Save the replay buffer', label: 'Replay', icon: 'save', action: { obs: 'replay' } },
+        { name: 'Studio mode', label: 'Studio', icon: 'camera', action: { obs: 'studio_mode' } }, { name: 'Put the preview on air', label: 'On air', icon: 'forward', action: { obs: 'transition' } }] },
+  ]],
+  ['Work', [
+    { name: 'Edit text', icon: 'edit', about: 'Undo, copy, paste, find and save, in any app.',
+      keys: ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', { name: 'Select all', label: 'All', icon: 'check', action: { keys: 'ctrl+a' } },
+        { name: 'Find', label: 'Find', icon: 'search', action: { keys: 'ctrl+f' } }, { name: 'Save', label: 'Save', icon: 'save', action: { keys: 'ctrl+s' } }] },
+    { name: 'Web browsing', icon: 'web', about: 'Tabs, back and forward, reload and find, in any browser.',
+      keys: [{ name: 'Back', label: 'Back', icon: 'back', action: { keys: 'alt+left' } }, { name: 'Forward', label: 'Forward', icon: 'forward', action: { keys: 'alt+right' } },
+        { name: 'Reload', label: 'Reload', icon: 'refresh', action: { keys: 'f5' } }, { name: 'New tab', label: 'New tab', icon: 'add', action: { keys: 'ctrl+t' } },
+        { name: 'Close tab', label: 'Close', icon: 'close', action: { keys: 'ctrl+w' } }, { name: 'Reopen tab', label: 'Reopen', icon: 'undo', action: { keys: 'ctrl+shift+t' } },
+        { name: 'Find', label: 'Find', icon: 'search', action: { keys: 'ctrl+f' } }] },
+    { name: 'Windows shortcuts', icon: 'window', about: 'Screenshot, desktop, files, clipboard history, emoji and lock.', os: 'windows',
+      keys: ['Screenshot', 'Show desktop', 'File Explorer', { name: 'All windows', label: 'Windows', icon: 'window', action: { keys: 'win+tab' } },
+        { name: 'Clipboard history', label: 'Clipboard', icon: 'paste', action: { keys: 'win+v' } }, { name: 'Emoji', label: 'Emoji', icon: 'heart', action: { keys: 'win+.' } },
+        'Task Manager', 'Lock the PC'] },
+  ]],
+  ['Menus for the dial', [
+    { name: 'Media menu', icon: 'play', about: 'Turn to choose play, skip, mute or the next speakers, and press.',
+      dial: ['Play / pause', 'Next track', 'Previous track', 'Mute', 'Microphone on / off', 'Next speakers'] },
+    { name: 'Profile menu', icon: 'home', about: 'Turn to a profile and press to switch to it.', dial: 'profiles' },
+    { name: 'Tools menu', icon: 'settings', about: 'Screenshot, desktop, files, timer and lock, on one control.', os: 'windows',
+      dial: ['Screenshot', 'Show desktop', 'File Explorer', 'Timer', 'Task Manager', 'Lock the PC'] },
+  ]],
+];
+
+/** An idea's actions, whole: those named are looked up in the list. */
+function ideaItems(list) {
+  if (list === 'profiles') return S.doc.profiles.map((p) => ({ name: p.name, icon: p.icon || 'forward', action: { profile: p.name } }));
+  const named = (name) => libraryGroups().flatMap(([, items]) => items).find((a) => a.name === name && a.mine === undefined);
+  return (list || []).map((a) => (typeof a === 'string' ? named(a) : a)).filter(Boolean);
+}
+
+/**
+ * Put an idea on the hub: its keys on this page's empty keys, or on a page of their own when
+ * they don't fit; `fresh` makes a profile for it. A menu takes the dial.
+ */
+function addIdea(idea, fresh = false) {
+  const items = ideaItems(idea.keys);
+  const free = (n) => Array.from({ length: 15 }, (_, i) => i).filter((i) => !keyHas(keyOf(P(), i, n)));
+  let room = free(curPage());
+  const onNewPage = !fresh && items.length > room.length;
+  if (onNewPage && pageCount(P()) >= MAX_PAGES) { toast('This profile’s pages are full. Add the idea to another profile.'); return; }
+  let page = curPage();
+  let stuck = false;
+  commit((d) => {
+    if (fresh) {
+      d.profiles.push({ name: uniqueName(tr(idea.name)) });
+      S.p = d.profiles.length - 1;
+      page = 0;
+      room = free(0);
+    }
+    const p = P();
+    const last = room[room.length - 1];
+    if (onNewPage) {
+      if (!p.pages?.length) { p.pages = [p.keys?.length ? { keys: p.keys } : {}]; delete p.keys; }
+      const turned = turnsPages(p);
+      const from = page;
+      p.pages.push({ name: tr(idea.name) });
+      page = p.pages.length - 1;
+      const next = ideaItems(['Next page'])[0];
+      const back = ideaItems(['Previous page'])[0];
+      // A way there and back, unless the profile has one.
+      if (!turned) {
+        if (last !== undefined) p.pages[from].keys = [...(p.pages[from].keys || []).filter((k) => k.key !== last), keyFrom(next, last)];
+        p.pages[page].keys = [keyFrom(back, 14)];
+        stuck = last === undefined;
+      }
+      setCurPage(page);
+      room = Array.from({ length: 15 }, (_, i) => i);
+    }
+    items.forEach((a, n) => putKey(p, room[n], keyFrom(a, room[n])));
+    if (idea.dial) {
+      p.dial ||= {};
+      delete p.dial.plugin;
+      p.dial.menu = ideaItems(idea.dial).slice(0, MENU_MAX).map(menuLine);
+    }
+  }, { panel: true });
+  S.sel = { t: 'none' };
+  if (idea.dial) select({ t: 'dial' });
+  if (idea.needs === 'obs' && !S.doc.obs) select({ t: 'connections' });
+  renderAll();
+  showPicked();
+  toast(idea.needs === 'obs' && !S.doc.obs ? 'Added. Turn OBS on here to use the keys.'
+    : fresh ? `“${P().name}” is a profile of its own now.`
+      : idea.dial ? 'The dial has a menu now. Undo (Ctrl+Z) takes it back.'
+        : stuck ? `Added page ${page + 1}. Put “Next page” (under Pages in the list) on a key or knob of each page, so the hub can turn to it.`
+        : onNewPage ? `Added on page ${page + 1}. Undo (Ctrl+Z) takes it back.` : 'Added on the empty keys. Undo (Ctrl+Z) takes it back.');
+}
+
+/** Pick an idea; `fresh` makes a new profile for it. */
+async function browseIdeas(fresh = false) {
+  await iconList();
+  const suits = (i) => (!i.os || i.os === S.os) && (i.dial !== 'profiles' || S.doc.profiles.length > 1) && !(fresh && i.dial);
+  const card = (i, done) => h('button', { class: 'gallery-card', onclick: () => done(i) },
+    h('div', { class: 'card-title' }, h('span', { class: 'card-icon gallery-icon' }, iconEl(i.icon)), h('strong', null, i.name)),
+    h('p', null, i.about),
+    i.dial ? h('p', { class: 'hint' }, 'Takes the place of what the dial does now.')
+      : h('div', { class: 'mini-keys idea-keys', 'aria-hidden': 'true' }, ideaItems(i.keys).slice(0, 8).map((a) => miniKey(keyFrom(a, 0)))));
+  const picked = await modal({
+    title: fresh ? 'New profile from an idea' : 'Ideas',
+    text: fresh ? 'Pick a set of keys: it becomes a profile of its own.' : 'Pick a set: its keys go on this page’s empty keys, or on a new page when they don’t fit.',
+    wide: true,
+    buttons: [{ label: 'Close', value: null }],
+    body: (done) => h('div', { class: 'gallery-list ideas' }, IDEAS.map(([group, list]) => [group, list.filter(suits)]).filter(([, list]) => list.length)
+      .map(([group, list]) => [h('h3', { class: 'gallery-group' }, group), h('div', { class: 'gallery-grid' }, list.map((i) => card(i, done)))])),
+  });
+  if (picked) addIdea(picked, fresh);
+}
+
+/** Key `i` with action `a` from the list on it. */
+function keyFrom(a, i) {
+  const k = { key: i };
+  if (a.plugin) k.plugin = { action: a.plugin, id: newId() };
+  else if (a.show) k.show = a.show;
+  else {
+    k.action = clone(a.action);
+    const label = a.label ?? a.name;
+    if (label) k.label = label;
+    if (a.icon) k.icon = a.icon;
+    if (a.appIcon) {
+      // A key for an app shows when it's open, and closes it when held.
+      k.app_icon = a.appIcon;
+      k.running = appName(a.appIcon);
+      k.hold = { close: k.running };
+    }
+    if (a.looks) k.looks = clone(a.looks);
+  }
+  if (a.color) k.color = a.color;
+  return k;
+}
+
+/** Action `a` from the list as a line of a dial menu. */
+const menuLine = (a) => ({ label: (a.label || a.name).replace(/\s+/g, ' '), ...(a.icon ? { icon: a.icon } : {}), action: freshPlugins(clone(a.action)) });
+
 /** Put action `a` from the list on control `sel`, in place of what it did. */
 function applyAction(a, sel) {
+  const menu = sel.t === 'dial' ? partOf(P(), 'dial')?.menu || [] : [];
+  if (menu.length >= MENU_MAX && a.action) { toast(`A dial menu has ${MENU_MAX} lines at most.`); return; }
   if (!fits(a, sel.t)) {
     toast(sel.t === 'wheel' ? 'Scroll wheels only roll: pick something that turns (↻).' : `“${a.name}” can’t go on ${ON_WHAT[sel.t]}.`);
     return;
@@ -1540,33 +1778,21 @@ function applyAction(a, sel) {
   commit(() => {
     const p = P();
     if (sel.t === 'key') {
-      if (a.saved && !a.saved.turn && !a.saved.press) { putKey(p, sel.i, { key: sel.i, ...clone(a.saved) }); return; }
-      const k = { key: sel.i };
-      if (a.plugin) k.plugin = { action: a.plugin, id: newId() };
-      else if (a.show) k.show = a.show;
-      else {
-        k.action = clone(a.action);
-        const label = a.label ?? a.name;
-        if (label) k.label = label;
-        if (a.icon) k.icon = a.icon;
-        if (a.appIcon) {
-          // A key for an app shows when it's open, and closes it when held.
-          k.app_icon = a.appIcon;
-          k.running = appName(a.appIcon);
-          k.hold = { close: k.running };
-        }
-        if (a.looks) k.looks = clone(a.looks);
-      }
-      if (a.color) k.color = a.color;
-      putKey(p, sel.i, k);
+      if (a.saved && !a.saved.turn && !a.saved.press) { putKey(p, sel.i, { key: sel.i, ...freshPlugins(clone(a.saved)) }); return; }
+      putKey(p, sel.i, keyFrom(a, sel.i));
       return;
     }
     let o;
     if (sel.t === 'dial') o = (p.dial ||= {});
     else if (sel.t === 'knob') o = ((p.knobs ||= {})[sel.pos] ||= {});
     else o = ((p.wheels ||= {})[sel.side] ||= {});
+    if (sel.t === 'dial' && menu.length) {
+      if (a.action && !a.plugin) { o.menu = [...clone(menu), menuLine(a)]; return; }
+      // It takes the dial from the menu.
+      o.menu = [];
+    }
     if (a.plugin) {
-      for (const f of ['turn', 'press', 'hold', 'double', 'screen', 'zone']) delete o[f];
+      for (const f of ['turn', 'press', 'hold', 'double', 'screen', 'zone', 'menu']) delete o[f];
       o.plugin = { action: a.plugin, id: newId() };
       return;
     }
@@ -1678,9 +1904,11 @@ function renderLibrary() {
   h('span', { class: 'lib-name' }, a.mine !== undefined || a.id?.startsWith('app:') ? raw(a.name) : a.name, a.from ? h('small', null, a.from) : null),
   a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null,
   editing ? h('span', { class: 'lib-ctls' }, ctls(a)) : null);
+  const ideas = appsTab || q || editing ? null : h('button', { class: 'lib-ideas', onclick: () => browseIdeas() },
+    icon('light'), h('span', null, h('b', null, 'Ideas'), h('small', null, 'Ready-made sets of keys')));
   const none = (text) => [h('div', { class: 'lib-none' }, text)];
   const list = lib.querySelector('.lib-list');
-  keepFocus(list, () => list.replaceChildren(tools || '', ...(appsTab
+  keepFocus(list, () => list.replaceChildren(tools || '', ideas || '', ...(appsTab
     ? (groups[0][1].length ? [h('div', { class: 'lib-apps' }, groups[0][1].map(item))]
       : none(!S.apps ? 'Looking for apps…' : q ? 'No app has that name.' : hiddenHere ? 'Every app is hidden. Click Edit to show them again.' : 'No apps found.'))
     : groups.length ? groups.map(([g, list]) => h('details', {
@@ -1760,6 +1988,7 @@ function profileMenu(anchor) {
 function addProfileMenu(anchor) {
   showMenu(anchor, [
     ['New profile…', () => newProfile(false)],
+    ['New profile from an idea…', () => browseIdeas(true)],
     ['Apps from the gallery…', () => browseGallery('app')],
     ['Games from the gallery…', () => browseGallery('game')],
     '-',
@@ -2035,11 +2264,14 @@ function renderStage() {
 
   const dial = p.dial || {};
   let dialFace;
-  const dialLive = dial.plugin ? null : liveOf(dial.screen);
+  const dialMenu = dial.plugin || !dial.menu?.length ? null : dial.menu;
+  const dialLive = dial.plugin || dialMenu ? null : liveOf(dial.screen);
   const dialPlugin = dial.plugin ? pluginAction(dial.plugin.action) : null;
   if (dial.plugin) {
     dialFace = [dialPlugin?.action.icon ? h('img', { class: 'dial-icon', src: dialPlugin.action.icon, alt: '' }) : null,
       h('div', { class: 'vol' }, h('small', null, dialPlugin?.action.name || 'Plugin missing'))];
+  } else if (dialMenu) {
+    dialFace = dialMenuFace(dialMenu);
   } else if (dialLive) {
     dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0], 'data-zone': dial.zone || null }, liveDialKids(dialLive[0], dial.zone));
   } else if (dial.screen) {
@@ -2053,7 +2285,7 @@ function renderStage() {
       ...asButton('Dial', isSel('dial')), onclick: () => pick({ t: 'dial' }),
     }, h('div', {
       class: 'dial-screen',
-      style: { backgroundImage: dial.screen && !dialLive && !dial.plugin ? cssUrl(dial.screen) : null },
+      style: { backgroundImage: dial.screen && !dialLive && !dialMenu && !dial.plugin ? cssUrl(dial.screen) : null },
     }, dialFace)),
     footButton('gear', 'Dial', { t: 'dial' }));
 
@@ -2149,6 +2381,16 @@ function renderStage() {
     off && awayToggle ? ' ' : null, awayToggle)] : [])));
   fitBoard();
   fitLabels(stage);
+}
+
+/** The dial's screen with its menu on the first line, as the hub draws it (render.rs). */
+function dialMenuFace(menu) {
+  const [first, next] = menu;
+  return h('div', { class: 'dial-menu' },
+    menu.map((_, i) => h('i', { class: i ? '' : 'on', style: { '--at': `${(360 * i) / menu.length}deg` } })),
+    first.icon ? iconEl(first.icon) : null,
+    h('b', null, raw(first.label || '')),
+    next ? h('small', null, raw(next.label || '')) : null);
 }
 
 /* ------------------------------------------------------------------ pages */
@@ -2497,6 +2739,7 @@ function defaultAction(t) {
     case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
     case 'obs': return { obs: 'record' };
+    case 'plugin': return { plugin: { action: pluginSteps()[0]?.[1][0].uuid || '', id: newId() } };
     case 'home_assistant': return { home_assistant: { service: 'light.toggle' } };
     case 'midi': return { midi: { note: 60 } };
     case 'by_app': {
@@ -2528,7 +2771,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   const typeSel = h('select', {
     'aria-label': `${caption || 'Step'}: action`,
     onchange: (e) => set(defaultAction(e.target.value), true),
-  }, (step ? STEP_ACTIONS : inner ? INNER_ACTIONS : ACTIONS).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
+  }, (step ? STEP_ACTIONS : inner ? INNER_ACTIONS : ACTIONS).filter(([v]) => v !== 'plugin' || t === 'plugin' || pluginSteps().length).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
   kids.push(h('div', { class: 'field' }, typeSel));
 
   if (t === 'keys' || t === 'game_keys') {
@@ -2895,6 +3138,8 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
         type: 'number', min: 0, max: WAIT_MAX_MS, step: 50, value: a.wait, 'aria-label': 'Wait',
         oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) set({ wait: Math.max(0, Math.min(WAIT_MAX_MS, n)) }, false, tag); },
       })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms'))));
+  } else if (t === 'plugin') {
+    kids.push(pluginStepEditor(a.plugin, set));
   } else if (t === 'macro') {
     kids.push(macroEditor({ get, set, tag }));
   } else if (t === 'by_app') {
@@ -3620,12 +3865,12 @@ async function pickIcon(current) {
 /** What a key shows, as opposed to what it does. */
 const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot'];
 
-/** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
+/** A key as it can go on another key: without its place, and its plugin actions with ids of
+ * their own. */
 function keyCopy(k) {
   const c = clone(k);
   delete c.key;
-  if (c.plugin) c.plugin.id = newId();
-  return c;
+  return freshPlugins(c);
 }
 
 function copyKey(i) {
@@ -3766,35 +4011,81 @@ function keypadPanel() {
   ];
 }
 
+/** The lines of the dial's menu, each with its title, icon and action, in order. */
+function menuEditor(menu, set) {
+  const lines = () => clone(partOf(P(), 'dial')?.menu || []);
+  const change = (j, fn, structural, tag) => { const l = lines(); fn(l[j]); set(l, structural, tag); };
+  const move = (j, by) => { const l = lines(); const [x] = l.splice(j, 1); l.splice(j + by, 0, x); set(l, true); };
+  return h('div', { class: 'steps' },
+    menu.map((m, j) => h('div', { class: 'step-row' },
+      h('div', { class: 'step-n' }, `${j + 1}`),
+      h('div', { class: 'grow' },
+        h('div', { class: 'row menu-line' },
+          h('button', {
+            class: 'icon-btn', title: 'Icon', 'aria-label': `Icon of line ${j + 1}`,
+            onclick: async () => { const v = await pickIcon(m.icon); if (v) change(j, (x) => { x.icon = v; }, true); },
+          }, m.icon ? iconEl(m.icon) || icon('image') : icon('image')),
+          h('input', {
+            type: 'text', class: 'grow', value: m.label || '', placeholder: 'What the screen says', 'aria-label': `Title of line ${j + 1}`,
+            oninput: (e) => change(j, (x) => setOrDel(x, 'label', e.target.value || undefined), false, `dial:menu:${j}:label`),
+          }),
+          m.icon ? h('button', { class: 'icon-btn', title: 'No icon', 'aria-label': `No icon for line ${j + 1}`, onclick: () => change(j, (x) => { delete x.icon; }, true) }, icon('eyeOff')) : null),
+        actionEditor({
+          caption: null, tag: `dial:menu:${j}`,
+          get: () => partOf(P(), 'dial')?.menu?.[j]?.action,
+          set: (a, structural, tag) => change(j, (x) => setOrDel(x, 'action', a), structural, tag),
+        })),
+      h('div', { class: 'step-tools' },
+        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move line ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, '↑'),
+        h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move line ${j + 1} down`, disabled: j === menu.length - 1, onclick: () => move(j, 1) }, '↓'),
+        h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove line ${j + 1}`, disabled: menu.length === 1, onclick: () => { const l = lines(); l.splice(j, 1); set(l, true); } }, icon('x'))))),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn small', disabled: menu.length >= MENU_MAX, onclick: () => set([...lines(), { label: `Line ${menu.length + 1}`, action: { keys: '' } }], true) }, 'Add a line')),
+    hint('Turn the dial to choose a line, and press it to run it. An action clicked in the list, or dragged onto the dial, becomes a new line.'));
+}
+/** What a new menu starts with. */
+const newMenu = () => [
+  { label: 'Play / pause', icon: 'play', action: { media: 'play_pause' } },
+  { label: 'Next track', icon: 'next', action: { media: 'next' } },
+  { label: 'Mute', icon: 'mute', action: { media: 'mute' } },
+];
+
 function dialPanel() {
   const dial = partOf(P(), 'dial') || {};
+  const menu = !dial.plugin && dial.menu?.length ? dial.menu : null;
   const edit = (fn, structural = true, tag = null) => commit(() => { const p = P(); p.dial ||= {}; fn(p.dial); }, { panel: structural, tag });
   const screenKind = !dial.screen ? 'own' : (liveOf(dial.screen) ? 'live' : 'image');
   const plugin = section('Plugin', pluginChooser({
     obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; }, forKeys: false,
-    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; },
+    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; delete x.menu; },
   }), dial.plugin ? hint('The plugin gets the turns and presses, and draws the screen.') : null);
   return [
     panelHead('Dial', `Round screen, turn and press · profile ${P().name}`),
     baseNote(),
     dial.plugin ? plugin : null,
-    dial.plugin ? null : section('Turn', nameField(() => partOf(P(), 'dial'), () => { const p = P(); p.dial ||= {}; return p.dial; }, 'dial:label'), turnEditor({
+    dial.plugin ? null : section('What it does',
+      seg([['own', 'A turn and a press'], ['menu', 'A menu']], menu ? 'menu' : 'own', (v) => {
+        if ((v === 'menu') === !!menu) return;
+        edit((o) => { o.menu = v === 'menu' ? newMenu() : []; });
+      }),
+      menu ? [h('div', { style: { height: '10px' } }), menuEditor(menu, (l, structural = true, tag = null) => edit((o) => { o.menu = l; }, structural, tag))] : null),
+    dial.plugin || menu ? null : section('Turn', nameField(() => partOf(P(), 'dial'), () => { const p = P(); p.dial ||= {}; return p.dial; }, 'dial:label'), turnEditor({
       id: 'dial', obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
       labels: ['Clockwise', 'Anticlockwise'], pressMute: true,
     })),
-    dial.plugin ? null : section('Press', pressEditor({
+    dial.plugin || menu ? null : section('Press', pressEditor({
       tag: 'dial:press', get: () => partOf(P(), 'dial'), set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Screen',
-      dial.plugin ? null : field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
+      dial.plugin || menu ? null : field('Shows', seg([['own', 'Its own picture'], ['live', 'Live reading'], ['image', 'A picture']], screenKind, async (k) => {
         if (k === 'image') {
           const picked = await MH.call('pickImage');
           if (picked) edit((o) => { o.screen = picked; });
         } else edit((o) => setOrDel(o, 'screen', k === 'live' ? 'volume' : undefined));
       })),
-      screenKind === 'live' && !dial.plugin ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; if (v !== 'clock') delete o.zone; }),
+      screenKind === 'live' && !dial.plugin && !menu ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; if (v !== 'clock') delete o.zone; }),
         dial.zone, (z) => edit((o) => setOrDel(o, 'zone', z))) : null,
-      screenKind === 'image' && !dial.plugin ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
+      screenKind === 'image' && !dial.plugin && !menu ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
       levelField({ label: 'Brightness', value: dial.backlight, def: 'unchanged', tag: 'dial:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) })),
     moreOptions([
       dial.plugin ? null : section('Hold and press twice', holdEditors({ id: 'dial', get: () => partOf(P(), 'dial'), set: (f, a, s, t) => edit((o) => setOrDel(o, f, a), s, t) })),
@@ -4114,7 +4405,7 @@ function profilePanel() {
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     section('In this profile', h('div', { class: 'layers' },
       h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
-      h('div', null, h('b', null, 'Dial'), ': ', describeAction(v.dial?.press), v.dial?.turn ? ' · turns' : ''),
+      h('div', null, h('b', null, 'Dial'), ': ', v.dial?.menu?.length ? 'a menu' : describeAction(v.dial?.press), v.dial?.turn && !v.dial?.menu?.length ? ' · turns' : ''),
       Object.keys(KNOBS).map((k) => h('div', null, h('b', null, KNOBS[k]), ': ', v.knobs?.[k]?.turn || v.knobs?.[k]?.press ? 'set' : 'nothing')),
       h('div', null, h('b', null, 'Lighting'), ': ', p.lighting ? 'its own' : v.lighting ? `from “${p.base}”` : 'shared'))),
     h('div', { class: 'row' },
@@ -4669,6 +4960,14 @@ function pluginsPanel() {
     } catch (e) { toast(e.message); }
     loadPlugins();
   };
+  /** The profiles that came with a plugin, which it may switch to. */
+  const bundled = (p) => {
+    if (!p.profiles?.length) return null;
+    const here = (name) => S.doc.profiles.some((q) => q.name.toLowerCase() === name.toLowerCase());
+    const missing = p.profiles.filter((name) => !here(name));
+    return [hint(['It switches to profiles of its own: ', raw(p.profiles.join(', ')), '.']),
+      missing.length ? h('button', { class: 'btn small', onclick: () => importProfiles('pluginProfiles', { uuid: p.uuid }) }, missing.length === 1 ? 'Add its profile' : 'Add its profiles') : null];
+  };
   const kids = [panelHead('Plugins', 'Stream Deck plugins for keys, the dial and the knobs')];
   if (!L.service) kids.push(hint('MisterHUB isn’t running, so plugins don’t run either. They start with it.', true));
   const nodeBtn = h('button', { class: 'btn small' }, 'Get Node.js');
@@ -4682,7 +4981,8 @@ function pluginsPanel() {
         h('div', { class: 'plugin-name' }, p.name, h('span', { class: 'plugin-ver' }, ` ${p.version}`)),
         h('div', { class: 'hint', style: { marginTop: 0 } }, p.author ? [raw(p.author), ' · '] : null,
           p.actions.length === 1 ? '1 action' : `${p.actions.length} actions`),
-        h('div', { class: `plugin-state${p.problem ? ' bad' : ''}` }, p.problem ? p.problem : (p.running ? 'Running' : (L.service ? 'Starting…' : 'Not running')))),
+        h('div', { class: `plugin-state${p.problem ? ' bad' : ''}` }, p.problem ? p.problem : (p.running ? 'Running' : (L.service ? 'Starting…' : 'Not running'))),
+        bundled(p)),
       h('button', { class: 'btn small', onclick: () => remove(p) }, 'Remove')))) : hint('None yet.'),
     L.broken.map((b) => hint(`${b.folder}: ${b.problem}`, true))));
   if (L.needsNode || L.node) {
@@ -4757,16 +5057,20 @@ async function newProfile(copy) {
 }
 const duplicateProfile = () => newProfile(true);
 
+/** A key as a small picture. */
+function miniKey(k, pad = {}) {
+  const f = k && !k.show ? faceParts(k) : null;
+  return h('div', {
+    class: `key mini${f ? f.cls : ''}`,
+    style: { backgroundColor: k?.color || pad.key_color || '#202124', color: k?.text_color || pad.text_color || '#fff' },
+  }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
+}
+
 /** The first page of a profile's keys as small pictures; keys it leaves empty come from `base`. */
 function miniKeys(profile, base) {
   return h('div', { class: 'mini-keys' }, Array.from({ length: 15 }, (_, i) => {
     const k = (profile.keys || profile.pages?.[0]?.keys || []).find((x) => x.key === i) || (base?.keys || base?.pages?.[0]?.keys || []).find((x) => x.key === i);
-    const f = k && !k.show ? faceParts(k) : null;
-    const pad = profile.keypad || base?.keypad || {};
-    return h('div', {
-      class: `key mini${f ? f.cls : ''}`,
-      style: { backgroundColor: k?.color || pad.key_color || '#202124', color: k?.text_color || pad.text_color || '#fff' },
-    }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
+    return miniKey(k, profile.keypad || base?.keypad || {});
   }));
 }
 
@@ -4950,10 +5254,10 @@ async function deleteProfile() {
  * (.streamDeckProfile files) or from .misterhub
  * files. MisterHUB names them so they don't clash, and says what it couldn't bring over.
  */
-async function importProfiles(call) {
+async function importProfiles(call, args = {}) {
   let r;
   try {
-    r = await MH.call(call, { taken: S.doc.profiles.map((p) => p.name) });
+    r = await MH.call(call, { taken: S.doc.profiles.map((p) => p.name), ...args });
   } catch (e) {
     await modal({ title: 'Couldn’t import', text: String(e.message || e), buttons: [{ label: 'OK', value: null, kind: 'primary' }] });
     return;
@@ -5214,7 +5518,7 @@ function problems() {
         out.push(`${where(what)}: set an action for both directions, or choose “Same action both ways”.`);
       }
     };
-    checkTurn(p.dial?.turn, 'dial');
+    if (!p.dial?.menu?.length) checkTurn(p.dial?.turn, 'dial');
     for (const [k, v] of Object.entries(p.knobs || {})) checkTurn(v.turn, KNOBS[k] || k);
     for (const [k, v] of Object.entries(p.wheels || {})) checkTurn(v.turn, WHEELS[k] || k);
     walk(p, (o) => {
