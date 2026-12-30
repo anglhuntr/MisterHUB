@@ -331,7 +331,7 @@ mod win {
     use windows::Storage::Streams::DataReader;
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::Globalization::{
-        DATE_MONTHDAY, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
+        GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_NOSECONDS,
     };
     use windows::Win32::System::Performance::{
         PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
@@ -368,11 +368,11 @@ mod win {
             );
             text(&buf, n)
         };
-        let date = |flags, picture: PCWSTR| unsafe {
+        let date = |picture: PCWSTR| unsafe {
             let mut buf = [0u16; 64];
             let n = GetDateFormatEx(
                 PCWSTR::null(),
-                flags,
+                Default::default(),
                 at,
                 picture,
                 Some(&mut buf),
@@ -380,9 +380,16 @@ mod win {
             );
             text(&buf, n)
         };
-        let weekday = date(Default::default(), w!("ddd"));
-        let day = date(Default::default(), w!("d"));
-        let month_day = date(DATE_MONTHDAY, PCWSTR::null());
+        let weekday = date(w!("ddd"));
+        let day = date(w!("d"));
+        // The pattern asked for by name: some builds of Windows 11 refuse DATE_MONTHDAY.
+        let mut pattern = [0u16; 81];
+        let month_day = match unsafe {
+            GetLocaleInfoEx(PCWSTR::null(), LOCALE_SMONTHDAY, Some(&mut pattern))
+        } {
+            0 => date(w!("MMMM d")),
+            _ => date(PCWSTR(pattern.as_ptr())),
+        };
         (time, weekday, day, month_day)
     }
 
