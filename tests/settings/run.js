@@ -561,6 +561,23 @@ const TESTS = {
     });
   },
 
+  async 'a gallery profile takes the style of the one on show'(page) {
+    await page.open();
+    await page.run(async () => {
+      const shared = { name: 'Blender', base: 'Shared base', keypad: { key_color: '#111111' }, keys: [] };
+      const base = { name: 'Shared base', keys: [] };
+      addWithBases(shared, [base]);
+      same([P().name, P().keypad], ['Blender', { key_color: '#111111' }], 'as it was, without a style');
+      commit((d) => { d.profiles[0].keypad = { style: 'gradient' }; S.p = 0; });
+      addWithBases(shared, [{ ...base, name: 'Another base' }]);
+      const added = S.doc.profiles.slice(-2).map((p) => p.keypad);
+      same(added, [{ style: 'gradient' }, { style: 'gradient', key_color: '#111111' }], 'with one, its base too');
+      S.p = 0;
+      addWithBases({ ...shared, keypad: { style: 'glow' } }, []);
+      same(P().keypad, { style: 'glow' }, 'unless it has its own');
+    });
+  },
+
   async 'the Lighting page shows the hub, and a click on it picks its lights'(page) {
     await page.open();
     await page.run(async () => {

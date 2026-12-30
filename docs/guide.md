@@ -221,7 +221,7 @@ from a terminal, it prints its log there too.
   common icons, dark writing on light colours, larger clocks, pictures for the weather and rings
   for levels; `"classic"`, or no `style`, is how keys looked before 0.3.5. Settings › Keypad has
   them as **Key style**, each shown on a few of the profile's own keys, with a button that uses
-  one in every profile. New profiles take the style of the one on show.
+  one in every profile. New profiles, and ones from the gallery, take the style of the one on show.
 - How a level is drawn: `gauge = "ring"` on a key with a live level (volume, CPU, memory, GPU,
   temperatures and the like) draws it as a ring; the PC's loads and temperatures turn it amber
   when they're high and red near the top;

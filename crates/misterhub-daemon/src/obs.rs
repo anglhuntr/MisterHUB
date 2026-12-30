@@ -1015,8 +1015,13 @@ mod tests {
         assert!(e.contains("stopped answering"), "{e}");
     }
 
+    /// For the tests that connect, one at a time: connecting starts what's on in OBS over, and
+    /// that is kept in one place.
+    static ONE_CONNECTION: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_connection_outlives_the_time_it_had_to_connect() {
+        let _turn = ONE_CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
         let at = server(|s| {
             let mut ws = tungstenite::accept(s).unwrap();
             for m in [json!({ "op": 0, "d": {} }), json!({ "op": 2, "d": {} })] {
@@ -1121,9 +1126,9 @@ mod tests {
         }
     }
 
-    /// The only test that looks at what's on in OBS, which is kept in one place.
     #[test]
     fn keys_change_and_follow_what_is_on() {
+        let _turn = ONE_CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
         let act = |t: &str| -> ObsDo {
             toml::from_str::<toml::Table>(&format!("v = {t}")).unwrap()["v"]
                 .clone()

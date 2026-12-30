@@ -269,10 +269,10 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .sheet-cols > * { break-inside: avoid; }
 .sheet-cols > .row { margin-bottom: 20px; }
 .sheet-tabs {
-  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 4px;
+  position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
   margin: 0 -28px 20px; padding: 12px 28px; background: var(--bg-2); border-bottom: 1px solid var(--line);
 }
-.sheet-tabs button:not(.btn) { height: 30px; padding: 0 14px; border: 0; border-radius: 15px; background: none; color: var(--text-2); cursor: pointer; }
+.sheet-tabs button:not(.btn) { height: 30px; padding: 0 clamp(7px, 1.13vw, 14px); border: 0; border-radius: 15px; background: none; color: var(--text-2); cursor: pointer; }
 .sheet-tabs button:not(.btn):hover { color: var(--text); background: var(--hover-soft); }
 .sheet-tabs button.on { background: var(--mark-soft); color: var(--text); }
 .sheet-tabs .sheet-done { margin-left: auto; }

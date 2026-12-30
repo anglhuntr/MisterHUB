@@ -5821,18 +5821,20 @@ function miniKey(k, pad = {}) {
 function miniKeys(profile, base) {
   return h('div', { class: 'mini-keys' }, Array.from({ length: 15 }, (_, i) => {
     const k = (profile.keys || profile.pages?.[0]?.keys || []).find((x) => x.key === i) || (base?.keys || base?.pages?.[0]?.keys || []).find((x) => x.key === i);
-    return miniKey(k, profile.keypad || base?.keypad || {});
+    return miniKey(k, { ...sameStyle().keypad, ...base?.keypad, ...profile.keypad });
   }));
 }
 
 /** Add a gallery profile, with the profiles it's built on (nearest first) that
- * aren't here yet, and pick it. */
+ * aren't here yet, and pick it. They take the style of the profile on show. */
 function addWithBases(profile, bases) {
   const taken = new Set(S.doc.profiles.flatMap((p) => (p.apps || []).map((a) => a.toLowerCase())));
   const have = (name) => S.doc.profiles.some((p) => p.name === name);
   const bring = bases.filter((b) => !have(b.name));
+  const { keypad: style } = sameStyle();
+  const styled = (p) => (style ? { ...clone(p), keypad: { ...style, ...p.keypad } } : clone(p));
   commit((d) => {
-    const made = clone(profile);
+    const made = styled(profile);
     made.name = uniqueName(made.name);
     // Each app can follow only one profile: leave out the ones another already follows.
     if (made.apps) {
@@ -5840,7 +5842,7 @@ function addWithBases(profile, bases) {
       if (!made.apps.length) delete made.apps;
     }
     // Bring the profiles it's built on, unless there's one by that name already.
-    for (const b of [...bring].reverse()) d.profiles.push(clone(b));
+    for (const b of [...bring].reverse()) d.profiles.push(styled(b));
     if (made.base && !have(made.base) && !bases.some((b) => b.name === made.base)) delete made.base;
     d.profiles.push(made);
     S.p = d.profiles.length - 1;
