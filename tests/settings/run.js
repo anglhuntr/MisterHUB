@@ -19,8 +19,9 @@ const LANGUAGES = fs.readdirSync(path.join(SRC, 'i18n')).filter((f) => f.endsWit
 
 /* ---------------------------------------------------------------- the page */
 
+const SOLID = JSON.parse(fs.readFileSync(path.join(SRC, 'icons/solid.json'), 'utf8'));
 const icons = [...fs.readFileSync(path.join(SRC, 'icons.rs'), 'utf8').matchAll(/c\(\s*"([\w-]+)",\s*0x([0-9A-Fa-f]+),\s*"([\w:-]+)"/g)]
-  .map((m) => ({ name: m[1], windows: m[2].toUpperCase(), tabler: m[3] }));
+  .map((m) => ({ name: m[1], windows: m[2].toUpperCase(), tabler: m[3], solid: SOLID[m[1]] || null }));
 
 const FILES = {
   '/': () => ['text/html', fs.readFileSync(path.join(SRC, 'settings/ui/index.html'), 'utf8')
@@ -162,7 +163,7 @@ function helpers() {
     commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; d.on_screen = { phones: true }; });
     for (const [t] of SHEETS) { select({ t }); await settle(); await visit(`the ${t} page`); }
     select({ t: 'none' });
-    for (const sel of [{ t: 'none' }, { t: 'keypad' }, { t: 'dial' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }]) {
+    for (const sel of [{ t: 'none' }, { t: 'keypad' }, { t: 'base' }, { t: 'key', i: 3 }, { t: 'dial' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }]) {
       select({ t: 'none' });
       if (sel.t !== 'none') select(sel);
       await visit(`the ${sel.t}`);
@@ -210,7 +211,8 @@ const TESTS = {
       same(!!button('Link a phone'), false, 'offered while phones are off');
       button('Show the hub on screen').click();
       await until(() => window.__calls.includes('onScreen'), 'the window being asked for');
-      button('On').click();
+      const phones = () => [...document.querySelectorAll('#panel [role=switch]')].find((b) => /phones/i.test(b.textContent));
+      phones().click();
       await until(() => button('Link a phone'), 'the button');
       same(S.doc.on_screen.phones, true);
       button('Link a phone').click();
@@ -226,7 +228,7 @@ const TESTS = {
       same(document.querySelector('#panel').textContent.includes('My tablet'), true, 'the new phone');
       document.querySelector('[aria-label="Remove iPhone"]').click();
       await until(() => window.__removed === 'p1', 'the phone being removed');
-      button('Off').click();
+      phones().click();
       await settle();
       same(S.doc.on_screen, undefined, 'left in the config');
     });
@@ -295,12 +297,10 @@ const TESTS = {
       const k = keyOf(P(), 9);
       same([k.running, k.hold], ['Visual Studio Code', { close: 'Visual Studio Code' }], 'the key');
       select({ t: 'key', i: 9 });
-      const no = [...document.querySelectorAll('#panel .field')].filter((f) => /open|close it/i.test(f.querySelector('label')?.textContent || ''))
-        .map((f) => [...f.querySelectorAll('.seg button')].find((b) => b.textContent === 'No'));
-      same(no.length, 2, 'the two switches');
-      no[0].click();
-      [...document.querySelectorAll('#panel .field')].find((f) => /close it/i.test(f.querySelector('label')?.textContent || ''))
-        .querySelector('.seg button:last-child').click();
+      const on = () => [...document.querySelectorAll('#panel [role=switch][aria-checked=true]')];
+      same(on().length, 2, 'the two switches');
+      on()[0].click();
+      on()[0].click();
       same([keyOf(P(), 9).running, keyOf(P(), 9).hold], [undefined, undefined], 'both off');
     });
   },
@@ -477,7 +477,7 @@ const TESTS = {
     });
   },
 
-  async 'the editor has room beside the hub, and is dragged wider or taller'(page) {
+  async 'the panel beside the hub has the settings or the list, and is dragged wider'(page) {
     await page.open();
     const look = () => page.run(async () => {
       select({ t: 'none' });
@@ -494,9 +494,106 @@ const TESTS = {
     if ((await look()).wide <= one.wide) throw new Error('it didn’t get wider');
     await page.size(980, 640);
     const small = await look();
-    if (small.beside) throw new Error('there’s no room beside the hub at 980 × 640');
-    await drag('ArrowUp');
-    if ((await look()).tall <= small.tall) throw new Error('it didn’t get taller');
+    if (!small.beside) throw new Error('it isn’t beside the hub at 980 × 640');
+    await page.run(async () => {
+      const shows = () => [document.querySelector('#panel').offsetParent !== null, document.querySelector('#library').offsetParent !== null];
+      const tab = (text) => [...document.querySelectorAll('#side-tabs button')].find((b) => b.textContent.toLowerCase() === text.toLowerCase());
+      select({ t: 'none' });
+      same([shows(), !!tab('Key 1')], [[false, true], false], 'nothing selected');
+      document.querySelector('[data-key="0"]').click();
+      same(shows(), [true, false], 'a key that does something');
+      tab('Actions').click();
+      same([shows(), S.sel], [[false, true], { t: 'key', i: 0 }], 'the list, with the key still selected');
+      tab('Key 1').click();
+      same(shows(), [true, false], 'its settings again');
+      // An empty key wants an action, and the next one after it.
+      document.querySelector('[data-key="9"]').click();
+      same(shows(), [false, true], 'an empty key');
+      const find = (name) => libraryGroups().flatMap(([, l]) => l).find((a) => a.name === name);
+      applyAction(find('Lock the PC'), { t: 'key', i: 9 });
+      same([keyHas(keyOf(P(), 9)), shows()], [true, [false, true]], 'the list stays');
+      applyAction(find('Open a program'), { t: 'key', i: 10 });
+      same(shows(), [true, false], 'one that needs a program');
+    });
+  },
+
+  async 'keys and the dial show the hub’s own pictures'(page) {
+    await page.open();
+    await page.run(async () => {
+      const shown = () => document.querySelectorAll('#stage .pic:not([hidden])').length;
+      await until(() => shown() === 16, 'the pictures');
+      const asked = () => window.__asked.splice(0);
+      const first = asked();
+      same(first.find((a) => a.key?.show === 'cpu')?.live.kind, 'cpu', 'a reading comes with its key');
+      const img = document.querySelector('[data-key="0"] .pic');
+      commit((d) => { d.profiles[0].keys[0].color = '#112233'; });
+      same(document.querySelector('[data-key="0"] .pic') === img, true, 'the same picture, so it doesn’t blink');
+      await until(() => window.__asked.some((a) => a.key?.color === '#112233'), 'the change');
+      same(asked().length, 1, 'only what changed is asked for');
+      commit((d) => { d.profiles[0].keys[0].image = 'gone.png'; });
+      await until(() => shown() === 15, 'the page’s own drawing where there’s no picture');
+    });
+  },
+
+  async 'a style is for a whole profile, and for every one when asked'(page) {
+    await page.open();
+    await page.run(async () => {
+      select({ t: 'keypad' });
+      const tile = (name) => [...document.querySelectorAll('.style-tile')].find((b) => b.textContent.toLowerCase().includes(name));
+      same(tile('classic').getAttribute('aria-checked'), 'true', 'as it was');
+      same(!!document.querySelector('.lib-icon svg.solid'), false, 'thin icons');
+      tile('gradient').click();
+      same(S.doc.profiles.map((p) => p.keypad?.style), ['gradient', undefined, undefined], 'this one');
+      same(!!document.querySelector('.lib-icon svg.solid'), true, 'solid icons in the list');
+      [...document.querySelectorAll('#panel button')].find((b) => /every profile/i.test(b.textContent)).click();
+      same(S.doc.profiles.map((p) => p.keypad?.style), ['gradient', 'gradient', undefined], 'every one, the last from its base');
+      select({ t: 'key', i: 3 });
+      const seg = () => [...document.querySelectorAll('#panel .seg button')].filter((b) => /^(ring|graph|number)$/i.test(b.textContent));
+      same(seg().map((b) => [b.textContent, b.getAttribute('aria-checked')]), [['Ring', 'true'], ['Graph', 'false']], 'how a level is drawn');
+      seg()[1].click();
+      same(keyOf(P(), 3).gauge, 'graph');
+      select({ t: 'keypad' });
+      tile('classic').click();
+      same('style' in (P().keypad || {}), false, 'classic is no style');
+      commit((d) => { d.profiles[0].keypad = { style: 'glow' }; S.p = 2; }, { panel: true });
+      tile('classic').click();
+      same(P().keypad, { style: 'classic' }, 'unless its base has one');
+    });
+  },
+
+  async 'a gallery profile takes the style of the one on show'(page) {
+    await page.open();
+    await page.run(async () => {
+      const shared = { name: 'Blender', base: 'Shared base', keypad: { key_color: '#111111' }, keys: [] };
+      const base = { name: 'Shared base', keys: [] };
+      addWithBases(shared, [base]);
+      same([P().name, P().keypad], ['Blender', { key_color: '#111111' }], 'as it was, without a style');
+      commit((d) => { d.profiles[0].keypad = { style: 'gradient' }; S.p = 0; });
+      addWithBases(shared, [{ ...base, name: 'Another base' }]);
+      const added = S.doc.profiles.slice(-2).map((p) => p.keypad);
+      same(added, [{ style: 'gradient' }, { style: 'gradient', key_color: '#111111' }], 'with one, its base too');
+      S.p = 0;
+      addWithBases({ ...shared, keypad: { style: 'glow' } }, []);
+      same(P().keypad, { style: 'glow' }, 'unless it has its own');
+    });
+  },
+
+  async 'the Lighting page shows the hub, and a click on it picks its lights'(page) {
+    await page.open();
+    await page.run(async () => {
+      select({ t: 'lighting' });
+      await settle();
+      same(!!document.querySelector('.light-stage #stage .board'), true, 'the hub on the page');
+      document.querySelector('[data-ctl="knob:left"]').click();
+      same(S.lightModule, 'knobs', 'the knobs');
+      const pick = (name) => [...document.querySelectorAll('.effects button')].find((b) => b.textContent.toLowerCase() === name).click();
+      pick('wave');
+      same(S.doc.lighting.knobs, { effect: 'wave' }, 'their effect');
+      same(document.querySelectorAll('.knob .fx-wave').length, 3, 'shown on the knobs');
+      same(document.querySelectorAll('.edge.fx-static').length, 1, 'and not on the base');
+      document.querySelector('.sheet-done').click();
+      same(!!document.querySelector('.main > #stage'), true, 'the hub back in its place');
+    });
   },
 
   async 'the list is found by everyday words, and with Ctrl+F'(page) {
@@ -532,11 +629,10 @@ const TESTS = {
       same(document.querySelector('#banner').hidden, true, 'the notice is gone with the app');
       select({ t: 'general' });
       await settle();
-      const at = () => [...document.querySelectorAll('#panel .field')].find((f) => /start with windows/i.test(f.textContent));
-      const press = async (text) => { [...at().querySelectorAll('button')].find((b) => b.textContent === text).click(); await settle(); };
-      await press('On');
+      const press = async () => { [...document.querySelectorAll('#panel [role=switch]')].find((b) => /start with windows/i.test(b.textContent)).click(); await settle(); };
+      await press();
       same(window.__autostart, true, 'starts with Windows');
-      await press('Off');
+      await press();
       same(window.__autostart, false, 'no longer does');
     });
   },
@@ -748,6 +844,20 @@ Object.assign(TESTS, {
     });
   },
 
+  async 'on screen: the lights are the hub’s'(page) {
+    await page.openHub(`#${LINK}`);
+    await page.run(async () => {
+      const lit = (el) => { const l = document.querySelector(el + ' .lit'); return [l.className, l.style.getPropertyValue('--L')]; };
+      const all = (effect, color) => ({ effect, color, level: 100 });
+      const knobs = (l) => ({ 'knob:left': l, 'knob:middle': l, 'knob:right': l });
+      window.__state({ lights: { base: all('static', '#ff0000'), ...knobs(all('wave', null)), faders: {} } });
+      same(lit('#glow'), ['lit fx-static', '#ff0000'], 'the base');
+      same(lit('#knobs')[0], 'lit fx-wave', 'the knobs');
+      window.__state({ lights: { base: { effect: 'off', color: null, level: 0 }, ...knobs(all('static', '#00ff00')), faders: {} } });
+      same([lit('#glow')[0], lit('#knobs')], ['lit fx-off', ['lit fx-static', '#00ff00']], 'once they change');
+    });
+  },
+
   async 'on screen: pictures the right way up, however the hub stands, at any size'(page) {
     await page.openHub(`#${LINK}`);
     const check = () => page.run(async () => {
@@ -810,7 +920,7 @@ for (const [width, lang] of [[900, 'en'], [900, 'de'], [1240, 'fr']]) {
       const found = new Set();
       await everywhere((where) => {
         const p = document.querySelector('#panel');
-        if (p.scrollWidth > p.clientWidth + 1) found.add(`the panel by ${p.scrollWidth - p.clientWidth} px at ${where}`);
+        if (p.scrollWidth > p.clientWidth) found.add(`the panel by ${p.scrollWidth - p.clientWidth} px at ${where}`);
         const by = document.documentElement.scrollWidth - innerWidth;
         if (by > 0) found.add(`the page by ${by} px at ${where}`);
       });

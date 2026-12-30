@@ -9,18 +9,20 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 **[Download the latest release](https://github.com/anglhuntr/MisterHUB/releases/latest)**
 (Windows installer or portable zip; Mac and Linux previews).
 
-![Settings: drag an action from the list onto the hub](docs/screenshots/settings-dark.png)
+![Settings: the hub with its lit base, real key pictures and dial, and the selected key's settings beside it](docs/screenshots/settings-dark.png)
 
 ## What it does
 
 - **Set up the hub like a Stream Deck.** Drag ready-made actions onto keys, knobs, wheels and
   the dial, then pick a title, icon and colour. The picture of the hub matches how your modules
-  sit on the base.
+  sit on the base, and shows the same key pictures and lights as the hub itself.
 - **Actions:** shortcuts, typed text, media keys, volume (master, per app, mic), audio devices,
   monitor brightness, programs and websites, closing apps, sounds (a soundboard, with a random
   one from a folder), macros, game hotkeys, timers, lighting, profile switches.
   Keys can also act on a hold or a double press, or toggle between two states. A key for an app
   shows when it's open.
+- **Key styles:** soft gradient, solid, glow or classic, for one profile or all of them at once,
+  with rings and graphs for live levels.
 - **Key looks:** icons, colours, label size and place, GIFs, and looks that change with a
   condition (muted, recording, a timer running).
 - **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, temperatures,
@@ -56,7 +58,9 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 |---|---|
 | ![The Ideas dialog, with sets for music, focus time, the PC's readings and lights](docs/screenshots/ideas.png) | ![Settings with the dial selected and a menu on it](docs/screenshots/dial-menu.png) |
 
-![Settings: effects, colours and brightness for the lights](docs/screenshots/lighting.png)
+| Four styles for the keys | Lighting, shown on your hub |
+|---|---|
+| ![The keypad's settings with the four key styles: soft gradient, solid, glow and classic](docs/screenshots/key-styles.png) | ![The Lighting page: the lit hub beside the effects, colours and brightness](docs/screenshots/lighting.png) |
 
 ## On your screen and your phone
 

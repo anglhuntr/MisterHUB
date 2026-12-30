@@ -19,7 +19,7 @@ use crate::settings::{self, live, place};
 const TITLE: &str = "MisterHUB on screen";
 /// Where the window was last time.
 const PLACE: &str = "on-screen-window.json";
-const BACKGROUND: [u8; 3] = [13, 15, 18];
+const BACKGROUND: [u8; 3] = [18, 18, 21];
 
 enum UserEvent {
     Close,

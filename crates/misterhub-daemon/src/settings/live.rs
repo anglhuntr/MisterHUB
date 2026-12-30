@@ -36,10 +36,16 @@ pub(super) fn start(proxy: &EventLoopProxy<UserEvent>) {
 }
 
 /// The cover of what's playing, as a JPEG, for the page's `/cover`.
-static COVER: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+static COVER: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+/// The same cover, for drawing it on a key.
+static COVER_PICTURE: Mutex<Option<Arc<image::RgbImage>>> = Mutex::new(None);
 
 pub(super) fn cover() -> Option<Vec<u8>> {
     COVER.lock().ok()?.clone()
+}
+
+pub(super) fn cover_picture() -> Option<Arc<image::RgbImage>> {
+    COVER_PICTURE.lock().ok()?.clone()
 }
 
 /// Twice a second, every reading, as the service would show it.
@@ -81,6 +87,9 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
             if let Ok(mut slot) = COVER.lock() {
                 *slot = jpeg;
             }
+            if let Ok(mut slot) = COVER_PICTURE.lock() {
+                *slot = s.media.as_ref().and_then(|m| m.cover.clone());
+            }
         }
         let level = |v: Option<(u8, bool)>| match v {
             Some((level, muted)) => json!({ "level": level, "muted": muted }),
@@ -107,6 +116,8 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
             "cpu": s.cpu,
             "ram": s.ram,
             "gpu": s.gpu,
+            // How each went, for the keys that show it as a graph.
+            "was": { "cpu": s.cpu_was, "ram": s.ram_was, "gpu": s.gpu_was },
             "now_playing": s.media.as_ref().map(|m| json!({
                 "title": m.title, "artist": m.artist, "playing": m.playing,
                 "cover": cover_of.filter(|&t| t == m.track),

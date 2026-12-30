@@ -215,6 +215,18 @@ from a terminal, it prints its log there too.
   which Settings downloads on request (2.5 MB, from jsDelivr, checked against fixed SHA-256
   sums) into `icons\tabler` beside the config. Both kinds draw the same wherever MisterHUB
   runs.
+- Key styles: `style` under a profile's `[profiles.keypad]` says how all its keys are drawn, and
+  the dial's menu and readings with them. `"gradient"` (shaded colours), `"solid"` (flat ones)
+  and `"glow"` (black keys whose icons shine in the key's colour) have solid versions of the
+  common icons, dark writing on light colours, larger clocks, pictures for the weather and rings
+  for levels; `"classic"`, or no `style`, is how keys looked before 0.3.5. Settings › Keypad has
+  them as **Key style**, each shown on a few of the profile's own keys, with a button that uses
+  one in every profile. New profiles, and ones from the gallery, take the style of the one on show.
+- How a level is drawn: `gauge = "ring"` on a key with a live level (volume, CPU, memory, GPU,
+  temperatures and the like) draws it as a ring; the PC's loads and temperatures turn it amber
+  when they're high and red near the top;
+  `gauge = "graph"` draws the last 40 seconds of CPU, memory or GPU as a line. A style draws
+  rings when nothing is said. In Settings it's **Drawn as**, under the key's live reading.
 - Looks that follow what's going on: `[[profiles.keys.looks]]` tables, each with a `when` (as
   for status lights) and any of `label`, `icon`, `image`, `color`, `text_color` and
   `icon_color`. While one holds the key takes on what it sets; the first that holds wins, and
@@ -305,9 +317,10 @@ from a terminal, it prints its log there too.
 
 ## Settings window
 
-Laid out like Elgato's Stream Deck app: a picture of the hub, a list of ready-made actions on
-the right, and what's selected in a panel beside the hub (under it in a window narrower than
-1180 px).
+A picture of your hub, as it's plugged together, and a panel beside it. The keys and the dial
+show the very pictures MisterHUB sends to the hub, and the base, knobs and faders the lights they
+have now, moving as their effect does. The panel has the settings of what's selected and, a tab
+away, the list of ready-made actions and the PC's apps.
 
 - Drag an action from the list onto a key, knob, wheel or the dial; while you drag, the places
   it fits are outlined. Or select a control and click an action. A key gets the action's
@@ -315,11 +328,11 @@ the right, and what's selected in a panel beside the hub (under it in a window n
   Actions marked ↻ turn on a knob, wheel or the dial; dimmed ones don't fit what's selected.
 - The list's search knows everyday words too ("snip", "louder", "volume knob"). **Ctrl+F** goes
   to it.
-- Drag a key onto another to swap them, or onto the list to clear it.
-- The panel shows the title and where it goes, the icon, background and action up front; hold
+- Drag a key onto another to swap them, or onto the panel to clear it.
+- Clicking a key, knob, wheel, fader or the dial opens its settings; an empty key opens the list,
+  which stays for the next one. The panel shows the title and where it goes, the icon, background and action up front; hold
   and press twice, title size, pictures, toggle states, looks and plugins are under
-  **More options**. Drag the panel's left edge to make it wider, or its top edge to make it
-  taller where it's under the hub.
+  **More options**. Drag the panel's left edge to make it wider.
 - The gear opens Settings (General, Profile, Lighting, Connections, Phone & Screen,
   Plugins, Advanced, About)
   over the hub; **Done** goes back. Colours are one click on a swatch, or any colour from the
@@ -332,7 +345,7 @@ the right, and what's selected in a panel beside the hub (under it in a window n
   a Windows font that has them.
 - The first time Settings opens, a short tour points out the hub, the action list, the panel,
   the modules' gears, profiles and Settings. **Show the tour again** is under General › Start-up.
-- Click the base strip or a module's light button for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
+- Click **Lighting** on the base, the knobs or the faders for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
 MisterHUB starts in. Modules that aren't plugged in are hidden; **Show … modules that aren't
 connected** under the hub brings them back, dimmed, to set them up ahead.
 
@@ -342,8 +355,8 @@ so the chain of hub ports down to a module says which connector it is on (`miste
 shows it as `slot=`). A module may hang over the base's edge, and is drawn that way. A module
 that isn't plugged in takes its usual spot if that is free, or waits below the base.
 
-The **Horizontal / Vertical** switch at the top left says how the hub sits (lying flat or standing
-up), kept as `orientation` in the config. The board turns to match, and MisterHUB turns the
+**How it sits**, in the base's settings, says whether the hub lies flat or stands up, kept as
+`orientation` in the config. The board turns to match, and MisterHUB turns the
 pictures on the keys and the dial so they read upright on a standing hub. It's a choice rather
 than read from the hub, as in the vendor app: the base has a tilt sensor, but on the base tested
 it reported "flat" in every position.
@@ -375,8 +388,10 @@ where ours came from.
 - Press, hold and press-twice actions for keys, knobs and the dial; **Several steps** builds a
   macro. The hold and double-press times are under General.
 - A key's face, or the dial's screen, can be a **Live reading** instead of a label or picture.
-- Lighting: the lights switch, then for every profile or one, for all LED modules or one kind,
-  with what each module ends up showing. Looking at every profile's lighting while the profile
+- Lighting: the hub on the left shows the lights as they'll be, and a click on its base, knobs or
+  faders picks them. Beside it, the lights switch, then for every profile or one, for all LED
+  modules or one kind: the effect (each with a small picture, which moves when you point at it;
+  the pictures come close to what the hub does, not exactly), colour and brightness. Looking at every profile's lighting while the profile
   on show has its own, Settings says so and offers to clear the profile's own.
 - A key with both an icon and a title can show only one of them (**Show**), and its **Title** can
   go below the icon, above it, or over it at the top, middle or bottom.

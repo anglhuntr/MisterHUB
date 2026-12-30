@@ -32,7 +32,27 @@ pub struct Snapshot {
     pub cpu: Option<u8>,
     pub ram: Option<u8>,
     pub gpu: Option<u8>,
+    /// The last [`HISTORY`] of each, a second apart, the newest last.
+    pub cpu_was: Vec<u8>,
+    pub ram_was: Vec<u8>,
+    pub gpu_was: Vec<u8>,
     pub media: Option<Playing>,
+}
+
+/// How many readings of a load are kept, for its graph.
+pub const HISTORY: usize = 40;
+
+/// Add `now` to the readings of a load; one that stopped being read starts over.
+fn remember(was: &mut Vec<u8>, now: Option<u8>) {
+    match now {
+        Some(v) => {
+            if was.len() == HISTORY {
+                was.remove(0);
+            }
+            was.push(v);
+        }
+        None => was.clear(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +144,9 @@ fn run(shared: Arc<Mutex<Arc<Snapshot>>>, want: Arc<AtomicU8>, stop: Arc<AtomicB
                 gpu = None;
                 None
             };
+            remember(&mut snap.cpu_was, snap.cpu);
+            remember(&mut snap.ram_was, snap.ram);
+            remember(&mut snap.gpu_was, snap.gpu);
             snap.media = if w & WANT_MEDIA != 0 {
                 media.sample()
             } else {

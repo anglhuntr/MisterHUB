@@ -29,6 +29,7 @@ mod i18n;
 mod icons;
 mod inherit;
 mod installed;
+mod keystyle;
 mod link;
 mod live;
 mod logging;

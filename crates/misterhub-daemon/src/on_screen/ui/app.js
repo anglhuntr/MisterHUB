@@ -210,7 +210,8 @@
     images.get(place)?.close();
     images.delete(place);
     canvas.width = canvas.height = 1;
-    if (kind === 1) {
+    // Black behind the keys is no picture: the keypad's own face shows.
+    if (kind === 1 && (place !== BEHIND || b[2] || b[3] || b[4])) {
       const c = canvas.getContext('2d');
       c.fillStyle = `rgb(${b[2]} ${b[3]} ${b[4]})`;
       c.fillRect(0, 0, 1, 1);
@@ -233,6 +234,29 @@
     if (tall === up) return;
     tall = up;
     images.forEach((img, place) => paint(canvases.get(place), img));
+  }
+
+  // ---- Lights, as the hub's own are now.
+
+  /** What's lit, by what of the hub it is, and what each shows. */
+  const lights = new Map();
+  function light(name) {
+    const el = make('i', 'lit fx-off');
+    lights.set(name, el);
+    return el;
+  }
+  function shine(now) {
+    if (!now) return;
+    for (const [name, el] of lights) {
+      const l = name.startsWith('fader:') ? now.faders[name.slice(6)] : now[name];
+      const looks = JSON.stringify(l);
+      if (!l || el.looks === looks) continue;
+      el.looks = looks;
+      el.className = `lit fx-${l.effect}`;
+      el.style.setProperty('--L', l.color || '#fff');
+      // Low levels look brighter than they measure.
+      el.style.setProperty('--lvl', l.level ? 0.25 + 0.0075 * l.level : 0);
+    }
   }
 
   // ---- Pressing and turning.
@@ -332,6 +356,7 @@
       buzz();
       send({ turn: on, by });
     };
+    if (on !== 'dial') el.append(light(on));
     if (what.turn) el.append(mark);
     let drag = null;
     el.addEventListener('pointerdown', (e) => {
@@ -418,19 +443,24 @@
     Object.assign(input, { type: 'range', min: 0, max: 100, value: f.level ?? 50 });
     input.setAttribute('aria-label', name);
     const out = make('output', '', f.level ?? '–');
+    const slot = make('span', 'slot', light(`fader:${f.n}`), input);
+    const fill = () => slot.style.setProperty('--v', input.value);
+    fill();
     let timer = 0, busy = 0;
     const go = () => { timer = 0; send({ fader: f.n, level: Number(input.value) }); };
     input.addEventListener('input', () => {
       busy = Date.now();
       out.textContent = input.value;
+      fill();
       timer ||= setTimeout(go, 35);
     });
     faders.set(f.n, (level) => {
       if (level === null || Date.now() - busy < 800) return;
       input.value = level;
       out.textContent = level;
+      fill();
     });
-    return make('label', 'fader', make('span', '', name), input, out);
+    return make('label', 'fader', make('span', 'name', name), slot, out);
   }
 
   // ---- Laying it out.
@@ -503,6 +533,7 @@
       $('faders').replaceChildren(...j.faders.map(fader));
       $('faders').hidden = !j.faders.length;
     }
+    shine(j.lights);
     for (const f of j.faders) {
       const move = faders.get(f.n);
       if (typeof move === 'function') move(f.level);
@@ -527,7 +558,8 @@
     const wide = others && w > h * 1.05 && w > 278 + cols * 44;
     document.body.classList.toggle('wide', wide);
     const room = wide ? w - $('controls').offsetWidth - 14 : w;
-    const tallest = others && !wide ? h * 0.62 : h;
+    // Upright, the light around the keys fades out in 14 px over them.
+    const tallest = wide ? h : (h - 14) * (others ? 0.62 : 1);
     // A key, with what's between and around them a twelfth of one.
     const across = (n) => n + (n + 1) / 12;
     const one = Math.floor(Math.max(36, Math.min(room / across(cols), tallest / across(rows), 180)));
@@ -569,6 +601,7 @@
 
   // ---- Off we go.
 
+  $('glow').append(light('base'));
   canvases.set(BEHIND, $('behind'));
   canvases.set(DIAL, make('canvas'));
   const pads = Array.from({ length: 15 }, (_, k) => key(k));
