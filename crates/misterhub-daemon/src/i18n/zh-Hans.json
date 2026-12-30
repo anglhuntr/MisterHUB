@@ -1341,7 +1341,7 @@
     "Last used {0}": "上次使用：{0}",
     "When Windows asks whether MisterHUB may use the network, allow private networks. Without that, phones can’t reach it.": "当 Windows 询问是否允许 MisterHUB 使用网络时，请允许专用网络。否则手机无法访问它。",
     "If a firewall runs on this computer, it has to let MisterHUB be reached.": "如果此电脑运行了防火墙，需要允许访问 MisterHUB。",
-    "A linked phone can press every key, and what’s shown and pressed isn’t encrypted on the way. Use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.": "已关联的手机可以按下所有按键，且显示和按下的内容在传输中未加密。请仅在信任的网络中使用，切勿在公共 Wi-Fi 上使用，并移除不再使用的手机。",
+    "A linked phone can press every key. What’s shown and pressed is encrypted on the way, but still use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.": "已关联的手机可以按下所有按键。显示和按下的内容在传输中已加密，但仍请仅在信任的网络中使用，切勿在公共 Wi-Fi 上使用，并移除不再使用的手机。",
     "The hub on this computer’s screen, or on a phone or tablet": "在此电脑的屏幕上，或在手机、平板上显示控制台",
     "On this screen": "在此屏幕上",
     "On a phone": "在手机上",

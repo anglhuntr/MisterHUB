@@ -22,6 +22,7 @@ qrcodegen = "1.8.0"
 resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 sha2 = "0.11.3"
 tao = "0.38.0"
 tiny_http = "0.12.0"

@@ -5063,7 +5063,7 @@ function screensPanel() {
       ? 'When Windows asks whether MisterHUB may use the network, allow private networks. Without that, phones can’t reach it.'
       : 'If a firewall runs on this computer, it has to let MisterHUB be reached.'));
   }
-  kids.push(hint('A linked phone can press every key, and what’s shown and pressed isn’t encrypted on the way. Use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.'));
+  kids.push(hint('A linked phone can press every key. What’s shown and pressed is encrypted on the way, but still use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.'));
   return [
     panelHead('Phone & Screen', 'The hub on this computer’s screen, or on a phone or tablet'),
     section('On this screen',

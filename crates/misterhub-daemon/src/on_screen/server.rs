@@ -1,12 +1,15 @@
 //! The page's web server: a few files, and one WebSocket for each page that's open.
 //!
 //! It listens on this computer only until phones are turned on. Nobody gets anywhere without
-//! proving they have a key (see [`super::phones`]), and nothing here is encrypted, so it's for
-//! networks you trust: the guide says so.
+//! proving they have a key (see [`super::phones`]), and from then on everything both sides say
+//! is sealed ([`super::seal`]). The page's own files aren't: someone able to change the network's
+//! traffic could give out others in their place, so it's still for networks you trust, and the
+//! guide says so.
 //!
-//! Over the WebSocket, the page gets JSON texts (`hello`, `in`, `no`, `state`, `sent`, `bye`)
-//! and pictures as binary: the place, the kind (0 nothing, 1 a colour, 2 a JPEG), then the
-//! colour or JPEG. It sends JSON: `{"down":"key:3"}`, `{"up":"key:3"}`, `{"turn":"dial","by":1}`,
+//! Over the WebSocket, both start in the open, with texts: the page gets `hello` with a number,
+//! and answers with its own number and its proof, or gets `no`. The rest is binary, and sealed.
+//! The page gets JSON (`in`, `full`, `no`, `state`, `sent`, `bye`) and pictures: the place, the
+//! kind (0 nothing, 1 a colour, 2 a JPEG), then the colour or JPEG. It sends JSON: `{"down":"key:3"}`, `{"up":"key:3"}`, `{"turn":"dial","by":1}`,
 //! `{"fader":2,"level":40}`, `{"profile":"Media"}`, `{"page":1}`, `{"got":n}` and `{"hi":1}`.
 
 use std::io::{ErrorKind, Read, Write};
@@ -22,6 +25,7 @@ use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
 
 use super::phones::{self, Store};
+use super::seal::Seal;
 use super::sheet::{Ask, Look, On, PLACES, Shared};
 use crate::api::{random_hex, same};
 use crate::log;
@@ -417,8 +421,24 @@ fn own_page(origin: Option<&str>, host: Option<&str>) -> bool {
 
 type Socket = WebSocket<TcpStream>;
 
-fn send(ws: &mut Socket, j: &Json) -> bool {
-    ws.send(Message::text(j.to_string())).is_ok()
+/// A page that has proved who it is.
+struct Line {
+    ws: Socket,
+    /// To the page, and from it.
+    to: Seal,
+    from: Seal,
+}
+
+impl Line {
+    fn send(&mut self, plain: &[u8]) -> bool {
+        self.to
+            .seal(plain)
+            .is_some_and(|m| self.ws.send(Message::binary(m)).is_ok())
+    }
+
+    fn say(&mut self, j: &Json) -> bool {
+        self.send(j.to_string().as_bytes())
+    }
 }
 
 /// One page, from its handshake until it closes.
@@ -439,14 +459,16 @@ fn page(stream: TcpStream, peer: IpAddr, mut waiting: Waiting) {
     let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, check, Some(config)) else {
         return;
     };
-    let Some(who) = let_in(&mut ws, peer, &ctx) else {
-        send(&mut ws, &json!({ "t": "no" }));
+    let Some((who, to, from)) = let_in(&mut ws, peer, &ctx) else {
+        let _ = ws.send(Message::text(json!({ "t": "no" }).to_string()));
         let _ = ws.close(None);
         return;
     };
     waiting.done();
+    let mut line = Line { ws, to, from };
+    let new = matches!(&who, Who::Phone(k) if k.new);
     if ctx.shared.viewers.load(Ordering::SeqCst) >= MOST_VIEWERS {
-        send(&mut ws, &json!({ "t": "full" }));
+        line.say(&json!({ "t": "full", "new": new }));
         return;
     }
     let what = match &who {
@@ -454,14 +476,10 @@ fn page(stream: TcpStream, peer: IpAddr, mut waiting: Waiting) {
         Who::Phone(k) => format!("phone {:?}", k.name),
     };
     log!("{what}: connected");
-    let new = matches!(&who, Who::Phone(k) if k.new);
-    if send(
-        &mut ws,
-        &json!({ "t": "in", "new": new, "window": matches!(who, Who::Window) }),
-    ) {
+    if line.say(&json!({ "t": "in", "new": new, "window": matches!(who, Who::Window) })) {
         let _viewer = Viewer::new(&ctx.shared);
         let mut held = Vec::new();
-        show(&mut ws, &who, &ctx, &mut held);
+        show(&mut line, &who, &ctx, &mut held);
         // Whatever it held down is let go with it.
         for on in held {
             ctx.shared.press(on, false);
@@ -492,12 +510,11 @@ enum Who {
     Phone(phones::Known),
 }
 
-/// Ask the page to prove it has a key.
-fn let_in(ws: &mut Socket, peer: IpAddr, ctx: &Ctx) -> Option<Who> {
+/// Ask the page to prove it has a key, and work out what seals the rest: to it, and from it.
+fn let_in(ws: &mut Socket, peer: IpAddr, ctx: &Ctx) -> Option<(Who, Seal, Seal)> {
     let nonce = random_hex(16).ok()?;
-    if !send(ws, &json!({ "t": "hello", "nonce": nonce })) {
-        return None;
-    }
+    let hello = json!({ "t": "hello", "nonce": nonce });
+    ws.send(Message::text(hello.to_string())).ok()?;
     let asked = Instant::now();
     let text = loop {
         // Pings don't buy more time.
@@ -512,10 +529,16 @@ fn let_in(ws: &mut Socket, peer: IpAddr, ctx: &Ctx) -> Option<Who> {
     };
     let got: Json = serde_json::from_str(text.as_str()).ok()?;
     let proof = got["proof"].as_str()?;
+    // Its number too, so nobody can play it what MisterHUB said to it another time.
+    let both = format!("{nonce} {}", got["nonce"].as_str()?);
+    let sealed = |who, key: &str| {
+        let (to, from) = phones::session(key, &both);
+        Some((who, Seal::new(&to), Seal::new(&from)))
+    };
     if peer.is_loopback() {
         let key = ctx.window.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if key.is_some_and(|k| same(&phones::proof(&k, &nonce), proof)) {
-            return Some(Who::Window);
+        if let Some(k) = key.filter(|k| same(&phones::proof(k, &both), proof)) {
+            return sealed(Who::Window, &k);
         }
     }
     if !ctx.open {
@@ -523,9 +546,12 @@ fn let_in(ws: &mut Socket, peer: IpAddr, ctx: &Ctx) -> Option<Who> {
     }
     match ctx
         .phones
-        .check(&nonce, proof, got["name"].as_str().unwrap_or(""))
+        .check(&both, proof, got["name"].as_str().unwrap_or(""))
     {
-        Ok(k) => k.map(Who::Phone),
+        Ok(k) => k.and_then(|k| {
+            let key = k.key.clone();
+            sealed(Who::Phone(k), &key)
+        }),
         Err(e) => {
             log!("letting a phone in: {e:#}");
             None
@@ -534,8 +560,9 @@ fn let_in(ws: &mut Socket, peer: IpAddr, ctx: &Ctx) -> Option<Who> {
 }
 
 /// Send the page what changes and pass on what's pressed on it, until either side goes.
-fn show(ws: &mut Socket, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
-    let _ = ws
+fn show(line: &mut Line, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
+    let _ = line
+        .ws
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(10)));
     let mut seen = [None; PLACES];
@@ -548,23 +575,28 @@ fn show(ws: &mut Socket, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
     loop {
         if ctx.stop.load(Ordering::SeqCst) {
             if ctx.quitting.load(Ordering::SeqCst) {
-                send(ws, &json!({ "t": "bye" }));
+                line.say(&json!({ "t": "bye" }));
             }
-            let _ = ws.close(None);
+            let _ = line.ws.close(None);
             return;
         }
         loop {
-            match ws.read() {
-                Ok(Message::Text(t)) => {
+            match line.ws.read() {
+                Ok(Message::Binary(b)) => {
+                    // Not from the page, or not as it sent it.
+                    let Some(said) = line.from.open(&b) else {
+                        return;
+                    };
                     heard = Instant::now();
-                    if let Ok(j) = serde_json::from_str::<Json>(t.as_str()) {
+                    if let Ok(j) = serde_json::from_slice::<Json>(&said) {
                         if let Some(n) = j["got"].as_u64() {
                             got = n;
                         }
                         take(&j, &ctx.shared, held);
                     }
                 }
-                Ok(Message::Close(_)) => return,
+                // Nothing is said in the open any more.
+                Ok(Message::Close(_) | Message::Text(_)) => return,
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e))
                     if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
@@ -587,13 +619,13 @@ fn show(ws: &mut Socket, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
                 && !ctx.phones.has(&k.id)
             {
                 // Removed in Settings.
-                send(ws, &json!({ "t": "no" }));
-                let _ = ws.close(None);
+                line.say(&json!({ "t": "no" }));
+                let _ = line.ws.close(None);
                 return;
             }
         }
         if let Some(s) = ctx.shared.state(&mut state)
-            && ws.send(Message::text(s)).is_err()
+            && !line.send(s.as_bytes())
         {
             return;
         }
@@ -617,12 +649,12 @@ fn show(ws: &mut Socket, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
                     data.extend_from_slice(&jpeg);
                 }
             }
-            if ws.send(Message::binary(data)).is_err() {
+            if !line.send(&data) {
                 return;
             }
         }
         batch += 1;
-        if !send(ws, &json!({ "t": "sent", "n": batch })) {
+        if !line.say(&json!({ "t": "sent", "n": batch })) {
             return;
         }
     }
@@ -668,7 +700,34 @@ mod tests {
     use tungstenite::client::IntoClientRequest;
     use tungstenite::stream::MaybeTlsStream;
 
-    type Client = WebSocket<MaybeTlsStream<TcpStream>>;
+    /// A page, and what seals its messages once it's proved itself.
+    struct Client {
+        ws: WebSocket<MaybeTlsStream<TcpStream>>,
+        ways: Option<(Seal, Seal)>,
+    }
+
+    impl Client {
+        /// The next message, opened, and whether it was sealed.
+        fn hear(&mut self) -> (Vec<u8>, bool) {
+            loop {
+                match self.ws.read().unwrap() {
+                    Message::Text(t) => return (t.as_str().into(), false),
+                    Message::Binary(b) => {
+                        let (to, _) = self.ways.as_mut().unwrap();
+                        return (to.open(&b).unwrap(), true);
+                    }
+                    Message::Close(_) => panic!("closed"),
+                    _ => {}
+                }
+            }
+        }
+
+        fn say(&mut self, text: &str) {
+            let (_, from) = self.ways.as_mut().unwrap();
+            let sealed = from.seal(text.as_bytes()).unwrap();
+            self.ws.send(Message::binary(sealed)).unwrap();
+        }
+    }
 
     /// On this computer only: phones aren't let in.
     fn server(window: Option<&str>) -> (Server, Arc<Shared>) {
@@ -688,25 +747,32 @@ mod tests {
         if let MaybeTlsStream::Plain(s) = ws.get_ref() {
             s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         }
-        Some(ws)
+        Some(Client { ws, ways: None })
     }
 
     fn json_of(ws: &mut Client) -> Json {
         loop {
-            match ws.read().unwrap() {
-                Message::Text(t) => return serde_json::from_str(t.as_str()).unwrap(),
-                Message::Close(_) => panic!("closed"),
-                _ => {}
+            let (said, _) = ws.hear();
+            // Not a picture.
+            if said[0] == b'{' {
+                return serde_json::from_slice(&said).unwrap();
             }
         }
     }
 
     fn prove(ws: &mut Client, key: &str) -> Json {
         let hello = json_of(ws);
-        let nonce = hello["nonce"].as_str().unwrap();
-        let answer = json!({ "proof": phones::proof(key, nonce), "name": "Test" });
-        ws.send(Message::text(answer.to_string())).unwrap();
-        json_of(ws)
+        let mine = random_hex(16).unwrap();
+        let both = format!("{} {mine}", hello["nonce"].as_str().unwrap());
+        let answer = json!({ "proof": phones::proof(key, &both), "nonce": mine, "name": "Test" });
+        ws.ws.send(Message::text(answer.to_string())).unwrap();
+        let (to, from) = phones::session(key, &both);
+        ws.ways = Some((Seal::new(&to), Seal::new(&from)));
+        let (said, sealed) = ws.hear();
+        let said: Json = serde_json::from_slice(&said).unwrap();
+        // Only being turned away is said in the open.
+        assert_eq!(sealed, said["t"] != "no", "{said}");
+        said
     }
 
     fn get(port: u16, path: &str) -> String {
@@ -835,15 +901,17 @@ mod tests {
         assert_eq!(json_of(&mut ws)["t"], "state");
         let mut pictures = Vec::new();
         loop {
-            match ws.read().unwrap() {
-                Message::Binary(b) => pictures.push(b.to_vec()),
-                Message::Text(t) if t.as_str().contains("sent") => break,
-                _ => {}
+            let (said, sealed) = ws.hear();
+            assert!(sealed);
+            if said[0] != b'{' {
+                pictures.push(said);
+            } else if String::from_utf8(said).unwrap().contains("sent") {
+                break;
             }
         }
         assert!(pictures.contains(&b"\x02\x02jpeg".to_vec()));
         assert_eq!(shared.viewers.load(Ordering::SeqCst), 1);
-        ws.send(Message::text(r#"{"down":"key:2"}"#)).unwrap();
+        ws.say(r#"{"down":"key:2"}  "#);
         let mut down = [false; 15];
         down[2] = true;
         let wait = Duration::from_secs(5);
@@ -851,6 +919,45 @@ mod tests {
         // Gone without letting go: the key comes up.
         drop(ws);
         assert_eq!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+    }
+
+    #[test]
+    fn what_isnt_sealed_as_it_should_be_presses_nothing() {
+        let (s, shared) = server(Some("k"));
+        let (pad, _dial) = shared.plug_in();
+        let origin = format!("http://127.0.0.1:{}", s.port);
+        let press = r#"{"down":"key:2"}"#;
+        let ways: [fn(&mut Client, &str) -> Message; 3] = [
+            |_, press| Message::text(press),
+            |_, press| Message::binary(press.as_bytes().to_vec()),
+            // One bit of it changed on the way.
+            |ws, press| {
+                let mut m = ws.ways.as_mut().unwrap().1.seal(press.as_bytes()).unwrap();
+                m[9] ^= 1;
+                Message::binary(m)
+            },
+        ];
+        for bad in ways {
+            let mut ws = connect(s.port, &origin).unwrap();
+            assert_eq!(prove(&mut ws, "k")["t"], "in");
+            let m = bad(&mut ws, press);
+            ws.ws.send(m).unwrap();
+            // It hangs up, rather than wait for something better.
+            let since = Instant::now();
+            while ws.ws.read().is_ok() {}
+            assert!(since.elapsed() < Duration::from_secs(3));
+        }
+        assert!(pad.recv_timeout(Duration::from_millis(100)).is_err());
+        // The same press said twice over counts once: the copy ends it.
+        let mut ws = connect(s.port, &origin).unwrap();
+        prove(&mut ws, "k");
+        let m = ws.ways.as_mut().unwrap().1.seal(press.as_bytes()).unwrap();
+        ws.ws.send(Message::binary(m.clone())).unwrap();
+        let wait = Duration::from_secs(5);
+        assert_ne!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+        ws.ws.send(Message::binary(m)).unwrap();
+        assert_eq!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+        while ws.ws.read().is_ok() {}
     }
 
     #[test]

@@ -24,61 +24,6 @@
       })
       .catch(() => {});
 
-  // ---- Proving who we are. Browsers offer their own SHA-256 to encrypted pages only.
-
-  const K = [];
-  const H0 = [];
-  for (let n = 2; K.length < 64; n++) {
-    let prime = true;
-    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
-    if (!prime) continue;
-    const part = (x) => ((x - Math.floor(x)) * 2 ** 32) | 0;
-    if (H0.length < 8) H0.push(part(Math.sqrt(n)));
-    K.push(part(Math.cbrt(n)));
-  }
-  function sha256(bytes) {
-    const len = bytes.length;
-    const all = new Uint8Array(((len + 72) >> 6) << 6);
-    all.set(bytes);
-    all[len] = 0x80;
-    const view = new DataView(all.buffer);
-    view.setUint32(all.length - 4, len * 8);
-    const h = [...H0];
-    const w = new Int32Array(64);
-    const turn = (x, n) => (x >>> n) | (x << (32 - n));
-    for (let at = 0; at < all.length; at += 64) {
-      for (let i = 0; i < 64; i++) {
-        if (i < 16) w[i] = view.getInt32(at + i * 4);
-        else {
-          const a = w[i - 15], b = w[i - 2];
-          w[i] = w[i - 16] + w[i - 7] + (turn(a, 7) ^ turn(a, 18) ^ (a >>> 3)) + (turn(b, 17) ^ turn(b, 19) ^ (b >>> 10));
-        }
-      }
-      let [a, b, c, d, e, f, g, k] = h;
-      for (let i = 0; i < 64; i++) {
-        const t1 = (k + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
-        const t2 = ((turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
-        [k, g, f, e, d, c, b, a] = [g, f, e, (d + t1) | 0, c, b, a, (t1 + t2) | 0];
-      }
-      [a, b, c, d, e, f, g, k].forEach((x, i) => { h[i] = (h[i] + x) | 0; });
-    }
-    const out = new DataView(new ArrayBuffer(32));
-    h.forEach((x, i) => out.setInt32(i * 4, x));
-    return new Uint8Array(out.buffer);
-  }
-  /** HMAC-SHA256 of `text`, as hex. The key is always shorter than a block. */
-  function hmac(key, text) {
-    const enc = new TextEncoder();
-    const pad = (x) => {
-      const b = new Uint8Array(64).fill(x);
-      enc.encode(key).forEach((c, i) => { b[i] ^= c; });
-      return [...b];
-    };
-    const inner = sha256(new Uint8Array([...pad(0x36), ...enc.encode(text)]));
-    const outer = sha256(new Uint8Array([...pad(0x5c), ...inner]));
-    return [...outer].map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-
   /** What to call this device in Settings' list. */
   function device() {
     const ua = navigator.userAgent;
@@ -101,12 +46,15 @@
   let ws = null;
   let inside = false;
   let refused = false;
-  let nonce = '';
+  /** This connection's: the numbers of both sides, and what seals and opens its messages. */
+  let both = '';
+  let toHub = null;
+  let fromHub = null;
   let isWindow = false;
   let lostSince = 0;
   let retry = 0;
 
-  const send = (j) => { if (inside && ws.readyState === 1) ws.send(JSON.stringify(j)); };
+  const send = (j) => { if (inside && ws.readyState === 1) ws.send(toHub.seal(Seal.pack(j))); };
   const note = (text) => { if ($('note').textContent !== text) $('note').textContent = text; };
   const toWindow = (what) => { if (isWindow && window.ipc) window.ipc.postMessage(what); };
 
@@ -114,10 +62,20 @@
     clearTimeout(retry);
     if (refused || (ws && ws.readyState < 2)) return;
     if (!keys.length) return noKey();
+    toHub = fromHub = null;
     ws = new WebSocket(`ws://${location.host}/ws`);
     ws.binaryType = 'arraybuffer';
     const mine = ws;
-    ws.onmessage = (e) => { if (ws === mine) (typeof e.data === 'string' ? heard(JSON.parse(e.data)) : picture(e.data)); };
+    ws.onmessage = (e) => {
+      if (ws !== mine) return;
+      if (typeof e.data === 'string') return greeted(JSON.parse(e.data));
+      const said = fromHub && fromHub.open(new Uint8Array(e.data));
+      // Not from MisterHUB, or not as it sent it: start again.
+      if (!said) return mine.close();
+      // A picture starts with its place, which is never as high as a {.
+      if (said[0] === 123) heard(JSON.parse(new TextDecoder().decode(said)));
+      else picture(said);
+    };
     ws.onclose = () => { if (ws === mine) closed(); };
   }
 
@@ -147,29 +105,47 @@
     retry = setTimeout(connect, gone > 20000 ? 3000 : 700);
   }
 
+  /** What's said in the open, before both sides have keys: nothing else is believed unsealed. */
+  function greeted(j) {
+    if (j.t === 'hello' && !fromHub) {
+      const mine = Seal.number();
+      both = `${j.nonce} ${mine}`;
+      const s = Seal.session(keys[0], both);
+      toHub = Seal.way(s.from);
+      fromHub = Seal.way(s.to);
+      ws.send(JSON.stringify({ proof: Seal.proof(keys[0], both), nonce: mine, name: device() }));
+    } else if (j.t === 'no' && !inside) {
+      turnedAway();
+    }
+  }
+
+  function keep() {
+    store.set(keys[0]);
+    history.replaceState(null, '', `#${keys[0]}`);
+  }
+
+  function turnedAway() {
+    inside = false;
+    keys.shift();
+    if (!keys.length) noKey();
+  }
+
   function heard(j) {
-    if (j.t === 'hello') {
-      nonce = j.nonce;
-      ws.send(JSON.stringify({ proof: hmac(keys[0], `MisterHUB page ${nonce}`), name: device() }));
-    } else if (j.t === 'in') {
+    if (j.new) {
+      // The link was good once: this phone has its own key from here on.
+      keys = [Seal.ownKey(keys[0], both)];
+    }
+    if (j.t === 'in') {
       inside = true;
       isWindow = j.window;
       lostSince = 0;
-      if (j.new) {
-        // The link was good once: this phone has its own key from here on.
-        keys = [hmac(keys[0], `MisterHUB phone ${nonce}`).slice(0, 32)];
-      }
-      if (!isWindow) {
-        store.set(keys[0]);
-        history.replaceState(null, '', `#${keys[0]}`);
-      }
+      if (!isWindow) keep();
       note('');
     } else if (j.t === 'no') {
-      inside = false;
-      keys.shift();
-      if (!keys.length) noKey();
+      turnedAway();
     } else if (j.t === 'full') {
       refused = true;
+      if (j.new) keep();
       note(say('Too many screens are showing the hub. Close one of them, then reload this page.'));
     } else if (j.t === 'state') {
       show(j);
@@ -210,8 +186,7 @@
   const images = new Map();
   let tall = false;
 
-  function picture(data) {
-    const b = new Uint8Array(data);
+  function picture(b) {
     const [place, kind] = b;
     const canvas = canvases.get(place);
     if (!canvas) return;

@@ -1341,7 +1341,7 @@
     "Last used {0}": "Dernière utilisation : {0}",
     "When Windows asks whether MisterHUB may use the network, allow private networks. Without that, phones can’t reach it.": "Quand Windows demande si MisterHUB peut utiliser le réseau, autorisez les réseaux privés. Sans cela, les téléphones ne peuvent pas l’atteindre.",
     "If a firewall runs on this computer, it has to let MisterHUB be reached.": "Si un pare-feu est actif sur cet ordinateur, il doit laisser passer les connexions vers MisterHUB.",
-    "A linked phone can press every key, and what’s shown and pressed isn’t encrypted on the way. Use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.": "Un téléphone associé peut appuyer sur toutes les touches, et ce qui est affiché et pressé n’est pas chiffré en chemin. Ne l’utilisez que sur un réseau de confiance, jamais sur un Wi-Fi public, et supprimez les téléphones que vous n’utilisez plus.",
+    "A linked phone can press every key. What’s shown and pressed is encrypted on the way, but still use this only on a network you trust, never on public Wi-Fi, and remove phones you no longer use.": "Un téléphone associé peut appuyer sur toutes les touches. Ce qui est affiché et pressé est chiffré en chemin, mais ne l’utilisez quand même que sur un réseau de confiance, jamais sur un Wi-Fi public, et supprimez les téléphones que vous n’utilisez plus.",
     "The hub on this computer’s screen, or on a phone or tablet": "Le hub sur l’écran de cet ordinateur, ou sur un téléphone ou une tablette",
     "On this screen": "Sur cet écran",
     "On a phone": "Sur un téléphone",
