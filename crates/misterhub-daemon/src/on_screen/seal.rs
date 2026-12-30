@@ -28,10 +28,10 @@ impl Seal {
 
     /// The next message's number, which is never used again with this key.
     fn next(&mut self) -> Nonce {
-        let mut n = [0; 12];
-        n[4..].copy_from_slice(&self.count.to_le_bytes());
+        // Twelve bytes: four of nothing, then the count.
+        let n = (u128::from(self.count) << 32).to_le_bytes();
         self.count += 1;
-        n.into()
+        std::array::from_fn::<u8, 12, _>(|i| n[i]).into()
     }
 
     /// `plain`, sealed as the next message.
@@ -85,7 +85,8 @@ mod tests {
 
     #[test]
     fn opens_only_the_next_message_untouched() {
-        let (mut key, _) = phones::session(&crate::api::random_hex(16).unwrap(), "");
+        let number = || crate::api::random_hex(16).unwrap();
+        let (mut key, _) = phones::session(&number(), &number());
         let mut from = Seal::new(&key);
         let sealed: Vec<_> = (0..3).map(|i| from.seal(&[i; 40]).unwrap()).collect();
         assert_ne!(sealed[0][..40], [0; 40]);
