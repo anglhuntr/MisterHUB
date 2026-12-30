@@ -218,7 +218,8 @@ from a terminal, it prints its log there too.
 - Key styles: `style` under a profile's `[profiles.keypad]` says how all its keys are drawn, and
   the dial's menu and readings with them. `"gradient"` (shaded colours), `"solid"` (flat ones)
   and `"glow"` (black keys whose icons shine in the key's colour) have solid versions of the
-  common icons, dark writing on light colours, larger clocks, pictures for the weather and rings
+  common icons and of 85 of Tabler's, and draw Tabler's other thin icons with thicker lines. They
+  also have dark writing on light colours, larger clocks, pictures for the weather and rings
   for levels; `"classic"`, or no `style`, is how keys looked before 0.3.5. Settings › Keypad has
   them as **Key style**, each shown on a few of the profile's own keys, with a button that uses
   one in every profile. New profiles, and ones from the gallery, take the style of the one on show.

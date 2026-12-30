@@ -4122,6 +4122,11 @@ function iconGlyph(name) {
 /** Whether the profile being edited draws its keys in a style, with the solid icons. */
 const styled = () => !!S.doc && (partOf(P(), 'keypad')?.style || 'classic') !== 'classic';
 
+/** The paths of MisterHUB's own solid drawing of icon `name`, if it has one (icons.rs, Solid::of). */
+const solidPaths = (name) => S.icons?.common.find((x) => x.name === name)?.solid
+  || S.icons?.drawn?.[name]
+  || (name?.startsWith('tabler:') ? S.icons?.common.find((x) => x.tabler === name.slice(7))?.solid : null);
+
 /** One of the solid icons a style draws, from its paths (icons.rs, Solid). */
 function solidIcon([fill, stroke, cut, slash], color) {
   const id = `cut${solidIcon.n = (solidIcon.n || 0) + 1}`;
@@ -4138,10 +4143,11 @@ function solidIcon([fill, stroke, cut, slash], color) {
 
 /** Icon `name` as the keys of the profile being edited show it. */
 function iconEl(name, color) {
-  const solid = styled() && S.icons?.common.find((x) => x.name === name)?.solid;
+  const solid = styled() && solidPaths(name);
   if (solid) return solidIcon(solid, color);
   const g = iconGlyph(name);
-  return g ? h('span', { class: 'icon-glyph', 'aria-hidden': 'true', style: { fontFamily: g.font, color: color || null } }, g.ch) : null;
+  // Other icons made of lines get thicker ones, to go with the solid icons.
+  return g ? h('span', { class: `icon-glyph${styled() && g.font === 'mh-tabler' ? ' thicker' : ''}`, 'aria-hidden': 'true', style: { fontFamily: g.font, color: color || null } }, g.ch) : null;
 }
 
 /** Where a title goes on a key with an icon, and on one without. */

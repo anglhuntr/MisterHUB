@@ -116,6 +116,8 @@ const KEY_PX: f32 = 72.0;
 pub enum IconArt<'a> {
     /// A character of an icon font, drawn in the icon colour.
     Glyph(&'a FontVec, char),
+    /// The same, with thicker lines, to go with the solid icons.
+    Lines(&'a FontVec, char),
     /// One of MisterHUB's own solid icons, in the icon colour.
     Solid(&'static Solid),
     /// An installed app's own icon, drawn as it is.
@@ -394,6 +396,9 @@ impl Renderer {
                 IconArt::Glyph(font, ch) => {
                     draw_icon(&mut img, font, ch, centre, target, f.icon_color, alpha);
                 }
+                IconArt::Lines(font, ch) => {
+                    keystyle::draw_lines(&mut img, font, ch, centre, target, f.icon_color, alpha);
+                }
                 IconArt::Picture(pic) => draw_picture(&mut img, pic, centre, target, alpha),
             }
         }
@@ -624,6 +629,9 @@ impl Renderer {
             match art {
                 IconArt::Glyph(font, ch) => {
                     draw_icon(&mut img, font, *ch, centre, 64.0 * s, white, 1.0);
+                }
+                IconArt::Lines(font, ch) => {
+                    keystyle::draw_lines(&mut img, font, *ch, centre, 60.0 * s, white, 1.0);
                 }
                 IconArt::Solid(icon) => {
                     keystyle::draw_solid(&mut img, icon, centre, 60.0 * s, white, 1.0);

@@ -28,7 +28,7 @@ const FILES = {
     .replace('<script src="app.js">', '<script src="mock.js"></script><script src="app.js">')],
   '/app.js': () => ['text/javascript', fs.readFileSync(path.join(SRC, 'settings/ui/app.js'))],
   '/app.css': () => ['text/css', fs.readFileSync(path.join(SRC, 'settings/ui/app.css'))],
-  '/mock.js': () => ['text/javascript', `window.__common = ${JSON.stringify(icons)};\n${fs.readFileSync(path.join(__dirname, 'mock.js'), 'utf8')}`],
+  '/mock.js': () => ['text/javascript', `window.__common = ${JSON.stringify(icons)};\nwindow.__solid = ${JSON.stringify(SOLID)};\n${fs.readFileSync(path.join(__dirname, 'mock.js'), 'utf8')}`],
   ...Object.fromEntries(LANGUAGES.map((l) => [`/i18n/${l}.json`, () => ['application/json', fs.readFileSync(path.join(SRC, `i18n/${l}.json`))]])),
 };
 
@@ -532,6 +532,19 @@ const TESTS = {
       same(asked().length, 1, 'only what changed is asked for');
       commit((d) => { d.profiles[0].keys[0].image = 'gone.png'; });
       await until(() => shown() === 15, 'the page’s own drawing where there’s no picture');
+    });
+  },
+
+  async 'a style draws Tabler icons solid, or with thicker lines'(page) {
+    await page.open();
+    await page.run(async () => {
+      S.icons = { ...S.icons, installed: true, outline: [['backpack', 'EF47'], ['crop', 'EA85'], ['player-play', 'ED46']], filled: [['heart', 'F67C']], drawn: { 'tabler:backpack': window.__solid['tabler:backpack'] } };
+      iconFonts();
+      const kind = (name) => (iconEl(name).matches('svg.solid') ? 'solid' : iconEl(name).matches('.thicker') ? 'thicker' : 'as it is');
+      const names = ['tabler:backpack', 'tabler:player-play', 'tabler:crop', 'tabler-filled:heart'];
+      same(names.map(kind), ['as it is', 'as it is', 'as it is', 'as it is'], 'classic');
+      commit((d) => { d.profiles[0].keypad = { ...d.profiles[0].keypad, style: 'glow' }; });
+      same(names.map(kind), ['solid', 'solid', 'thicker', 'as it is'], 'in a style');
     });
   },
 

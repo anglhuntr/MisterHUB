@@ -137,8 +137,9 @@ pub const COMMON: &[Common] = &[
     c("train", 0xE7C0, "train"),
 ];
 
-/// A common icon as MisterHUB draws it itself, solid, for keys in a style: SVG paths on a square
-/// of 32. Settings draws them too.
+/// An icon as MisterHUB draws it itself, solid, for keys in a style: SVG paths on a square of
+/// 32. Settings draws them too. There's one for each [`COMMON`] icon, under its name, and for
+/// things Tabler has only thin icons of, under names such as `tabler:backpack`.
 #[derive(Debug, Default, PartialEq)]
 pub struct Solid {
     /// Filled, by the even-odd rule.
@@ -155,6 +156,29 @@ pub struct Solid {
 pub const SOLID_JSON: &str = include_str!("icons/solid.json");
 
 impl Solid {
+    /// The one that draws `icon`, if MisterHUB has it. A Tabler outline that's a common icon's
+    /// too is drawn as that one.
+    pub fn of(icon: &IconName) -> Option<&'static Solid> {
+        match icon {
+            IconName::Common(c) => Self::named(c.name),
+            IconName::Tabler { filled: true, .. } => None,
+            IconName::Tabler { name, .. } => Self::named(&format!("tabler:{name}")).or_else(|| {
+                let common = COMMON.iter().find(|c| c.tabler == name)?;
+                Self::named(common.name)
+            }),
+        }
+    }
+
+    /// The ones for Tabler icons, by those icons' names, for Settings.
+    pub fn tabler_ones() -> serde_json::Value {
+        let all: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(SOLID_JSON).unwrap_or_default();
+        all.into_iter()
+            .filter(|(name, _)| name.starts_with("tabler:"))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
     pub fn named(name: &str) -> Option<&'static Solid> {
         static ALL: OnceLock<HashMap<String, Solid>> = OnceLock::new();
         ALL.get_or_init(|| {
@@ -415,16 +439,20 @@ impl Icons {
         }
     }
 
-    /// What draws `icon` on a key in `style`: a common one is solid in every style but the
-    /// classic one.
+    /// What draws `icon` on a key in `style`: in every style but the classic one, MisterHUB's
+    /// own solid icon where it has one, and Tabler's other outlines with thicker lines.
     pub fn art(&self, icon: &IconName, style: KeyStyle) -> Option<IconArt<'_>> {
-        if let IconName::Common(c) = icon
-            && style != KeyStyle::Classic
-            && let Some(solid) = Solid::named(c.name)
-        {
+        if style == KeyStyle::Classic {
+            return self.glyph(icon).map(IconArt::from);
+        }
+        if let Some(solid) = Solid::of(icon) {
             return Some(IconArt::Solid(solid));
         }
-        self.glyph(icon).map(IconArt::from)
+        let (font, ch) = self.glyph(icon)?;
+        Some(match icon {
+            IconName::Tabler { filled: false, .. } => IconArt::Lines(font, ch),
+            _ => IconArt::Glyph(font, ch),
+        })
     }
 
     /// The font and character that draw `icon` here, if any does.
@@ -458,6 +486,29 @@ fn tabler<'a>(pack: Option<&'a Pack>, name: &str) -> Option<(&'a FontVec, char)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabler_outlines_are_drawn_solid_where_theres_a_solid_one() {
+        let solid = |name: &str| Solid::of(&IconName::parse(name).unwrap());
+        assert!(solid("tabler:backpack").is_some());
+        // The same picture as the common icon.
+        assert_eq!(solid("tabler:player-play"), Solid::named("play"));
+        assert_eq!(solid("play"), Solid::named("play"));
+        // The filled ones are solid already, and these are lines whatever draws them.
+        assert!(solid("tabler-filled:backpack").is_none());
+        assert!(solid("tabler:square").is_none());
+        // Every one is for a name a config can use, and none is hidden by a common icon.
+        let ones = Solid::tabler_ones();
+        assert!(ones.as_object().unwrap().len() > 80);
+        for name in ones.as_object().unwrap().keys() {
+            assert!(solid(name).is_some(), "{name}");
+        }
+        // Classic keys keep Tabler's own, so without the pack there's nothing to draw.
+        let none = Icons::load(Path::new("no-such-folder"));
+        let icon = IconName::parse("tabler:backpack").unwrap();
+        assert!(none.art(&icon, KeyStyle::Classic).is_none());
+        assert!(none.art(&icon, KeyStyle::Glow).is_some());
+    }
 
     /// Run with MISTERHUB_GET_TABLER=<folder> to download the pack there, as Settings does.
     #[test]
