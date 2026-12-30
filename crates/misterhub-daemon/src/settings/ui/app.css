@@ -226,7 +226,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     var(--bg);
 }
 .panel {
-  height: var(--panel-h, min(310px, 40vh)); flex: none; overflow-y: auto; position: relative;
+  height: var(--panel-h, min(340px, 46vh)); flex: none; overflow-y: auto; position: relative;
   border-top: 1px solid var(--line); background: var(--bg-2);
   padding: 16px 22px 32px;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 30px; align-content: start;
@@ -237,6 +237,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .grip { height: 7px; margin-bottom: -4px; flex: none; position: relative; z-index: 4; cursor: ns-resize; }
 .grip:hover { background: var(--accent-soft); }
 .grip:focus-visible { background: var(--accent); outline: none; }
+/* Where there's the width for it, what's selected is beside the hub, as tall as the window
+   (the same width is in app.js). */
+@media (min-width: 1180px) {
+  body:not(.sheet, .idle) .work { flex-direction: row; }
+  body:not(.sheet, .idle) .stage { min-width: 0; }
+  body:not(.sheet, .idle) .panel {
+    width: var(--panel-w, clamp(350px, 31vw, 480px)); height: auto; padding: 18px 20px 32px;
+    border-top: 0; border-left: 1px solid var(--line);
+  }
+  /* Choices share the narrower panel evenly; a long one takes two lines. */
+  body:not(.sheet, .idle) .panel .seg button { min-width: 0; height: auto; min-height: 28px; padding: 3px 5px; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; }
+  body:not(.sheet, .idle) .grip { width: 7px; height: auto; margin: 0 -4px 0 0; cursor: ew-resize; }
+}
 body.sheet .stage, body.sheet .grip, body.sheet .library { display: none; }
 body.sheet .panel { flex: 1; height: auto; border-top: 0; padding-top: 0; }
 /* Nothing selected: a line or two on how to start, and the rest is the hub's. */
@@ -344,6 +357,7 @@ body.idle .empty-panel .big { font-size: 14.5px; margin-bottom: 2px; }
 .review { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .review li { display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; border-radius: 8px; background: var(--card-2); font-size: 14px; }
 .review li.danger { background: rgba(229, 72, 77, 0.12); color: var(--bad); }
+.review li span { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .review li svg { width: 16px; height: 16px; flex: none; margin-top: 1px; }
 .review-warn { margin: 10px 0 0; color: var(--bad); font-size: 14px; }
 .card-icon { width: 20px; height: 20px; flex: none; display: inline-flex; align-items: center; justify-content: center; object-fit: contain; }
@@ -462,7 +476,7 @@ body.idle .empty-panel .big { font-size: 14.5px; margin-bottom: 2px; }
 .card-foot .name { flex: 1; }
 /* A module's own settings: a button that reads as one against the dark card. */
 .card-foot .foot-btn {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; flex: none;
+  display: inline-flex; align-items: center; gap: 6px; height: clamp(28px, 24px / var(--s, 1), 36px); padding: 0 10px 0 8px; flex: none;
   border-radius: 7px; cursor: pointer; color: #f0f0f4; font: 600 var(--name-size)/1 var(--font);
   background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.22);
 }
@@ -582,6 +596,8 @@ body.idle .empty-panel .big { font-size: 14.5px; margin-bottom: 2px; }
 .stage-hint { position: absolute; left: 0; right: 0; bottom: 14px; text-align: center; color: var(--text-3); font-size: 13px; pointer-events: none; }
 .stage-hint .link-btn { pointer-events: auto; border: 0; padding: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .stage-hint .link-btn:hover { filter: brightness(1.25); }
+.no-hub { max-width: 560px; margin: 0 auto; padding: 0 20px; font-size: 14px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
+.no-hub b { display: block; color: var(--text); font-weight: 650; }
 
 /* ---------- inspector ---------- */
 .p-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 18px; }
@@ -653,7 +669,7 @@ input.invalid { border-color: var(--bad); }
 .thumb svg { width: 20px; height: 20px; }
 .image-field .path { flex: 1; min-width: 0; font-size: 13px; color: var(--text-2); word-break: break-all; }
 
-.key-preview { width: 96px; height: 96px; border-radius: 12px; pointer-events: none; font-size: 15px; }
+.key-preview { width: 72px; height: 72px; border-radius: 12px; pointer-events: none; font-size: 15px; }
 
 .action { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--tint); }
 .action + .action { margin-top: 10px; }

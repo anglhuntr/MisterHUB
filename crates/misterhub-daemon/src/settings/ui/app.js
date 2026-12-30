@@ -1440,6 +1440,50 @@ const LIVE_ICONS = {
   clock: 'clock', volume: 'volume', app_volume: 'music', cpu: 'bolt', ram: 'bolt', gpu: 'monitor', now_playing: 'music',
   mic: 'mic', timer: 'stopwatch', weather: 'cloud', cpu_temp: 'bolt', gpu_temp: 'bolt',
 };
+/** What people also call the things in the list, for its search. */
+const ALSO = {
+  'Play / pause': 'music song video resume',
+  'Next track': 'skip song music',
+  'Previous track': 'last song music',
+  'Volume': 'sound loudness louder quieter knob',
+  'Volume up': 'louder sound',
+  'Volume down': 'quieter softer sound',
+  'Mute': 'silence sound off',
+  'App volume': 'mixer louder quieter sound program',
+  'Microphone on / off': 'mute unmute mic talk voice',
+  'Microphone level': 'mic volume gain louder quieter',
+  'Next speakers': 'headphones headset audio output switch sound device',
+  'Next microphone': 'headset mic audio input switch device',
+  'Play a sound': 'soundboard effect mp3 clip',
+  'A random sound': 'soundboard effect clip shuffle',
+  'Screenshot': 'snip capture print screen picture',
+  'Show desktop': 'minimize all windows',
+  'Switch apps': 'alt tab window program',
+  'Close the app in front': 'quit exit program window',
+  'File Explorer': 'folder files documents',
+  'Task Manager': 'processes kill frozen',
+  'Lock the PC': 'sign out screen away',
+  'Browser tabs': 'web internet page',
+  'Zoom': 'bigger smaller magnify',
+  'Monitor brightness': 'screen display dim brighter',
+  'Hub brightness': 'keys screens dim brighter',
+  'Open a program': 'start launch run app exe',
+  'Open a website': 'link url browser internet page',
+  'Keyboard shortcut': 'hotkey keys combination press',
+  'Type text': 'write snippet paste words',
+  'Several steps': 'macro sequence multi action',
+  'Timer': 'countdown clock stopwatch pomodoro',
+  'Lights off / on': 'led rgb glow',
+  'Record': 'recording capture video',
+  'Stream': 'go live broadcast',
+};
+/** Whether something in the list, from group `g`, is what `q` looks for: each word of it is in
+ * the name, the title it gives a key, its group or what people also call it. */
+function matches(a, g, q) {
+  const about = [a.name, a.label, a.from, g, a.mine === undefined ? ALSO[a.name] : null].filter(Boolean);
+  const all = about.flatMap((s) => [s, tr(s)]).join(' ').toLowerCase();
+  return q.split(/\s+/).every((word) => all.includes(word));
+}
 const ON_WHAT = { key: 'a key', dial: 'the dial', knob: 'a knob', wheel: 'a scroll wheel' };
 
 /** The list's groups, with the profiles, live readings and installed plugins of now. */
@@ -1937,7 +1981,7 @@ function renderLibrary() {
     ? [[null, appItems().filter((a) => shown(a) && (!q || a.name.toLowerCase().includes(q)))]]
     : libraryGroups()
       .map(([g, list]) => [g, list.map((a) => (a.mine === undefined ? { ...a, id: `${g}/${a.name}` } : a))])
-      .map(([g, list]) => [g, list.filter((a) => shown(a) && (!q || `${a.name} ${a.from || ''} ${g}`.toLowerCase().includes(q)))])
+      .map(([g, list]) => [g, list.filter((a) => shown(a) && (!q || matches(a, g, q)))])
       .filter(([, list]) => list.length);
   const ctl = (label, ic, fn, cls = '') => h('button', {
     class: `lib-ctl${cls ? ` ${cls}` : ''}`, title: label, 'aria-label': label,
@@ -2451,8 +2495,12 @@ function renderStage() {
     class: 'link-btn', onclick: () => { setShowAway(hideAway); renderStage(); },
   }, hideAway ? (away.length === 1 ? 'Show the module that isn’t connected' : `Show ${away.length} modules that aren’t connected`)
     : 'Hide modules that aren’t connected') : null;
+  // Nothing plugged in, or nothing found: what to look at.
+  const none = S.devices && !S.devices.length ? h('div', { class: 'stage-hint' }, h('div', { class: 'no-hub', role: 'status' },
+    h('b', null, 'Your hub isn’t connected.'),
+    'Check its USB cable at both ends, and plug it straight into the PC rather than into a USB hub or a monitor. You can set everything up here meanwhile.')) : null;
   // How to use it is said under the hub and under the list, so here only what's special.
-  keepFocus(stage, () => stage.replaceChildren(board, turnButton, pageTabs(), ...(off || awayToggle ? [h('div', { class: 'stage-hint' },
+  keepFocus(stage, () => stage.replaceChildren(board, turnButton, pageTabs(), ...(none ? [none] : off || awayToggle ? [h('div', { class: 'stage-hint' },
     off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.' : null,
     off && awayToggle ? ' ' : null, awayToggle)] : [])));
   fitBoard();
@@ -3897,11 +3945,11 @@ function layoutFields(k, edit) {
   const shown = choices.some(([v]) => v === now) ? now : now === 'over_top' ? 'top' : now === 'over_bottom' ? 'bottom' : 'middle';
   const auto = withIcon ? 'bottom' : 'middle';
   const where = withIcon
-    ? field('Title', h('select', {
+    ? field('Title position', h('select', {
       'aria-label': 'Where the title goes',
       onchange: (e) => edit((kk) => setOrDel(kk, 'label_position', e.target.value === auto ? undefined : e.target.value)),
     }, choices.map(([v, l]) => h('option', { value: v, selected: v === shown }, l))))
-    : field('Title', seg(choices, shown, (v) => edit((kk) => setOrDel(kk, 'label_position', v === auto ? undefined : v))));
+    : field('Title position', seg(choices, shown, (v) => edit((kk) => setOrDel(kk, 'label_position', v === auto ? undefined : v))));
   return [showField, where];
 }
 
@@ -4695,6 +4743,18 @@ function updateBanner() {
     ]);
 }
 
+/** Whether MisterHUB starts at sign-in, as the system has it; `on` changes that. */
+async function autostart(on) {
+  try {
+    const is = await MH.call('autostart', on === undefined ? {} : { on });
+    if (is === S.autostart) return;
+    S.autostart = is;
+  } catch (e) {
+    toast(e.message);
+  }
+  if (S.sel.t === 'general') renderPanel();
+}
+
 function generalPanel() {
   return [
     panelHead('General', `MisterHUB ${S.version}`),
@@ -4702,7 +4762,8 @@ function generalPanel() {
       'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
     }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, raw(p.name))))),
-    hint(S.os === 'windows' ? 'Start with Windows is in the tray icon’s menu.' : 'Start at sign-in is in the tray icon’s menu.'),
+    S.autostart === undefined ? null : field(S.os === 'windows' ? 'Start with Windows' : 'Start at sign-in', seg(
+      [['on', 'On'], ['off', 'Off']], S.autostart ? 'on' : 'off', (v) => autostart(v === 'on'))),
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
     updatesSection(),
     section('Appearance', field('This window', seg(
@@ -4915,7 +4976,7 @@ async function tryConnection(command, args, what) {
 function connectionsPanel() {
   loadSecrets();
   loadMidiOutputs();
-  const onOff = (key, fresh) => seg([['off', 'Off'], ['on', 'On']], S.doc[key] ? 'on' : 'off',
+  const onOff = (key, fresh) => seg([['on', 'On'], ['off', 'Off']], S.doc[key] ? 'on' : 'off',
     (v) => commit((d) => { if (v === 'on') d[key] = fresh(); else delete d[key]; }, { panel: true }));
 
   // An address beyond the home network, reached without encryption (http:// or ws://).
@@ -5016,7 +5077,7 @@ async function invitePhone(address) {
 /** The hub in a window on this computer, and on phones. */
 function screensPanel() {
   const on = !!S.doc.on_screen?.phones;
-  const kids = [field('Phones and tablets', seg([['off', 'Off'], ['on', 'On']], on ? 'on' : 'off', (v) => commit((d) => {
+  const kids = [field('Phones and tablets', seg([['on', 'On'], ['off', 'Off']], on ? 'on' : 'off', (v) => commit((d) => {
     d.on_screen ||= {};
     setOrDel(d.on_screen, 'phones', v === 'on' || undefined);
     if (!Object.keys(d.on_screen).length) delete d.on_screen;
@@ -5258,7 +5319,7 @@ function apiSection() {
   const api = S.doc.api || {};
   const on = api.enabled === true;
   const setApi = (fn) => commit((d) => { d.api ||= {}; fn(d.api); if (!Object.keys(d.api).length) delete d.api; }, { panel: true });
-  const kids = [field('Let scripts and AI assistants control MisterHUB', seg([['off', 'Off'], ['on', 'On']], on ? 'on' : 'off',
+  const kids = [field('Let scripts and AI assistants control MisterHUB', seg([['on', 'On'], ['off', 'Off']], on ? 'on' : 'off',
     (k) => setApi((a) => { if (k === 'on') a.enabled = true; else delete a.enabled; })))];
   if (!on) {
     kids.push(hint('Turn on to connect Claude or another AI assistant, or your own scripts. They can then switch profiles, press keys, run actions, show messages on keys and change these settings, as this window can.'));
@@ -5633,14 +5694,14 @@ async function importProfiles(call, args = {}) {
   const added = r.profiles || [];
   // A file can come from anyone: what could change the PC or run commands is shown first.
   const danger = (r.review || []).filter((x) => x.level === 'danger');
-  if (added.length && danger.length) {
+  if (added.length && r.review?.length) {
     const ok = await modal({
       title: 'What it does besides pressing keys',
       wide: true,
       body: () => h('div', { class: 'gallery-review' },
         h('ul', { class: 'review' }, r.review.map((x) => h('li', { class: x.level }, x.level === 'danger' ? icon('warn') : null, h('span', null, x.text)))),
-        h('p', { class: 'review-warn' }, `${danger.length === 1 ? 'One thing' : `${danger.length} things`} here could change your PC or run commands. Add it only if you trust whoever shared it.`)),
-      buttons: [{ label: 'Cancel', value: false }, { label: 'Add anyway', value: true, kind: 'danger' }],
+        danger.length ? h('p', { class: 'review-warn' }, `${danger.length === 1 ? 'One thing' : `${danger.length} things`} here could change your PC or run commands. Add it only if you trust whoever shared it.`) : null),
+      buttons: [{ label: 'Cancel', value: false }, { label: danger.length ? 'Add anyway' : 'Add profile', value: true, kind: danger.length ? 'danger' : 'primary' }],
     });
     if (!ok) return;
   }
@@ -5849,6 +5910,13 @@ window.addEventListener('keydown', (e) => {
     stopRecording(parts.join('+'));
     return;
   }
+  // Find goes to the search there is: a dialog's, or the list's.
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && !$('.tour')) {
+    e.preventDefault();
+    const find = ($('#modal').hidden ? $('#library') : $('#modal')).querySelector('input[type=search]');
+    if (find?.offsetParent) { find.focus(); find.select(); }
+    return;
+  }
   if (!$('#modal').hidden || $('.tour')) return;
   // Anything typed in, a search or a password too: Ctrl+Z there is about the typing.
   const inText = e.target.matches?.('textarea, input:not([type=range], [type=color], [type=checkbox], [type=radio])');
@@ -5991,6 +6059,7 @@ async function load() {
   let r;
   try {
     r = await MH.call('load');
+  autostart();
   MH.call('masterHubApp').then((v) => { S.masterHubApp = !!v; }).catch(() => {});
   if (!S.icons) iconList().then(() => { if (S.doc && !busy()) renderAll(); });
   } catch (e) {
@@ -6047,6 +6116,11 @@ async function pollDevices() {
     if (JSON.stringify(list) !== JSON.stringify(S.devices)) {
       S.devices = list;
       renderStage();
+    }
+    const runs = await MH.call('masterHubRuns');
+    if (runs !== S.masterHubRuns) {
+      S.masterHubRuns = runs;
+      setNotice('masterhub', runs ? 'MasterHUB is running. Cooler Master’s own app and MisterHUB can’t share the hub: quit MasterHUB from its icon near the clock, and turn it off under Startup apps in Task Manager.' : null);
     }
   } catch { /* try again next time */ }
 }
@@ -6147,26 +6221,36 @@ $('#redo').append(icon('redo'));
 $('#prefs').append(icon('gear'));
 $('#prefs').addEventListener('click', () => select({ t: S.sel.t === 'general' ? 'none' : 'general' }));
 {
-  // The panel under the hub is as tall as it was last dragged to.
+  // The panel is as wide beside the hub, and as tall under it, as it was last dragged to.
   const body = document.body;
-  try { const saved = Number(localStorage.getItem('mh.panel')); if (saved) body.style.setProperty('--panel-h', `${saved}px`); } catch { /* no storage */ }
-  const setHeight = (px) => {
-    body.style.setProperty('--panel-h', `${Math.max(150, Math.min(window.innerHeight - 250, px))}px`);
+  const wide = window.matchMedia('(min-width: 1180px)');
+  const BESIDE = { store: 'mh.side', prop: '--panel-w', size: 'offsetWidth', at: 'clientX', more: 'ArrowLeft', less: 'ArrowRight', min: 330, room: () => $('.work').offsetWidth - 380 };
+  const UNDER = { store: 'mh.panel', prop: '--panel-h', size: 'offsetHeight', at: 'clientY', more: 'ArrowUp', less: 'ArrowDown', min: 150, room: () => window.innerHeight - 250 };
+  const way = () => (wide.matches ? BESIDE : UNDER);
+  for (const w of [BESIDE, UNDER]) {
+    try { const saved = Number(localStorage.getItem(w.store)); if (saved) body.style.setProperty(w.prop, `${saved}px`); } catch { /* no storage */ }
+  }
+  const turned = () => $('#grip').setAttribute('aria-orientation', wide.matches ? 'vertical' : 'horizontal');
+  wide.addEventListener('change', turned);
+  turned();
+  const setSize = (px) => {
+    const w = way();
+    body.style.setProperty(w.prop, `${Math.max(w.min, Math.min(w.room(), px))}px`);
     fitBoard();
   };
-  const keep = () => { try { localStorage.setItem('mh.panel', String($('#panel').offsetHeight)); } catch { /* no storage */ } };
+  const keep = () => { const w = way(); try { localStorage.setItem(w.store, String($('#panel')[w.size])); } catch { /* no storage */ } };
   $('#grip').addEventListener('keydown', (e) => {
-    const by = { ArrowUp: 24, ArrowDown: -24 }[e.key];
+    const by = { [way().more]: 24, [way().less]: -24 }[e.key];
     if (!by) return;
     e.preventDefault();
-    setHeight($('#panel').offsetHeight + by);
+    setSize($('#panel')[way().size] + by);
     keep();
   });
   $('#grip').addEventListener('mousedown', (e) => {
     e.preventDefault();
-    const y0 = e.clientY;
-    const h0 = $('#panel').offsetHeight;
-    const move = (ev) => setHeight(h0 + y0 - ev.clientY);
+    const { at, size } = way();
+    const from = e[at] + $('#panel')[size];
+    const move = (ev) => setSize(from - ev[at]);
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);

@@ -119,9 +119,13 @@
     }
   }
 
+  /** Keep this phone's key for next time. An iPhone or iPad opens a page on its home screen with
+   * storage of its own, so there the key has to be in the address that's added; anywhere else it
+   * stays out of it, and so out of the history and of a link that's passed on. */
   function keep() {
     store.set(keys[0]);
-    history.replaceState(null, '', `#${keys[0]}`);
+    const inAddress = /^iP/.test(device()) || store.get() !== keys[0];
+    history.replaceState(null, '', inAddress ? `#${keys[0]}` : location.pathname);
   }
 
   function turnedAway() {
@@ -530,6 +534,12 @@
     $('pad').style.setProperty('--gap', `${one / 12}px`);
     $('pad').style.width = `${one * across(cols)}px`;
     $('pad').style.height = `${one * across(rows)}px`;
+    // Under the keys, the rest grows into the room that's left, as far as it all still fits.
+    let big = wide || !others ? 1 : 1.6;
+    for (; ; big -= 0.1) {
+      document.body.style.setProperty('--big', Math.max(big, 1).toFixed(1));
+      if (big <= 1 || $('hub').scrollHeight <= $('hub').clientHeight) break;
+    }
   }
   addEventListener('resize', size);
 

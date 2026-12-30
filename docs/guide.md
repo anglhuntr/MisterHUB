@@ -20,7 +20,7 @@ The right-click menu shows how many modules are connected and has:
   picked up on their own within a second; a config with errors is ignored and the old one kept,
   with the reason in the log.
 - **Open log**: `%LOCALAPPDATA%\MisterHUB\MisterHUB.log` (or `--log <file>`).
-- **Start with Windows**: adds or removes `MisterHUB` under
+- **Start with Windows** (in Settings › General too): adds or removes `MisterHUB` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from
   (with `--background`).
 - **Update to MisterHUB <version>…**: shown when a newer version is out (see Updates).
@@ -452,6 +452,9 @@ What to know before turning it on:
 
 - A linked phone can do whatever your keys do. Phones prove who they are with a key of their
   own, which is never sent, and pages from other sites can't connect.
+- On an iPhone or iPad the phone's key is part of the page's address, so that the page still works
+  once it's on the home screen. Don't pass that address on: whoever has it, on your network, can
+  use the hub as that phone until you remove it from the list.
 - What's shown and pressed is encrypted, with new keys each time a phone connects, so others on
   the network can't read it or press keys. They can still tell that a phone is connected.
 - The page itself loads without encryption, as a home network has nobody to vouch for an https

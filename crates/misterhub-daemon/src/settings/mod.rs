@@ -492,6 +492,9 @@ impl State {
             "showOnHub" => Ok(json!(live::request(
                 &json!({ "t": "show", "profile": args["profile"], "page": args["page"] })
             ))),
+            // Cooler Master's own app takes the hub back while it runs.
+            "masterHubRuns" => Ok(json!(crate::foreground::is_running("MasterHUB.exe"))),
+            "autostart" => self.autostart(args["on"].as_bool()),
             "masterHubApp" => Ok(json!(crate::mhz::app_folder().is_some())),
             "importMasterHubApp" => match crate::mhz::app_folder() {
                 Some(dir) => {
@@ -634,6 +637,22 @@ impl State {
             "exe": std::env::current_exe().ok().map(|p| p.display().to_string()),
             "defaultConfig": Config::default_path().is_some_and(|d| d == *path),
         }))
+    }
+
+    /// Whether MisterHUB starts at sign-in, after turning that on or off if asked to. The tray
+    /// menu's tick follows.
+    fn autostart(&self, on: Option<bool>) -> anyhow::Result<Json> {
+        if let Some(on) = on {
+            let path = &self.opts.config;
+            let own = Config::default_path().is_none_or(|d| d != *path);
+            let command = crate::autostart::command_for(own.then_some(path.as_path()))?;
+            crate::autostart::set(on.then_some(command.as_str()))?;
+            log!(
+                "settings: start at sign-in: {}",
+                if on { "on" } else { "off" }
+            );
+        }
+        Ok(json!(crate::autostart::registered().is_some()))
     }
 
     fn save(&mut self, args: &Json) -> anyhow::Result<Json> {
