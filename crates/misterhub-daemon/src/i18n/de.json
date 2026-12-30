@@ -1376,6 +1376,7 @@
     "go live broadcast": "live gehen übertragen sendung",
     "Drag an action onto a key, knob, wheel or the dial, or click one on the hub to change it. Drag a key onto another to swap them, or here to clear it.": "Ziehe eine Aktion auf eine Taste, einen Drehknopf, ein Scrollrad oder den Drehregler, oder klicke eins davon auf dem Hub an, um es zu ändern. Ziehe eine Taste auf eine andere, um sie zu tauschen, oder hierher, um sie zu leeren.",
     "Base settings": "Einstellungen der Basis",
+    "Dial settings": "Einstellungen des Drehreglers",
     "Modules below the base aren’t plugged into it.": "Module unter der Basis sind nicht eingesteckt.",
     "What the modules plug into": "Hier werden die Module eingesteckt",
     "How it sits": "Wie sie steht",

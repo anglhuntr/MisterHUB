@@ -1376,6 +1376,7 @@
     "go live broadcast": "ライブ 配信 放送",
     "Drag an action onto a key, knob, wheel or the dial, or click one on the hub to change it. Drag a key onto another to swap them, or here to clear it.": "アクションをキー、ノブ、ホイール、ダイヤルにドラッグするか、ハブ上のものをクリックして変更します。キーを別のキーにドラッグすると入れ替わり、ここにドラッグすると空になります。",
     "Base settings": "ベースの設定",
+    "Dial settings": "ダイヤルの設定",
     "Modules below the base aren’t plugged into it.": "ベースの下にあるモジュールは接続されていません。",
     "What the modules plug into": "モジュールを差し込む土台",
     "How it sits": "置き方",

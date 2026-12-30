@@ -346,7 +346,7 @@ away, the list of ready-made actions and the PC's apps.
   a Windows font that has them.
 - The first time Settings opens, a short tour points out the hub, the action list, the panel,
   the modules' gears, profiles and Settings. **Show the tour again** is under General › Start-up.
-- Click **Lighting** on the base, the knobs or the faders for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
+- Click the light bulb on the base, the knobs or the faders for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
 MisterHUB starts in. Modules that aren't plugged in are hidden; **Show … modules that aren't
 connected** under the hub brings them back, dimmed, to set them up ahead.
 

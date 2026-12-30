@@ -1376,6 +1376,7 @@
     "go live broadcast": "passer en direct diffusion",
     "Drag an action onto a key, knob, wheel or the dial, or click one on the hub to change it. Drag a key onto another to swap them, or here to clear it.": "Faites glisser une action sur une touche, un bouton rotatif, une molette ou le cadran, ou cliquez sur l’un d’eux sur le hub pour le modifier. Faites glisser une touche sur une autre pour les échanger, ou ici pour la vider.",
     "Base settings": "Paramètres de la base",
+    "Dial settings": "Paramètres du cadran",
     "Modules below the base aren’t plugged into it.": "Les modules sous la base n’y sont pas branchés.",
     "What the modules plug into": "Ce sur quoi se branchent les modules",
     "How it sits": "Sa position",

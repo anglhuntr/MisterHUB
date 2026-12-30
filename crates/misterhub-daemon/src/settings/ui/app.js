@@ -2440,11 +2440,16 @@ function layout(kinds) {
   return { plate, mods, width, height, turn: t, covered };
 }
 
-/** The size a module's drawing is made at: upright, below its name bar. */
+/** The size a module's drawing is made at: upright. Its controls are in the middle of it, as on
+ * the real one, with the name along the top. */
 function uprightBody(kind) {
   const m = MODULES[kind];
-  return [m.w * GRID.pitch - GRID.gap, m.h * GRID.pitch - GRID.gap - FOOT];
+  return [m.w * GRID.pitch - GRID.gap, m.h * GRID.pitch - GRID.gap];
 }
+
+/** How wide the controls of a long module are together. On its side they go from top to bottom,
+ * and have to fit clear of the name. On a square one they always do. */
+const REACH = { keypad: 480, roller: 482, sliders: 432 };
 
 /** "Connected", with the serial, firmware and screen the service learned, for a tooltip. */
 function moduleWords(d) {
@@ -2474,28 +2479,28 @@ function card(kind, name, box, body, foot = []) {
   if (box.rot !== undefined) {
     // Draw the module upright, then turn (and if need be shrink) it to fit how it sits.
     const [uw, uh] = uprightBody(kind);
-    const s = box.rot % 180 ? Math.min(box.width / uh, (box.height - FOOT) / uw, 1) : 1;
+    const s = box.rot % 180 ? Math.min(box.width / uh, (box.height - 64) / (REACH[kind] || 0), 1) : 1;
     inner = h('div', {
       class: `card-turn${box.rot % 180 ? ' sideways' : ''}`,
       style: { width: `${uw}px`, height: `${uh}px`, transform: `translate(-50%, -50%) rotate(${box.rot}deg) scale(${s})`, '--unturn': `${-box.rot}deg` },
     }, body);
   }
+  const picture = h('div', { class: 'card-body' }, inner);
+  const names = h('div', { class: 'card-foot' },
+    h('span', { class: `dot${S.devices && here ? ' on' : ''}`, title: here ? moduleWords(S.devices?.find((d) => d.kind === kind)) : 'Not connected' }),
+    h('span', { class: 'name mod-name', title: here ? null : 'Not connected' }, name, here ? '' : h('span', { class: 'away-note' }, ' · not connected')),
+    foot);
   return h('div', {
     class: `card${here ? '' : ' away'}${box.onBase === false ? ' shelf' : ''}`,
     style: { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` },
-  },
-  h('div', { class: 'card-body' }, inner),
-  h('div', { class: 'card-foot' },
-    h('span', { class: `dot${S.devices && here ? ' on' : ''}`, title: here ? moduleWords(S.devices?.find((d) => d.kind === kind)) : 'Not connected' }),
-    h('span', { class: 'name mod-name' }, name, here ? '' : h('span', { class: 'away-note' }, ' · not connected')),
-    foot));
+  }, kind === 'base' ? [picture, names] : [names, picture]);
 }
 
 function footButton(name, title, sel) {
   const on = S.sel.t === sel.t && (sel.m === undefined || S.sel.m === sel.m);
-  // Named, not just an icon, so it's seen as the way into the module's own settings.
+  // Only an icon, to leave the module's room to what's on it. Pointing at it says what it is.
   return h('button', { class: `foot-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': name === 'light' ? `light-${sel.m}` : sel.t, onclick: () => pick(sel) },
-    icon(name), h('span', null, name === 'light' ? 'Lighting' : 'Settings'));
+    icon(name));
 }
 
 const isSel = (t, k, v) => S.sel.t === t && (k === undefined || S.sel[k] === v);
@@ -2576,13 +2581,13 @@ function renderStage() {
       class: 'dial-screen',
       style: { backgroundImage: dial.screen && !dialLive && !dialMenu && !dial.plugin ? cssUrl(dial.screen) : null },
     }, dialFace, dialMenu || dialLive ? pic('dial', () => dialAsk(dial, pad, DIAL_PX * (S.boardScale || 1))) : null)),
-    footButton('gear', 'Dial', { t: 'dial' }));
+    footButton('gear', 'Dial settings', { t: 'dial' }));
 
   const knobLight = lightFor(p, 'knobs');
-  const knobPos = { middle: [87, 12], left: [34, 110], right: [140, 110] };
+  const knobPos = { middle: [87, 38], left: [34, 136], right: [140, 136] };
   // A knob's name goes under it as the board shows it: on a module turned on its side, that's
-  // beside it. (Upside down it stays on its own side, above, where there's room.)
-  const nameAt = { 90: [50, 0], 270: [-50, 0] }[at.knobs?.rot] || [0, 50];
+  // beside it.
+  const nameAt = { 90: [50, 0], 180: [0, -50], 270: [-50, 0] }[at.knobs?.rot] || [0, 50];
   const knobs = Object.entries(knobPos).map(([pos, [x, y]]) => {
     const look = ledLook(knobLight, p.knobs?.[pos]?.color);
     return [
@@ -2614,6 +2619,7 @@ function renderStage() {
     .map(([x, y]) => h('i', { class: 'socket', style: { left: `${GRID.pad + x * GRID.pitch - GRID.gap / 2}px`, top: `${GRID.pad + y * GRID.pitch - GRID.gap / 2}px` } }));
   const baseCard = card('base', 'Base', plate,
     sockets, [footButton('gear', 'Base settings', { t: 'base' }), footButton('light', 'Base lighting', { t: 'lighting', m: 'base' })]);
+  dialCard?.classList.add('round');
   baseCard.classList.add('plate');
   baseCard.classList.toggle('sel-ring', isSel('base'));
   // Its light runs all round the edge, and falls on what the hub stands on.
@@ -2886,12 +2892,6 @@ function fitBoard() {
   S.boardScale = Math.max(s, 0.15);
   clearTimeout(fitBoard.later);
   fitBoard.later = setTimeout(() => stage.querySelectorAll('img.pic').forEach(showPic), settled);
-  // Where a module’s name and its button don’t both fit, the button is only its icon.
-  board.querySelectorAll('.card-foot').forEach((foot) => {
-    foot.classList.remove('tight');
-    const name = foot.querySelector('.name');
-    foot.classList.toggle('tight', name.scrollWidth > name.clientWidth);
-  });
 }
 window.addEventListener('resize', fitBoard);
 // The stage also changes size when a message appears or goes, or the panel is dragged.
