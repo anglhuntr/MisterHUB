@@ -1076,10 +1076,7 @@ fn taken(args: &Json) -> Vec<String> {
 /// Imported profiles, with what they'd do besides pressing keys: a file from someone else is
 /// reviewed as a gallery profile is.
 fn imported_json(i: crate::mhz::Imported) -> Json {
-    let mut review = Vec::new();
-    for p in &i.profiles {
-        gallery::review(p, &mut review);
-    }
+    let review = gallery::review(&i.profiles);
     json!({ "profiles": i.profiles, "notes": i.notes, "review": review })
 }
 
