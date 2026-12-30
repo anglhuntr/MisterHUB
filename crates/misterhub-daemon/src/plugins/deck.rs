@@ -51,6 +51,8 @@ impl Place {
 #[derive(Debug, Clone)]
 struct Placed {
     place: Option<Place>,
+    /// Run as an action, as in a Stream Deck multi-action: it has no place of its own.
+    step: bool,
     action: String,
     id: String,
     plugin: Option<String>,
@@ -67,6 +69,14 @@ struct Face {
     feedback: Map<String, Json>,
     layout: Option<Vec<Json>>,
     flash: Option<(Flash, Instant)>,
+}
+
+/// A profile a plugin asked for: one that came with it, or (none) the one before that.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Switch {
+    pub profile: Option<String>,
+    /// From 0.
+    pub page: Option<usize>,
 }
 
 const FLASH: Duration = Duration::from_millis(1500);
@@ -139,6 +149,10 @@ pub struct Deck {
     status_dirty: bool,
     /// Per plugin: the minute its `logMessage`s are counted in, and how many so far.
     logged: HashMap<String, (Instant, u32)>,
+    switches: Vec<Switch>,
+    /// What was sent, plugin by plugin.
+    #[cfg(test)]
+    sent: RefCell<Vec<(String, Json)>>,
 }
 
 /// A plugin's `logMessage`s kept a minute: enough to debug with, not to fill the disk.
@@ -171,6 +185,9 @@ impl Deck {
             pressed: HashSet::new(),
             status_dirty: true,
             logged: HashMap::new(),
+            switches: Vec::new(),
+            #[cfg(test)]
+            sent: RefCell::default(),
         }
     }
 
@@ -187,10 +204,12 @@ impl Deck {
     /// The profile now on show: plugin actions that left get `willDisappear`, new ones
     /// `willAppear`.
     pub fn show(&mut self, profile: &Profile) {
+        self.take_new_settings();
         let mut next: Vec<Placed> = Vec::new();
-        let mut add = |place: Place, pa: &PluginAction| {
+        let mut add = |place: Option<Place>, pa: &PluginAction| {
             next.push(Placed {
-                place: Some(place),
+                place,
+                step: place.is_none(),
                 action: pa.action.clone(),
                 id: pa.id.clone(),
                 plugin: None,
@@ -198,16 +217,19 @@ impl Deck {
         };
         for k in &profile.keys {
             if let Some(pa) = &k.plugin {
-                add(Place::Key(k.key), pa);
+                add(Some(Place::Key(k.key)), pa);
             }
         }
         if let Some(pa) = &profile.dial.plugin {
-            add(Place::Dial, pa);
+            add(Some(Place::Dial), pa);
         }
         for (pos, k) in &profile.knobs {
             if let Some(pa) = &k.plugin {
-                add(Place::Knob(*pos), pa);
+                add(Some(Place::Knob(*pos)), pa);
             }
+        }
+        for pa in profile.plugin_steps() {
+            add(None, pa);
         }
         for p in &mut next {
             p.plugin = self.plugin_of(&p.action).map(|pl| pl.uuid.clone());
@@ -296,11 +318,33 @@ impl Deck {
         redraw
     }
 
+    /// Settings the settings window made for new uses of actions (copied or imported).
+    fn take_new_settings(&mut self) {
+        for f in files(&super::new_settings_dir(&self.config)) {
+            let id = f
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_owned();
+            let settings = std::fs::read_to_string(&f)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Json>(&t).ok());
+            if let Some(settings) = settings.filter(|_| !id.is_empty()) {
+                self.store.set("actions", &id, settings);
+                if let Some(p) = self.placed_id(&id) {
+                    self.send_ev("didReceiveSettings", &p);
+                }
+            }
+            let _ = std::fs::remove_file(&f);
+        }
+    }
+
     /// Install and remove what the settings window queued, then notice plugins added,
     /// changed or removed by hand.
     fn scan(&mut self) -> Vec<Place> {
         let dir = super::dir(&self.config);
         self.install_queued();
+        self.take_new_settings();
         if self.node_arrived() {
             // Look again at every plugin, so those that were waiting start.
             self.seen.clear();
@@ -444,6 +488,8 @@ impl Deck {
     }
 
     fn send(&self, uuid: &str, msg: &Json) {
+        #[cfg(test)]
+        self.sent.borrow_mut().push((uuid.to_owned(), msg.clone()));
         if let (Some(h), Some(conn)) = (&self.host, self.conns.get(uuid)) {
             h.send(*conn, msg);
         }
@@ -459,8 +505,13 @@ impl Deck {
                 || if self.def(&p.action).is_some_and(|(_, a)| !a.on_keys()) { "Encoder" } else { "Keypad" },
                 Place::controller,
             ),
-            "isInMultiAction": false,
+            "isInMultiAction": p.step,
         });
+        if p.step
+            && let Some(o) = payload.as_object_mut()
+        {
+            o.remove("coordinates");
+        }
         if let Some((_, a)) = self.def(&p.action)
             && a.state_count() > 1
         {
@@ -530,6 +581,53 @@ impl Deck {
         Vec::new()
     }
 
+    /// Run a plugin's action as a step: a press and a release, as Stream Deck runs the steps of
+    /// a multi-action.
+    pub fn run(&mut self, pa: &PluginAction) -> anyhow::Result<()> {
+        let p = match self.placed.iter().find(|p| p.step && p.id == pa.id) {
+            Some(p) => p.clone(),
+            None => {
+                // The profile or page it's on left the hub before its turn came.
+                let p = Placed {
+                    place: None,
+                    step: true,
+                    action: pa.action.clone(),
+                    id: pa.id.clone(),
+                    plugin: self.plugin_of(&pa.action).map(|pl| pl.uuid.clone()),
+                };
+                self.placed.push(p.clone());
+                self.faces.entry(p.id.clone()).or_default();
+                self.send_ev("willAppear", &p);
+                p
+            }
+        };
+        let Some((plugin, a)) = self.def(&p.action) else {
+            anyhow::bail!("the plugin for {} isn't installed", p.action);
+        };
+        if !self.conns.contains_key(&plugin.uuid) {
+            anyhow::bail!("the plugin {} isn't running", plugin.manifest.name);
+        }
+        let states = a.state_count();
+        let turns_over = states == 2 && !a.disable_automatic_states;
+        let to = pa.state.map(usize::from).filter(|s| *s < states);
+        let chosen = |m: &mut Json| {
+            if let Some(s) = to {
+                m["payload"]["userDesiredState"] = s.into();
+            }
+        };
+        self.send_with("keyDown", &p, chosen);
+        if turns_over && let Some(face) = self.faces.get_mut(&p.id) {
+            face.state = to.unwrap_or(1 - face.state.min(1));
+        }
+        self.send_with("keyUp", &p, chosen);
+        Ok(())
+    }
+
+    /// Profiles plugins asked for since the last call.
+    pub fn take_switches(&mut self) -> Vec<Switch> {
+        std::mem::take(&mut self.switches)
+    }
+
     /// The dial or a knob turned by `ticks` (positive clockwise).
     pub fn turn(&mut self, place: Place, ticks: i32) {
         if let Some(p) = self.placed_at(place) {
@@ -595,6 +693,7 @@ impl Deck {
                         self.faces.entry(id.clone()).or_default();
                         let p = Placed {
                             place: None,
+                            step: false,
                             action: action.clone(),
                             id: id.clone(),
                             plugin: self.plugin_of(&action).map(|pl| pl.uuid.clone()),
@@ -656,6 +755,7 @@ impl Deck {
             .to_owned();
         Some(Placed {
             place: None,
+            step: false,
             plugin: self.plugin_of(&action).map(|pl| pl.uuid.clone()),
             action,
             id: id.to_owned(),
@@ -867,7 +967,33 @@ impl Deck {
                 }
                 Vec::new()
             }
-            // Profiles bundled with plugins, trigger descriptions and resources aren't used.
+            "switchToProfile" => {
+                // Only to the profiles that came with it, as in Stream Deck.
+                let named = payload["profile"].as_str().filter(|s| !s.trim().is_empty());
+                let page = payload["page"].as_u64().and_then(|n| n.try_into().ok());
+                let known = |name: &str| {
+                    let p = self.plugins.iter().find(|p| p.uuid == uuid)?;
+                    let of = &p.manifest.profiles;
+                    of.iter()
+                        .find(|d| d.name == name)
+                        .map(|d| d.title().to_owned())
+                };
+                match named.map(|n| (n, known(n))) {
+                    None => self.switches.push(Switch {
+                        profile: None,
+                        page: None,
+                    }),
+                    Some((_, Some(profile))) => self.switches.push(Switch {
+                        profile: Some(profile),
+                        page,
+                    }),
+                    Some((n, None)) => {
+                        log!("plugin {uuid}: {n:?} isn't a profile that came with it");
+                    }
+                }
+                Vec::new()
+            }
+            // Trigger descriptions aren't used.
             _ => Vec::new(),
         }
     }
@@ -1094,4 +1220,134 @@ fn open_url(url: &str) {
         return;
     }
     crate::desktop::open(url);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    /// A deck with one plugin, connected, that has the actions "com.t.do" and "com.t.two".
+    fn deck(folder: &str) -> (Deck, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("{folder}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut d = Deck::new(&dir.join("config.toml"));
+        let manifest = json!({ "Name": "T", "CodePath": "t.exe", "Actions": [
+            { "UUID": "com.t.do", "Name": "Do", "States": [{ "Image": "x" }] },
+            { "UUID": "com.t.two", "Name": "Two", "States": [{ "Name": "Off" }, { "Name": "On" }] } ],
+            "Profiles": [{ "Name": "profiles/Theirs", "DeviceType": 7 }] });
+        d.plugins.push(Plugin {
+            dir: dir.join("com.t.sdPlugin"),
+            uuid: "com.t".into(),
+            manifest: manifest::parse(manifest.to_string().as_bytes()).unwrap(),
+        });
+        d.conns.insert("com.t".into(), ConnId::MAX);
+        (d, dir)
+    }
+
+    fn sent(d: &Deck) -> Vec<Json> {
+        d.sent.take().into_iter().map(|(_, m)| m).collect()
+    }
+
+    #[test]
+    fn steps_run_as_in_a_multi_action() {
+        let (mut d, dir) = deck("mh-deck-steps");
+        let cfg = Config::parse(
+            r#"
+            [[profiles]]
+            name = "A"
+            [[profiles.keys]]
+            key = 0
+            action = { macro = [{ plugin = { action = "com.t.do", id = "s1" } }, { plugin = { action = "com.t.two", id = "s2", state = 1 } }] }
+            [[profiles.keys]]
+            key = 1
+            plugin = { action = "com.t.do", id = "k1" }
+            [[profiles]]
+            name = "B"
+            "#,
+        )
+        .unwrap();
+        d.show(&cfg.profiles[0]);
+        let came = sent(&d);
+        assert!(came.iter().all(|m| m["event"] == "willAppear"));
+        let of = |id: &str| came.iter().find(|m| m["context"] == id).unwrap();
+        assert_eq!(of("s1")["payload"]["isInMultiAction"], true);
+        assert!(of("s1")["payload"].get("coordinates").is_none());
+        assert_eq!(of("k1")["payload"]["isInMultiAction"], false);
+        assert_eq!(of("k1")["payload"]["coordinates"]["column"], 1);
+
+        let step = |id: &str, action: &str, state| PluginAction {
+            action: action.into(),
+            id: id.into(),
+            state,
+        };
+        // Told which state to go to, it stays there however often it runs.
+        for _ in 0..2 {
+            d.run(&step("s2", "com.t.two", Some(1))).unwrap();
+        }
+        let ran = sent(&d);
+        let events: Vec<&str> = ran.iter().filter_map(|m| m["event"].as_str()).collect();
+        assert_eq!(events, ["keyDown", "keyUp", "keyDown", "keyUp"]);
+        assert!(ran.iter().all(|m| m["payload"]["userDesiredState"] == 1));
+        assert_eq!(ran[0]["payload"]["state"], 0);
+        assert_eq!(ran[3]["payload"]["state"], 1);
+        // One whose profile has gone from the hub appears for its turn.
+        d.show(&cfg.profiles[1]);
+        sent(&d);
+        d.run(&step("s1", "com.t.do", None)).unwrap();
+        let ran = sent(&d);
+        assert_eq!(ran[0]["event"], "willAppear");
+        assert!(ran[1]["payload"].get("userDesiredState").is_none());
+        d.show(&cfg.profiles[1]);
+        assert_eq!(sent(&d)[0]["event"], "willDisappear");
+        // Without its plugin, or with it stopped, the step says so.
+        assert!(d.run(&step("s3", "com.gone.do", None)).is_err());
+        d.conns.clear();
+        assert!(d.run(&step("s1", "com.t.do", None)).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plugin_switches_only_to_its_own_profiles() {
+        let (mut d, dir) = deck("mh-deck-switch");
+        for (profile, page) in [("profiles/Theirs", 1), ("Mine", 0)] {
+            d.on_plugin_message(
+                "com.t",
+                &json!({ "event": "switchToProfile", "context": "com.t", "device": DEVICE_ID,
+                         "payload": { "profile": profile, "page": page } }),
+            );
+        }
+        d.on_plugin_message(
+            "com.t",
+            &json!({ "event": "switchToProfile", "payload": {} }),
+        );
+        let theirs = Switch {
+            profile: Some("Theirs".into()),
+            page: Some(1),
+        };
+        let back = Switch {
+            profile: None,
+            page: None,
+        };
+        assert_eq!(d.take_switches(), [theirs, back]);
+        assert!(d.take_switches().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn waiting_settings_are_there_when_the_action_appears() {
+        let (mut d, dir) = deck("mh-deck-new");
+        let new = super::super::new_settings_dir(&dir.join("config.toml"));
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("k1.json"), r#"{ "n": 7 }"#).unwrap();
+        let cfg = Config::parse(
+            "[[profiles]]\nname = \"A\"\n[[profiles.keys]]\nkey = 0\nplugin = { action = \"com.t.do\", id = \"k1\" }\n",
+        )
+        .unwrap();
+        d.show(&cfg.profiles[0]);
+        assert_eq!(sent(&d)[0]["payload"]["settings"]["n"], 7);
+        assert!(!new.join("k1.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

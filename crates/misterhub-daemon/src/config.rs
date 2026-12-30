@@ -733,6 +733,30 @@ pub struct KeyToggle {
 pub struct PluginAction {
     pub action: String,
     pub id: String,
+    /// Run as an action (a step, a hold...): which of the plugin action's states it should go
+    /// to, from 0. Left out, a two-state one goes to its other state.
+    pub state: Option<u8>,
+}
+
+/// One line of a dial menu.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MenuItem {
+    pub label: Option<String>,
+    pub icon: Option<IconName>,
+    pub action: Option<Action>,
+}
+
+/// How many lines a dial menu can have.
+pub const MENU_MAX: usize = 30;
+
+/// What the dial does with its menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuDo {
+    Next,
+    Previous,
+    /// Do what the line on show does.
+    Run,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -749,6 +773,10 @@ pub struct Dial {
     pub press: Option<Action>,
     pub hold: Option<Action>,
     pub double: Option<Action>,
+    /// A menu on the screen: turning goes through it, and a press does what the line on show
+    /// does, in place of `turn`, `press` and `screen`.
+    #[serde(default)]
+    pub menu: Vec<MenuItem>,
     /// A Stream Deck plugin's dial action: gets turns and presses, and draws the screen.
     pub plugin: Option<PluginAction>,
 }
@@ -1109,6 +1137,12 @@ pub enum Action {
     /// Switch the state of a toggle key (made on loading, not written in a config).
     #[serde(skip)]
     Toggle(u8),
+    /// Go through the dial's menu, or run its line (made on loading, too).
+    #[serde(skip)]
+    Menu(MenuDo),
+    /// Press a Stream Deck plugin's action, as a step of a Stream Deck multi-action does:
+    /// `{ plugin = { action = "<action UUID>", id = "<any id>" } }`.
+    Plugin(PluginAction),
     /// Make the monitors brighter by this many percent, over DDC/CI (negated anticlockwise):
     /// every monitor (`brightness = 10`) or one (`brightness = { monitor = 2, step = 10 }`).
     Brightness(Brightness),
@@ -1776,6 +1810,13 @@ impl Config {
                     t.flip = Some(Action::Toggle(k.key));
                 }
             }
+            if !p.dial.menu.is_empty() {
+                p.dial.turn = Some(Turn::Split {
+                    clockwise: Action::Menu(MenuDo::Next),
+                    anticlockwise: Action::Menu(MenuDo::Previous),
+                });
+                p.dial.press = Some(Action::Menu(MenuDo::Run));
+            }
             // The first page goes on show.
             if !p.pages.is_empty() {
                 p.keys = std::mem::take(&mut p.pages[0].keys);
@@ -1922,8 +1963,16 @@ impl Config {
                         .map_err(|e| anyhow::anyhow!(ctx(format!("fader {}: {e}", no.0))))?;
                 }
             }
+            if p.dial.menu.len() > MENU_MAX {
+                bail!(ctx(format!("the dial's menu has over {MENU_MAX} lines")));
+            }
             let mut ids: Vec<&str> = Vec::new();
             for (what, pa) in p.plugin_actions() {
+                if pa.state.is_some() && what != STEP {
+                    bail!(ctx(format!(
+                        "{what}: state is for plugin actions run as a step"
+                    )));
+                }
                 if pa.action.trim().is_empty() || pa.id.trim().is_empty() {
                     bail!(ctx(format!(
                         "{what}: a plugin action needs an action and an id"
@@ -2148,6 +2197,7 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
             }
         }
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
+        Action::Menu(_) => return Err("a menu is set on the dial, not as an action".into()),
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
             return Err(format!("a timer of {m} minutes: use 1 to 1440"));
         }
@@ -2173,8 +2223,41 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
     Ok(())
 }
 
+/// Where [`Profile::plugin_actions`] says a plugin action run as an action is.
+const STEP: &str = "a plugin step";
+
+impl Action {
+    /// The plugin actions this runs, its steps' and each app's included.
+    pub fn plugins<'a>(&'a self, out: &mut Vec<&'a PluginAction>) {
+        match self {
+            Action::Plugin(pa) => out.push(pa),
+            Action::Macro(steps) => steps.iter().for_each(|s| s.plugins(out)),
+            Action::ByApp(apps) => {
+                for a in apps.values() {
+                    a.plugins(out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Profile {
     fn all_actions(&self) -> Vec<&Action> {
+        self.actions_with(self.key_lists().flat_map(|(_, keys)| keys))
+    }
+
+    /// The plugin actions the controls on show run as actions, rather than being given over to.
+    pub fn plugin_steps(&self) -> Vec<&PluginAction> {
+        let mut v = Vec::new();
+        for a in self.actions_with(self.keys.iter()) {
+            a.plugins(&mut v);
+        }
+        v
+    }
+
+    /// Every action of `keys` and of the other controls.
+    fn actions_with<'a>(&'a self, keys: impl Iterator<Item = &'a KeyBinding>) -> Vec<&'a Action> {
         let mut v: Vec<&Action> = Vec::new();
         fn turn_actions<'a>(t: &'a Option<Turn>, v: &mut Vec<&'a Action>) {
             match t {
@@ -2189,11 +2272,12 @@ impl Profile {
                 None => {}
             }
         }
-        for k in self.key_lists().flat_map(|(_, keys)| keys) {
+        for k in keys {
             v.extend([&k.action, &k.hold, &k.double].into_iter().flatten());
             v.extend(k.toggle.as_ref().and_then(|t| t.action.as_ref()));
         }
         turn_actions(&self.dial.turn, &mut v);
+        v.extend(self.dial.menu.iter().filter_map(|m| m.action.as_ref()));
         v.extend(
             [&self.dial.press, &self.dial.hold, &self.dial.double]
                 .into_iter()
@@ -2209,7 +2293,8 @@ impl Profile {
         v
     }
 
-    /// Plugin actions in this profile, with where each is ("key 3", "dial", "knob left").
+    /// Plugin actions in this profile, with where each is ("key 3", "dial", "knob left", or
+    /// [`STEP`]).
     pub fn plugin_actions(&self) -> Vec<(String, &PluginAction)> {
         let mut v: Vec<(String, &PluginAction)> = Vec::new();
         for (n, keys) in self.key_lists() {
@@ -2232,6 +2317,11 @@ impl Profile {
                 v.push((format!("knob {pos:?}").to_lowercase(), pa));
             }
         }
+        let mut steps = Vec::new();
+        for a in self.all_actions() {
+            a.plugins(&mut steps);
+        }
+        v.extend(steps.into_iter().map(|pa| (STEP.to_owned(), pa)));
         v
     }
 
@@ -3366,5 +3456,92 @@ mod tests {
         cfg.resolve_paths(Path::new("C:/cfg"));
         assert!(cfg.profiles[0].keypad.scene.is_none());
         assert!(cfg.profiles[0].keys[0].image.is_none());
+    }
+
+    #[test]
+    fn a_dial_menu_takes_the_turns_and_presses() {
+        let c = Config::parse(
+            r#"
+            [[profiles]]
+            name = "A"
+            [profiles.dial]
+            turn = { volume = 2 }
+            hold = { media = "mute" }
+            menu = [{ label = "Mic", icon = "mic", action = { mic = "mute" } }, { label = "B", action = { profile = "B" } }, {}]
+            [[profiles]]
+            name = "B"
+            base = "A"
+            [[profiles]]
+            name = "C"
+            base = "A"
+            [profiles.dial]
+            turn = { scroll = 1 }
+            [[profiles]]
+            name = "D"
+            base = "A"
+            [profiles.dial]
+            menu = []
+            "#,
+        )
+        .unwrap();
+        let dial = |n: usize| &c.profiles[n].dial;
+        assert_eq!(dial(0).press, Some(Action::Menu(MenuDo::Run)));
+        let turn = dial(0).turn.as_ref().unwrap();
+        assert_eq!(turn.action(false), Action::Menu(MenuDo::Previous));
+        assert_eq!(dial(0).hold, Some(Action::Media(Media::Mute)));
+        // A profile built on it has the menu too, unless its dial does something of its own.
+        assert_eq!(dial(1).menu.len(), 3);
+        assert!(dial(2).menu.is_empty() && dial(3).menu.is_empty());
+        assert_eq!(dial(2).turn, Some(Turn::Same(Action::Scroll(1))));
+        assert_eq!(dial(3).turn, Some(Turn::Same(Action::Volume(2))));
+        // Its lines are checked as any action is.
+        let bad = |menu: &str| {
+            let text = format!("[[profiles]]\nname = \"A\"\n[profiles.dial]\nmenu = [{menu}]\n");
+            Config::parse(&text).unwrap_err().to_string()
+        };
+        assert!(bad(r#"{ action = { profile = "Z" } }"#).contains("unknown profile"));
+        assert!(bad(&"{},".repeat(MENU_MAX + 1)).contains("lines"));
+    }
+
+    #[test]
+    fn plugin_actions_go_anywhere_an_action_does() {
+        let with = |keys: &str| Config::parse(&format!("[[profiles]]\nname = \"A\"\n{keys}"));
+        let c = with(
+            r#"
+            [profiles.dial]
+            menu = [{ label = "x", action = { plugin = { action = "p.a", id = "4" } } }]
+            [[profiles.pages]]
+            [[profiles.pages.keys]]
+            key = 0
+            action = { macro = [{ plugin = { action = "p.a", id = "1", state = 1 } }, { wait = 5 }] }
+            hold = { by_app = { spotify = { plugin = { action = "p.a", id = "2" } } } }
+            [[profiles.pages]]
+            [[profiles.pages.keys]]
+            key = 0
+            action = { plugin = { action = "p.a", id = "3" } }
+            "#,
+        )
+        .unwrap();
+        // Only those on show: not the other page's.
+        let mut ids: Vec<&str> = c.profiles[0]
+            .plugin_steps()
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["1", "2", "4"]);
+        let twice = r#"
+            [[profiles.keys]]
+            key = 0
+            plugin = { action = "p.a", id = "1" }
+            hold = { plugin = { action = "p.a", id = "1" } }
+            "#;
+        assert!(with(twice).unwrap_err().to_string().contains("used twice"));
+        let state = r#"
+            [[profiles.keys]]
+            key = 0
+            plugin = { action = "p.a", id = "1", state = 1 }
+            "#;
+        assert!(with(state).unwrap_err().to_string().contains("a step"));
     }
 }

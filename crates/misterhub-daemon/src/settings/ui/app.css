@@ -303,6 +303,12 @@ body.idle .empty-panel .big { font-size: 14.5px; margin-bottom: 2px; }
 .lib-ctl svg { width: 16px; height: 16px; }
 .lib-item.is-hidden .lib-icon, .lib-item.is-hidden .lib-name { opacity: 0.4; }
 .lib-head h2 { margin: 0 0 10px; font-size: 14px; font-weight: 650; color: var(--text-2); }
+.lib-ideas { display: flex; align-items: center; gap: 10px; width: 100%; margin: 2px 0 8px; padding: 9px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--card-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.lib-ideas:hover { border-color: var(--hover-line); }
+.lib-ideas svg { width: 20px; height: 20px; flex: none; color: var(--accent); }
+.lib-ideas b { display: block; font-weight: 600; }
+.lib-ideas small { color: var(--text-3); font-size: 12.5px; }
+.idea-keys { margin-top: auto; }
 .lib-tabs { display: flex; justify-content: center; gap: 24px; margin: -2px 0 10px; }
 .lib-tabs button {
   padding: 2px 0 6px; border: 0; border-bottom: 2px solid transparent; background: none; cursor: pointer;
@@ -510,6 +516,14 @@ body.idle .empty-panel .big { font-size: 14.5px; margin-bottom: 2px; }
   display: grid; place-items: center; overflow: hidden; color: var(--text-2); font-size: 12px; text-align: center;
   box-shadow: inset 0 0 0 4px #0c0c0e;
 }
+/* Its menu, in step with the hub's (render.rs, menu_screen). */
+.dial-menu { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #fff; font-size: 20px; }
+.dial-menu b { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 17px; }
+.dial-menu small { position: absolute; bottom: 20px; max-width: 74px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-2); }
+.dial-menu i { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: #55555e; transform: rotate(var(--at)) translateY(-69px); }
+.dial-menu i.on { width: 8px; height: 8px; margin: -4px 0 0 -4px; background: var(--accent); }
+.menu-line { margin-bottom: 6px; }
+.menu-line > input.grow { flex: 1; min-width: 0; }
 .vol { font-size: 64px; font-weight: 700; color: #fff; line-height: 1; }
 .vol small { display: block; font-size: 15px; color: var(--text-2); font-weight: 500; margin-top: 6px; }
 /* Kept in step with the hub's dial (render.rs ARC_OUTER and ARC_WIDTH: 71 and 9 of 76). */

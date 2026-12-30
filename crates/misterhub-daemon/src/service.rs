@@ -23,7 +23,7 @@ use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
     Action, Color, Config, FaderNo, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect, LedModule,
-    Level, Light, LightSwitch, LightingOver, Live, Orientation, Profile, SaverShow, Screen,
+    Level, Light, LightSwitch, LightingOver, Live, MenuDo, Orientation, Profile, SaverShow, Screen,
     Screensaver, WheelSide, When,
 };
 use crate::foreground;
@@ -560,8 +560,19 @@ pub struct Service {
     lights: LightSwitch,
     /// Lighting set from a key, until the profile changes.
     lighting: LightingOver,
+    /// The line of the dial's menu on show, and when it was last pressed (it lights up a
+    /// moment).
+    menu_at: usize,
+    menu_pressed: Option<Instant>,
+    /// The menu changed and is still to be drawn: once, however far the dial was turned.
+    menu_changed: bool,
+    /// When a plugin switched the profile: the one that was on before, and the one it chose.
+    by_plugin: Option<(String, String)>,
     mods: Vec<Attached>,
 }
+
+/// How long a menu line stays lit after a press.
+const MENU_LIT: Duration = Duration::from_millis(250);
 
 /// The renderer for `cfg`, with the icon fonts there are beside `config_path`.
 fn renderer_for(cfg: &Config, config_path: &Path) -> anyhow::Result<Renderer> {
@@ -623,6 +634,10 @@ impl Service {
             saver: None,
             lights: crate::state::lights(),
             lighting: LightingOver::default(),
+            menu_at: 0,
+            menu_pressed: None,
+            menu_changed: false,
+            by_plugin: None,
             mods: Vec::new(),
         })
     }
@@ -696,6 +711,10 @@ impl Service {
             self.sync_api(&ctl.api_commands);
             let places = self.deck.tick();
             self.redraw_places(&places);
+            for s in self.deck.take_switches() {
+                self.plugin_switch(s);
+            }
+            self.tick_menu();
             self.tick_anims();
             while let Ok(cmd) = ctl.commands.try_recv() {
                 self.command(cmd, &ctl.status);
@@ -1060,6 +1079,9 @@ impl Service {
                 if p.dial.plugin.is_some() {
                     return self.draw_plugin_dial(a);
                 }
+                if !p.dial.menu.is_empty() {
+                    return self.draw_menu(a);
+                }
                 match &p.dial.screen {
                     Some(Screen::Live(kind)) => self.draw_dial(a, &self.view(*kind, true, None))?,
                     Some(Screen::Image(path)) => {
@@ -1200,7 +1222,7 @@ impl Service {
             .filter_map(|k| Some((k.key, k.show?)))
             .collect();
         let dial = match p.dial.screen {
-            Some(Screen::Live(l)) if p.dial.plugin.is_none() => Some(l),
+            Some(Screen::Live(l)) if p.dial.plugin.is_none() && p.dial.menu.is_empty() => Some(l),
             _ => None,
         };
         (keys, dial)
@@ -1422,6 +1444,117 @@ impl Service {
             .dial_screen(&self.renderer, imaging::DIAL_SCREEN)
             .unwrap_or_else(|| RgbImage::new(imaging::DIAL_SCREEN.0, imaging::DIAL_SCREEN.1));
         self.send_dial(a, &DynamicImage::ImageRgb8(img))
+    }
+
+    /// The dial's screen with its menu.
+    fn draw_menu(&self, a: &mut Attached) -> anyhow::Result<()> {
+        if self.saver.is_some() {
+            return Ok(());
+        }
+        let menu = &self.profile().dial.menu;
+        let lines: Vec<(&str, Option<IconArt>)> = menu
+            .iter()
+            .map(|m| {
+                let art = m.icon.as_ref().and_then(|i| self.renderer.icons.glyph(i));
+                (m.label.as_deref().unwrap_or(""), art.map(IconArt::from))
+            })
+            .collect();
+        let at = self.menu_at.min(lines.len().saturating_sub(1));
+        let img = self.renderer.menu_screen(
+            imaging::DIAL_SCREEN,
+            &lines,
+            at,
+            self.menu_pressed.is_some(),
+        );
+        self.send_dial(a, &DynamicImage::ImageRgb8(img))
+    }
+
+    /// Draw the menu again on every dial.
+    fn redraw_menu(&mut self) {
+        let mut mods = std::mem::take(&mut self.mods);
+        for a in mods
+            .iter_mut()
+            .filter(|a| a.module.model == Model::DialEncoder)
+        {
+            if let Err(e) = self.draw_menu(a) {
+                log!("drawing the menu on {}: {e:#}", a.label());
+            }
+        }
+        self.mods = mods;
+    }
+
+    /// Go through the dial's menu, or do what its line on show does.
+    fn menu(&mut self, what: MenuDo) -> anyhow::Result<()> {
+        let menu = &self.profile().dial.menu;
+        let n = menu.len();
+        if n == 0 {
+            return Ok(());
+        }
+        let at = self.menu_at.min(n - 1);
+        match what {
+            MenuDo::Next | MenuDo::Previous => {
+                self.menu_at = menu_step(at, n, what == MenuDo::Next);
+                self.menu_pressed = None;
+                self.menu_changed = true;
+                Ok(())
+            }
+            MenuDo::Run => {
+                let action = menu[at].action.clone();
+                self.menu_pressed = Some(Instant::now());
+                self.menu_changed = true;
+                action.map_or(Ok(()), |a| self.try_act(&a))
+            }
+        }
+    }
+
+    /// Draw the menu if it changed, and put out a line that was pressed.
+    fn tick_menu(&mut self) {
+        if self.menu_pressed.is_some_and(|t| t.elapsed() >= MENU_LIT) {
+            self.menu_pressed = None;
+            self.menu_changed = true;
+        }
+        let changed = std::mem::take(&mut self.menu_changed);
+        let dial = &self.profile().dial;
+        if changed && dial.plugin.is_none() && !dial.menu.is_empty() {
+            self.redraw_menu();
+        }
+    }
+
+    /// Switch profile as a plugin asked: to one that came with it, or back to the profile that
+    /// was on before.
+    fn plugin_switch(&mut self, s: crate::plugins::deck::Switch) {
+        let now = self.profile().name.clone();
+        let to = match s.profile {
+            Some(want) => {
+                let same = |p: &&Profile| p.name.eq_ignore_ascii_case(&want);
+                let Some(to) = self.cfg.profiles.iter().find(same).map(|p| p.name.clone()) else {
+                    log!(
+                        "plugins: no profile {want:?} to switch to: add the plugin's profiles in Settings, under Plugins"
+                    );
+                    return;
+                };
+                if to != now {
+                    // From one of its profiles to another: back still means where it began.
+                    let from = match self.by_plugin.take() {
+                        Some((from, chosen)) if chosen == now => from,
+                        _ => now,
+                    };
+                    self.by_plugin = Some((from, to.clone()));
+                }
+                to
+            }
+            // Only from where the plugin went: a profile picked since stays.
+            None => match self.by_plugin.take() {
+                Some((from, chosen)) if chosen == now => from,
+                _ => return,
+            },
+        };
+        self.switch_profile(&to);
+        if let Some(page) = s.page
+            && page < self.profile().page_count()
+        {
+            self.show_page(page);
+        }
     }
 
     /// Draw again what plugins changed.
@@ -2527,6 +2660,12 @@ impl Service {
         if let Action::Toggle(key) = action {
             return self.toggle(*key);
         }
+        if let Action::Menu(what) = action {
+            return self.menu(*what);
+        }
+        if let Action::Plugin(pa) = action {
+            return self.deck.run(pa);
+        }
         if let Action::Timer(t) = action {
             match t {
                 crate::config::Timer::Minutes(m) => self.countdown.press(*m),
@@ -2678,8 +2817,10 @@ impl Service {
             return;
         }
         self.active = i;
-        // It has its own lighting.
+        // It has its own lighting, and its menu starts at the top.
         self.lighting = LightingOver::default();
+        self.menu_at = 0;
+        self.menu_pressed = None;
         // A profile comes in on its first page.
         self.cfg.profiles[i].show_page(0);
         self.gestures.reset();
@@ -3125,6 +3266,14 @@ mod tilt_tests {
     }
 
     #[test]
+    fn a_menu_goes_round() {
+        assert_eq!(menu_step(0, 3, true), 1);
+        assert_eq!(menu_step(2, 3, true), 0);
+        assert_eq!(menu_step(0, 3, false), 2);
+        assert_eq!(menu_step(0, 1, false), 0);
+    }
+
+    #[test]
     fn only_sliders_that_moved_count() {
         let mut last = None;
         // The report when the module is attached says where they stand, and does nothing.
@@ -3175,6 +3324,11 @@ fn is_touch(e: &Event) -> bool {
         | Event::Sliders(_)
         | Event::Orientation { .. } => false,
     }
+}
+
+/// The menu line after `at` (or before it) of `n`, round and round.
+fn menu_step(at: usize, n: usize, next: bool) -> usize {
+    (at + if next { 1 } else { n - 1 }) % n
 }
 
 fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {

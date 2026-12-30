@@ -78,6 +78,13 @@ from a terminal, it prints its log there too.
   (`double`). A control with only a press action still fires the moment it goes down; with a
   hold, a short press fires on release; with a double press, a short press waits a moment
   (300 ms) for a second one. `[timing]` sets `hold_ms` and `double_ms`.
+- A menu on the dial: turn to choose a line, press to run it. The screen shows the chosen line
+  between the ones before and after it. In Settings pick **Dial** › **A menu**, and click an
+  action in the list, or drag it onto the dial, to add it as a line. In a config:
+  `menu = [{ label = "Mute the mic", icon = "mic", action = { mic = "mute" } }, { label = "Work",
+  action = { profile = "Work" } }]` under `[profiles.dial]`, up to 30 lines. It takes the place
+  of the dial's turn, press and screen; `hold` and `double` still work. A profile built on
+  another has its menu too, unless its own dial does something or has `menu = []`.
 - Live keys and dial: a key with `show = "..."`, or the dial's `screen`, shows a reading that
   keeps itself up to date: `clock` (in Windows' own time and date format), `volume`,
   `app_volume` (the app in front), `mic`, `cpu`, `ram`, `gpu`, `timer`, `weather`, `cpu_temp`,
@@ -224,10 +231,13 @@ from a terminal, it prints its log there too.
   keys are left empty. Pictures go in `imported\` beside the config.
 - **Import profiles…** also takes Stream Deck profiles (`.streamDeckProfile`, from **Export**
   in the Stream Deck app). The 15-key Stream Deck's 5 × 3 keys match the keypad's; keys a
-  larger Stream Deck has beyond those, and the Stream Deck + dials, are left out. Pictures,
-  titles (colour and place), shortcuts, text, websites, programs, media keys, page keys and
-  multi-actions come over, and each folder becomes a profile of its own with a Back key. Plugin
-  actions and profile switches are listed as left out, to set up again in MisterHUB.
+  larger Stream Deck has beyond those are left out. Pictures, titles (colour and place),
+  shortcuts, text, websites, programs, media keys, page keys, multi-actions and switches
+  between the profiles you import come over, and each folder becomes a profile of its own with
+  a Back key. So do the actions of plugins you've added to MisterHUB, with their settings, on
+  keys, in multi-actions and on the Stream Deck + dials (the first on the dial, the others on
+  the left, middle and right knobs). Other plugins' actions are listed as left out: add the
+  plugin first, then import again.
 - The hub and Settings show the same profile: picking, adding or importing one in Settings
   puts it on the hub (a new one once it's saved), and when the hub changes profile, Settings
   follows.
@@ -342,6 +352,10 @@ where ours came from.
   **Apps** tab too. A key keeps the app's name (`app_icon`) and an icon of its own: on a PC
   without the app, it shows that one. MisterHUB reads the apps when it starts and on every
   config reload, in the background. Game launchers' shortcuts (Steam's, for one) count as apps.
+- **Ideas**, over the list, has ready-made sets of keys: music, calls, Teams, Zoom, OBS, focus
+  time, the PC's readings, Windows shortcuts and more, and menus for the dial. One click puts a
+  set on the page's empty keys, or on a new page when it doesn't fit, with keys there and back;
+  one Undo takes it off. **Add** › **New profile from an idea…** makes a profile of it instead.
 - **Apps** is a tab beside **Actions**: every installed app, searchable, to drag onto a key.
 - **Edit**, over the list, changes it. The eye beside an action or app hides it from the list
   (nothing else changes: a key that opens it still does), and **Show all** brings them back.
@@ -447,13 +461,21 @@ config or typing and starting things.
   MisterHUB, and restarted (up to three times a minute) if it stops by itself.
 - Older plugins that run as a web page (`CodePath` of an `.html` file) run in a hidden
   WebView2 window, which sees only that plugin's own files.
-- Not supported: protected plugins from Elgato's Marketplace (encrypted for Elgato's app),
-  profiles that come with plugins, multi-actions, and the touch strip's taps and swipes. MisterHUB shows itself to
-  plugins as a Stream Deck + in Stream Deck 7.1, so plugins that check for those work.
+- A plugin's action can also run as a step, a hold, a line of the dial's menu or anywhere else
+  an action goes: pick **Plugin action**. An action with two states, such as muted and not, can
+  be set to one of them. The plugin is told it's in a multi-action, and doesn't draw there.
+- Some plugins switch to profiles of their own. **Settings** › **Plugins** lists them, with a
+  button to add them; until then the switch does nothing. Going back returns to the profile
+  that was open, and changing the profile yourself in between cancels that.
+- Not supported: protected plugins from Elgato's Marketplace (encrypted for Elgato's app), and
+  the touch strip's taps and swipes. MisterHUB shows itself to plugins as a Stream Deck + in
+  Stream Deck 7.1, so plugins that check for those work.
 
 In a config, a plugin action is `plugin = { action = "<action UUID>", id = "<any id>" }` on a
 key, the dial or a knob, in place of what it would otherwise do; the id ties the control to
-its saved settings and must not repeat within a profile.
+its saved settings and must not repeat within a profile. As an action it's
+`{ plugin = { action = "<action UUID>", id = "<any id>", state = 1 } }`, where `state` (0 or 1,
+and so on) is the one to set it to, and can be left out.
 
 `examples/plugins` has a small test plugin (a counter and a toggle for keys, and a level for
 the dial and knobs) written in Rust. `examples\plugins\pack.ps1` builds it and packs

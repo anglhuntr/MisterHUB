@@ -32,6 +32,8 @@ pub struct Imported {
     /// What the app they came from calls each profile, and its name here: for keys that switch
     /// between profiles brought over one at a time.
     pub ids: Vec<(String, String)>,
+    /// Settings of plugin actions, by the id each use got here.
+    pub plugin_settings: Vec<(String, Json)>,
 }
 
 /// One MasterHUB profile document, with the name it should get here.

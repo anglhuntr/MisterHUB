@@ -32,7 +32,13 @@
     getLights: () => 'on', devices: () => mods.filter(([k]) => !some || some.includes(k)).map(([kind, name, slot]) => ({ kind, name, slot, serial: `S${slot}` })),
     icons: () => ({ common: window.__common, installed: false, version: '3.0', size: 3e6, outline: null, filled: null }),
     installedApps: () => ['Blender', 'Discord', 'Firefox', 'GIMP', 'Notepad', 'OBS Studio', 'Spotify', 'Steam', 'Visual Studio Code'].map((name) => ({ name, id: name })),
-    windows: () => [], plugins: () => ({ plugins: [], broken: [], service: true, pending: false }), audioDevices: () => ['Headphones', 'Speakers'],
+    windows: () => [], plugins: () => ({ broken: [], service: true, pending: false, plugins: [{
+      uuid: 'com.discord', folder: 'com.discord.sdPlugin', name: 'Discord', author: 'Claude', version: '1.0', running: true, problem: null, icon: null,
+      profiles: ['Discord'], actions: [
+        { uuid: 'com.discord.mute', name: 'OBS Studio', keys: true, dials: false, steps: true, states: ['Spotify', null], inspector: false },
+        { uuid: 'com.discord.level', name: 'Spotify', keys: false, dials: true, steps: false, states: [null], inspector: false }] }] }),
+    pluginProfiles: () => ({ notes: [], review: [], profiles: [{ name: 'Discord', keys: [{ key: 0, plugin: { action: 'com.discord.mute', id: 'd1' } }] }] }),
+    copyPluginSettings: (a) => { (window.__copied ||= []).push(...a.pairs); return null; }, audioDevices: () => ['Headphones', 'Speakers'],
     backups: () => [], timeZones: () => [{ key: 'Tokyo Standard Time', name: 'Tokyo' }], zoneTimes: () => ({}), masterHubApp: () => true, temps: () => ({ cpu: 54, gpu: 48 }),
     secretHas: () => false, obsLists: () => ({ scenes: ['Desk', 'Gaming'], inputs: ['Mic/Aux', 'Webcam'], transitions: ['Cut', 'Fade'] }), obsInside: (a) => (a.scene ? ['Webcam', 'Logo'] : ['Blur']), pickSound: () => 'C:\\Sounds\\ding dong.mp3', pickSoundFolder: () => 'C:\\Sounds', midiOutputs: () => [], galleryList: () => [{ id: 'a', title: 'Blender', about: 'x', kind: 'app' }, { id: 'b', title: 'Doom', about: 'y', kind: 'game' }], updateCheck: () => ({ newer: null }),
   };

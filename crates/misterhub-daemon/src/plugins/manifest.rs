@@ -30,6 +30,28 @@ pub struct Manifest {
     pub property_inspector_path: Option<String>,
     #[serde(default)]
     pub actions: Vec<ActionDef>,
+    /// Profiles that come with the plugin.
+    #[serde(default)]
+    pub profiles: Vec<ProfileDef>,
+}
+
+/// A profile that comes with a plugin: `<name>.streamDeckProfile` in its folder.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ProfileDef {
+    pub name: String,
+    pub device_type: Option<u8>,
+}
+
+impl ProfileDef {
+    /// The profile's own name, without the folder it's in.
+    pub fn title(&self) -> &str {
+        self.name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&self.name)
+            .trim()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -55,6 +77,9 @@ pub struct ActionDef {
     pub disable_automatic_states: bool,
     #[serde(default = "yes")]
     pub visible_in_actions_list: bool,
+    /// Whether it can be a step of a multi-action.
+    #[serde(default = "yes")]
+    pub supported_in_multi_actions: bool,
     pub tooltip: Option<String>,
 }
 
@@ -65,6 +90,7 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct StateDef {
+    pub name: Option<String>,
     pub image: Option<String>,
     pub title: Option<String>,
     pub show_title: Option<bool>,
@@ -93,6 +119,11 @@ impl ActionDef {
         self.controllers
             .as_ref()
             .is_some_and(|c| c.iter().any(|c| c.eq_ignore_ascii_case("encoder")))
+    }
+
+    /// Whether it can run as a step, or anywhere else an action goes.
+    pub fn as_step(&self) -> bool {
+        self.on_keys() && self.supported_in_multi_actions
     }
 
     /// The number of states (at least one).
