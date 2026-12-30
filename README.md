@@ -34,7 +34,8 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   controller, an OBS source's volume or a Home Assistant light.
 - **Lighting** for the base, knobs and faders, per profile. Status lights show a muted mic,
   a camera in use or a running timer.
-- **Connections:** OBS Studio (scenes, recording, streaming, replay buffer, muting sources),
+- **Connections:** OBS Studio (scenes, sources, filters, transitions, recording, streaming, replay
+  buffer, studio mode, muting; keys show what's on air),
   Home Assistant and MIDI.
 - **Stream Deck plugins** on keys, the dial and the knobs.
 - **Behaves well:** a screensaver, dark when the PC sleeps or the monitors turn off, the hub

@@ -476,7 +476,7 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                     ("obs", _) => push(
                         out,
                         "note",
-                        "Controls OBS (scenes, recording or streaming).".to_owned(),
+                        "Controls OBS (scenes, sources, recording or streaming).".to_owned(),
                     ),
                     ("plugin", Json::Object(pl)) => {
                         if let Some(a) = pl.get("action").and_then(|a| a.as_str()) {

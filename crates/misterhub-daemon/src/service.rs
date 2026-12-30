@@ -31,7 +31,7 @@ use crate::gestures::{Binding, Control as Pressable, Gestures};
 use crate::live::Sampler;
 use crate::log;
 use crate::plugins::deck::{Deck, Place};
-use crate::render::{Face, IconArt, Picture, Renderer, View, load_picture};
+use crate::render::{Dot, Face, IconArt, Picture, Renderer, View, load_picture};
 use misterhub_proto::packet::m0::ALL_LEDS;
 use serde_json::{Value as Json, json};
 
@@ -548,6 +548,8 @@ pub struct Service {
     /// The keys of the active profile whose app is open, and when that was last looked at.
     open: [bool; 15],
     open_checked: Instant,
+    /// The dots on the active profile's keys.
+    dots: [Option<Dot>; 15],
     /// The `timer` action's countdown.
     countdown: Countdown,
     /// When the hub was last touched, for the screensaver.
@@ -615,6 +617,7 @@ impl Service {
             looks: [None; 15],
             open: [false; 15],
             open_checked: Instant::now(),
+            dots: [None; 15],
             countdown: Countdown::default(),
             touched: Instant::now(),
             saver: None,
@@ -1380,7 +1383,7 @@ impl Service {
         let state = KeyState {
             toggled: self.is_toggled(key),
             look: self.looks[key as usize],
-            open: self.open[key as usize],
+            dot: self.dots[key as usize],
         };
         let scene = a.keys_anim.as_ref().and_then(|ka| ka.scene.clone());
         if let Some(tiles) = scene {
@@ -2176,6 +2179,29 @@ impl Service {
         for key in self.open_now() {
             self.open[key as usize] = true;
         }
+        self.dots = self.dots_now();
+    }
+
+    /// The dot each key of the active profile should have: its app is open, or what it does in
+    /// OBS is on. A key with looks or states of its own shows that in its own way.
+    fn dots_now(&self) -> [Option<Dot>; 15] {
+        let mut dots = [None; 15];
+        for k in self.profile().keys.iter().filter(|k| k.key < 15) {
+            dots[k.key as usize] = match &k.action {
+                _ if k.running.is_some() => self.open[k.key as usize].then_some(Dot::Green),
+                Some(Action::Obs(what))
+                    if k.dot != Some(false) && k.looks.is_empty() && k.toggle.is_none() =>
+                {
+                    crate::obs::on(what).then_some(if what.is_live() {
+                        Dot::Red
+                    } else {
+                        Dot::Green
+                    })
+                }
+                _ => None,
+            };
+        }
+        dots
     }
 
     /// The keys of the active profile whose app is open.
@@ -2197,17 +2223,23 @@ impl Service {
             .collect()
     }
 
-    /// Mark the keys whose app was opened or closed since, looking about once a second.
-    fn refresh_open(&mut self) {
-        if self.asleep || self.open_checked.elapsed() < Duration::from_secs(1) {
+    /// Draw the keys whose dot changed. Which apps are open is looked at about once a second.
+    fn refresh_dots(&mut self) {
+        if self.asleep {
             return;
         }
-        self.open_checked = Instant::now();
-        let now = self.open_now();
+        if self.open_checked.elapsed() >= Duration::from_secs(1) {
+            self.open_checked = Instant::now();
+            self.open = [false; 15];
+            for key in self.open_now() {
+                self.open[key as usize] = true;
+            }
+        }
+        let now = self.dots_now();
         for key in 0..15u8 {
-            let open = now.contains(&key);
-            if open != self.open[key as usize] {
-                self.open[key as usize] = open;
+            let dot = now[key as usize];
+            if dot != self.dots[key as usize] {
+                self.dots[key as usize] = dot;
                 self.redraw_key(key);
             }
         }
@@ -2302,7 +2334,7 @@ impl Service {
             log!("timer: time's up");
         }
         self.refresh_status();
-        self.refresh_open();
+        self.refresh_dots();
         let (keys, dial) = self.live_shown();
         if (keys.is_empty() && dial.is_none()) || self.saver.is_some() {
             return;
@@ -2975,8 +3007,8 @@ pub struct KeyState {
     toggled: bool,
     /// Which of the key's looks holds.
     look: Option<usize>,
-    /// The app it watches is open.
-    open: bool,
+    /// The dot in its corner.
+    dot: Option<Dot>,
 }
 
 /// `backdrop`, when given, is the key's part of the key scene, drawn behind the icon and label
@@ -3038,7 +3070,7 @@ pub fn key_frames(
                 label: now.label.filter(|_| display != Some(KeyDisplay::Icon)),
                 position: b.and_then(|b| b.label_position),
                 size: b.and_then(|b| b.label_size),
-                dot: state.open,
+                dot: state.dot,
             },
         ))
     };

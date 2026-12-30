@@ -408,10 +408,29 @@ impl State {
                 };
                 let scenes = crate::obs::ask(at, "GetSceneList", Json::Null)?;
                 let inputs = crate::obs::ask(at, "GetInputList", Json::Null)?;
+                let transitions = crate::obs::ask(at, "GetSceneTransitionList", Json::Null)?;
                 let mut scenes = names(&scenes, "scenes", "sceneName");
                 // OBS lists scenes bottom first.
                 scenes.reverse();
-                Ok(json!({ "scenes": scenes, "inputs": names(&inputs, "inputs", "inputName") }))
+                Ok(json!({
+                    "scenes": scenes,
+                    "inputs": names(&inputs, "inputs", "inputName"),
+                    "transitions": names(&transitions, "transitions", "transitionName"),
+                }))
+            })(),
+            // What's in a scene, or the filters on a source.
+            "obsInside" => (|| -> anyhow::Result<Json> {
+                let at = self.saved_address("obs", "address", obs_address(&args["address"]))?;
+                let (request, asked, list, field) = if args["scene"].is_string() {
+                    let q = json!({ "sceneName": args["scene"] });
+                    ("GetSceneItemList", q, "sceneItems", "sourceName")
+                } else {
+                    let q = json!({ "sourceName": args["source"] });
+                    ("GetSourceFilterList", q, "filters", "filterName")
+                };
+                let got = crate::obs::ask(at, request, asked)?;
+                let names = got[list].as_array().into_iter().flatten();
+                Ok(names.map(|n| n[field].clone()).collect())
             })(),
             "save" => self.save(args),
             "devices" => Ok(self.devices()),

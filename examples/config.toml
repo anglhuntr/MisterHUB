@@ -42,7 +42,12 @@
 #                                  for status lights) if wanted, until the same again, another
 #                                  profile or { lighting = "profile" }
 #   { obs = "record" }             OBS: "record", "stream", "pause", "replay", "virtualcam",
-#                                  { scene = "Gaming" } or { mute = "Mic/Aux" } (needs [obs])
+#                                  "replay_buffer", "studio_mode", "transition" (studio mode's),
+#                                  { scene = "Gaming" }, { mute = "Mic/Aux" }, { preview = "..." },
+#                                  { source = "Webcam", scene = "Desk", show = true } (without
+#                                  show, the other way each time; without scene, the one on air),
+#                                  { filter = "Blur", source = "Webcam", on = true },
+#                                  { transition = "Fade", duration = 300 } (all need [obs])
 #   { home_assistant = { service = "light.toggle", entity = "light.desk" } }
 #                                  a Home Assistant service (needs [home_assistant])
 #   { midi = { note = 60 } }       MIDI: a note, { cc = 7, value = 100 } or { program = 5 },

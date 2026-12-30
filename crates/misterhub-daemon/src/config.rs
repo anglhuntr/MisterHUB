@@ -605,6 +605,8 @@ pub struct KeyBinding {
     pub image_fit: ImageFit,
     /// An app to watch, by its name or program: the key has a green dot while it's open.
     pub running: Option<String>,
+    /// `false` leaves out the dot a key for OBS has while what it does is on.
+    pub dot: Option<bool>,
     /// Other looks, each while its condition holds: the first that holds wins.
     #[serde(default)]
     pub looks: Vec<KeyLook>,
@@ -1134,8 +1136,9 @@ pub enum Action {
     /// "light.desk" }`, with any extra `data = { brightness_pct = 50 }`.
     HomeAssistant(HaCall),
     /// Tell OBS to do something: `obs = "record"`, `"stream"`, `"pause"` (the recording),
-    /// `"replay"` (save the replay buffer), `"virtualcam"`; `obs = { scene = "Gaming" }`;
-    /// `obs = { mute = "Mic/Aux" }`.
+    /// `"replay"` (save the replay buffer), `"virtualcam"`, `"replay_buffer"`, `"studio_mode"`,
+    /// `"transition"`; `obs = { scene = "Gaming" }`; `obs = { mute = "Mic/Aux" }`; see [`ObsDo`]
+    /// for the others.
     Obs(ObsDo),
     /// Close an app: `close = "spotify"` closes its windows as their close buttons do, so it can
     /// ask about unsaved work; `close = "app_in_front"` the window in front; `close = { app =
@@ -1348,8 +1351,86 @@ pub enum HaValue {
 #[serde(untagged)]
 pub enum ObsDo {
     Verb(ObsVerb),
-    Scene { scene: String },
-    Mute { mute: String },
+    // These two before `Scene`, which has part of what they do.
+    Filter(ObsFilter),
+    Source(ObsSource),
+    Scene {
+        scene: String,
+    },
+    Mute {
+        mute: String,
+    },
+    /// Studio mode's preview.
+    Preview {
+        preview: String,
+    },
+    Transition(ObsTransition),
+}
+
+/// `{ source = "Webcam" }`: show or hide a source, in `scene` or else the one on air.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsSource {
+    pub source: String,
+    pub scene: Option<String>,
+    /// Always show it (or always hide it), rather than the other way each time.
+    pub show: Option<bool>,
+}
+
+/// `{ filter = "Blur", source = "Webcam" }`: turn a source's filter on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsFilter {
+    pub filter: String,
+    pub source: String,
+    /// Always on (or always off), rather than the other way each time.
+    pub on: Option<bool>,
+}
+
+/// `{ transition = "Fade", duration = 300 }`: the transition between scenes from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsTransition {
+    pub transition: String,
+    /// In milliseconds.
+    pub duration: Option<u32>,
+}
+
+impl ObsDo {
+    fn check(&self) -> Result<(), String> {
+        let named = match self {
+            ObsDo::Verb(_) => true,
+            ObsDo::Scene { scene: n } | ObsDo::Mute { mute: n } | ObsDo::Preview { preview: n } => {
+                !n.trim().is_empty()
+            }
+            ObsDo::Source(s) => {
+                !s.source.trim().is_empty() && s.scene.as_ref().is_none_or(|n| !n.trim().is_empty())
+            }
+            ObsDo::Filter(f) => !f.filter.trim().is_empty() && !f.source.trim().is_empty(),
+            ObsDo::Transition(t) => {
+                if t.duration.is_some_and(|d| !(50..=20_000).contains(&d)) {
+                    return Err("OBS: a transition takes 50 to 20000 milliseconds".into());
+                }
+                !t.transition.trim().is_empty()
+            }
+        };
+        if named {
+            Ok(())
+        } else {
+            Err("OBS: name the scene, source, filter or transition".into())
+        }
+    }
+
+    /// Whether what it turns on is worth a warning colour: the audience sees or hears it (or
+    /// doesn't hear what they should).
+    pub fn is_live(&self) -> bool {
+        matches!(
+            self,
+            ObsDo::Verb(ObsVerb::Record | ObsVerb::Stream | ObsVerb::Pause)
+                | ObsDo::Scene { .. }
+                | ObsDo::Mute { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1365,6 +1446,12 @@ pub enum ObsVerb {
     Replay,
     /// Start or stop the virtual camera.
     Virtualcam,
+    /// Start or stop the replay buffer.
+    ReplayBuffer,
+    /// Turn studio mode on or off.
+    StudioMode,
+    /// Studio mode: put the preview on air.
+    Transition,
 }
 
 /// Keys for one app, wherever it is: see [`Action::AppKeys`].
@@ -2038,11 +2125,7 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
                 ));
             }
         }
-        Action::Obs(ObsDo::Scene { scene: name } | ObsDo::Mute { mute: name })
-            if name.trim().is_empty() =>
-        {
-            return Err("OBS: name the scene or source".into());
-        }
+        Action::Obs(what) => what.check()?,
         Action::Close(c) => {
             if let Some(app) = c.app() {
                 crate::apps::check(app)?;
@@ -2514,6 +2597,36 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn obs_sources_filters_and_transitions() {
+        let key = |action: &str| {
+            Config::parse(&format!(
+                "[[profiles]]\nname = \"a\"\nkeys = [{{ key = 0, dot = false, action = {{ obs = {action} }} }}]"
+            ))
+        };
+        for good in [
+            r#""replay_buffer""#,
+            r#""studio_mode""#,
+            r#""transition""#,
+            r#"{ source = "Webcam" }"#,
+            r#"{ source = "Webcam", scene = "Desk", show = true }"#,
+            r#"{ filter = "Blur", source = "Webcam", on = false }"#,
+            r#"{ preview = "Desk" }"#,
+            r#"{ transition = "Fade", duration = 300 }"#,
+        ] {
+            assert!(key(good).is_ok(), "{good}: {:?}", key(good).err());
+        }
+        for bad in [
+            r#"{ source = " " }"#,
+            r#"{ source = "Webcam", scene = "" }"#,
+            r#"{ source = "Webcam", shwo = true }"#,
+            r#"{ filter = "Blur" }"#,
+            r#"{ transition = "Fade", duration = 10 }"#,
+        ] {
+            assert!(key(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

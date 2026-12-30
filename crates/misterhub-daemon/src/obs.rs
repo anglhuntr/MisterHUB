@@ -1,12 +1,13 @@
 //! OBS Studio, through the WebSocket server built into OBS 28 and later (Tools › WebSocket
 //! Server Settings), protocol version 5. One thread keeps the connection: it sends what keys
-//! ask for and follows whether OBS is recording or streaming, for keys that look different
-//! then. The server's password is kept in [`crate::secrets`].
+//! ask for and follows what's on in OBS (the scene, recording, a source shown), for keys that
+//! show it. The server's password is kept in [`crate::secrets`].
 
+use std::collections::{HashMap, HashSet};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
@@ -20,17 +21,114 @@ use crate::{log, secrets};
 
 pub const DEFAULT_ADDRESS: &str = "ws://127.0.0.1:4455";
 
-static RECORDING: AtomicBool = AtomicBool::new(false);
-static STREAMING: AtomicBool = AtomicBool::new(false);
+/// What's on in OBS, as last heard. All off while there's no connection.
+#[derive(Default)]
+struct Seen {
+    connected: bool,
+    recording: bool,
+    paused: bool,
+    streaming: bool,
+    virtualcam: bool,
+    replay_buffer: bool,
+    studio_mode: bool,
+    /// The scene on air.
+    scene: Option<String>,
+    preview: Option<String>,
+    transition: Option<String>,
+    /// Whether each thing a key shows is on, and which of them OBS was asked about.
+    on: HashMap<Thing, bool>,
+    asked: HashSet<Thing>,
+    /// Those to ask about next.
+    wanted: Vec<Thing>,
+    /// The source behind a scene's item, which is all that OBS's news names.
+    items: HashMap<(String, i64), String>,
+}
+
+/// Something that's on or off by name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Thing {
+    /// An input's mute.
+    Mute(String),
+    /// A source in a scene.
+    Item {
+        scene: String,
+        source: String,
+    },
+    Filter {
+        source: String,
+        filter: String,
+    },
+}
+
+static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
+
+fn seen() -> MutexGuard<'static, Seen> {
+    SEEN.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Whether OBS is recording, as last heard.
 pub fn recording() -> bool {
-    RECORDING.load(Ordering::Relaxed)
+    seen().recording
 }
 
 /// Whether OBS is streaming, as last heard.
 pub fn streaming() -> bool {
-    STREAMING.load(Ordering::Relaxed)
+    seen().streaming
+}
+
+/// Whether what `what` does is on in OBS: the scene is on air, the source shows, the
+/// microphone is muted. OBS is asked about what isn't known yet, for the next time.
+pub fn on(what: &ObsDo) -> bool {
+    seen().is_on(what)
+}
+
+impl Seen {
+    fn is_on(&mut self, what: &ObsDo) -> bool {
+        let is = |now: &Option<String>, name: &str| now.as_deref() == Some(name);
+        let (thing, want) = match what {
+            ObsDo::Verb(v) => {
+                return match v {
+                    ObsVerb::Record => self.recording,
+                    ObsVerb::Stream => self.streaming,
+                    ObsVerb::Pause => self.paused,
+                    ObsVerb::Virtualcam => self.virtualcam,
+                    ObsVerb::ReplayBuffer => self.replay_buffer,
+                    ObsVerb::StudioMode => self.studio_mode,
+                    ObsVerb::Replay | ObsVerb::Transition => false,
+                };
+            }
+            ObsDo::Scene { scene } => return is(&self.scene, scene),
+            ObsDo::Preview { preview } => return self.studio_mode && is(&self.preview, preview),
+            ObsDo::Transition(t) => return is(&self.transition, &t.transition),
+            ObsDo::Mute { mute } => (Thing::Mute(mute.clone()), true),
+            ObsDo::Source(s) => {
+                let Some(scene) = s.scene.clone().or_else(|| self.scene.clone()) else {
+                    return false;
+                };
+                let source = s.source.clone();
+                (Thing::Item { scene, source }, s.show.unwrap_or(true))
+            }
+            ObsDo::Filter(f) => (
+                Thing::Filter {
+                    source: f.source.clone(),
+                    filter: f.filter.clone(),
+                },
+                f.on.unwrap_or(true),
+            ),
+        };
+        if self.connected && self.asked.insert(thing.clone()) {
+            self.wanted.push(thing.clone());
+        }
+        self.on.get(&thing) == Some(&want)
+    }
+
+    /// Something was added, removed or renamed: ask about everything again. Until the answers
+    /// come it stands as it was, so keys don't blink.
+    fn forget(&mut self) {
+        self.asked.clear();
+        self.wanted.clear();
+        self.items.clear();
+    }
 }
 
 enum Cmd {
@@ -102,9 +200,9 @@ pub fn ask(address: &str, request: &str, data: Json) -> anyhow::Result<Json> {
         .map_err(|_| anyhow!("OBS didn't answer"))?
 }
 
-/// The request and its data for `what`.
-fn request_for(what: &ObsDo) -> (&'static str, Json) {
-    match what {
+/// The request and its data for `what`, when it takes only one.
+fn request_for(what: &ObsDo) -> Option<(&'static str, Json)> {
+    Some(match what {
         ObsDo::Verb(ObsVerb::Record) => ("ToggleRecord", Json::Null),
         ObsDo::Verb(ObsVerb::Stream) => ("ToggleStream", Json::Null),
         ObsDo::Verb(ObsVerb::Pause) => ("ToggleRecordPause", Json::Null),
@@ -112,6 +210,71 @@ fn request_for(what: &ObsDo) -> (&'static str, Json) {
         ObsDo::Verb(ObsVerb::Virtualcam) => ("ToggleVirtualCam", Json::Null),
         ObsDo::Scene { scene } => ("SetCurrentProgramScene", json!({ "sceneName": scene })),
         ObsDo::Mute { mute } => ("ToggleInputMute", json!({ "inputName": mute })),
+        ObsDo::Preview { preview } => ("SetCurrentPreviewScene", json!({ "sceneName": preview })),
+        ObsDo::Verb(ObsVerb::ReplayBuffer) => ("ToggleReplayBuffer", Json::Null),
+        ObsDo::Verb(ObsVerb::Transition) => ("TriggerStudioModeTransition", Json::Null),
+        ObsDo::Verb(ObsVerb::StudioMode)
+        | ObsDo::Source(_)
+        | ObsDo::Filter(_)
+        | ObsDo::Transition(_) => return None,
+    })
+}
+
+/// What to do with OBS's answer to a request.
+enum After {
+    /// Nothing, but say so when it went wrong.
+    Nothing,
+    /// How things stand, taken note of. Not having it is no trouble.
+    Status,
+    Reply(Sender<anyhow::Result<Json>>),
+    /// Now that the scene on air is known, do this.
+    Do(ObsDo),
+    /// A scene's item for a source: see whether it shows, or have it show.
+    Item {
+        scene: String,
+        source: String,
+        then: Then,
+    },
+    /// Whether that item shows.
+    Shown {
+        scene: String,
+        source: String,
+        id: i64,
+        flip: bool,
+    },
+    /// Whether a filter is on.
+    Filter {
+        source: String,
+        filter: String,
+        flip: bool,
+    },
+    /// Whether an input is muted.
+    Mute(String),
+    /// Whether studio mode is on, to flip it.
+    Studio,
+}
+
+#[derive(Clone, Copy)]
+enum Then {
+    Look,
+    Flip,
+    Set(bool),
+}
+
+impl After {
+    /// Whether its failing is worth a line in the log: a key asked for it.
+    fn matters(&self) -> bool {
+        !matches!(
+            self,
+            After::Status
+                | After::Mute(_)
+                | After::Item {
+                    then: Then::Look,
+                    ..
+                }
+                | After::Shown { flip: false, .. }
+                | After::Filter { flip: false, .. }
+        )
     }
 }
 
@@ -121,7 +284,7 @@ struct Conn {
     ws: Socket,
     next_id: u64,
     /// Requests waiting for their answer, by id.
-    waiting: Vec<(String, Option<Sender<anyhow::Result<Json>>>)>,
+    waiting: Vec<(String, After)>,
 }
 
 fn run(rx: Receiver<Cmd>) {
@@ -143,7 +306,7 @@ fn run(rx: Receiver<Cmd>) {
                     address = a;
                     conn = None;
                     last_try = None;
-                    set_flags(false, false);
+                    *seen() = Seen::default();
                 }
             }
             Ok(c) => queued.push(c),
@@ -193,12 +356,9 @@ fn run(rx: Receiver<Cmd>) {
         let mut sent = Ok(());
         for cmd in queued.drain(..) {
             sent = match cmd {
-                Cmd::Do(what) => {
-                    let (req, data) = request_for(&what);
-                    c.request(req, data, None)
-                }
-                Cmd::Send(req, data) => c.request(req, data, None),
-                Cmd::Ask(req, data, tx) => c.request(&req, data, Some(tx)),
+                Cmd::Do(what) => c.perform(&what),
+                Cmd::Send(req, data) => c.request(req, data, After::Nothing),
+                Cmd::Ask(req, data, tx) => c.request(&req, data, After::Reply(tx)),
                 Cmd::Address(_) => Ok(()),
             };
             if sent.is_err() {
@@ -207,21 +367,20 @@ fn run(rx: Receiver<Cmd>) {
         }
         if let Err(e) = sent.and_then(|()| c.pump()) {
             log!("OBS: connection closed ({e:#})");
-            for (_, tx) in c.waiting.drain(..) {
-                if let Some(tx) = tx {
+            for (_, after) in c.waiting.drain(..) {
+                if let After::Reply(tx) = after {
                     let _ = tx.send(Err(anyhow!("OBS closed the connection")));
                 }
             }
             conn = None;
-            set_flags(false, false);
+            *seen() = Seen::default();
         }
     }
 }
 
-fn set_flags(recording: bool, streaming: bool) {
-    RECORDING.store(recording, Ordering::Relaxed);
-    STREAMING.store(streaming, Ordering::Relaxed);
-}
+/// The news MisterHUB asks OBS for: everything but the kinds that come many times a second.
+/// General, Config, Scenes, Inputs, Transitions, Filters, Outputs, SceneItems and Ui.
+const NEWS: u32 = 0b100_1111_1111;
 
 /// The answer to the `authentication` part of a Hello. Without OBS's own salt and challenge
 /// there is nothing safe to answer, so that is an error rather than an empty salt.
@@ -383,7 +542,7 @@ fn connect_within(address: &str, within: Duration) -> anyhow::Result<Conn> {
     if hello["op"] != 0 {
         bail!("that isn't an OBS WebSocket server (version 5)");
     }
-    let mut identify = json!({ "rpcVersion": 1, "eventSubscriptions": 1 << 6 });
+    let mut identify = json!({ "rpcVersion": 1, "eventSubscriptions": NEWS });
     let asks = &hello["d"]["authentication"];
     if !asks.is_null() {
         let password = secrets::get(secrets::OBS)
@@ -413,18 +572,27 @@ fn connect_within(address: &str, within: Duration) -> anyhow::Result<Conn> {
         next_id: 0,
         waiting: Vec::new(),
     };
-    c.request("GetRecordStatus", Json::Null, None)?;
-    c.request("GetStreamStatus", Json::Null, None)?;
+    *seen() = Seen {
+        connected: true,
+        ..Seen::default()
+    };
+    for status in [
+        "GetRecordStatus",
+        "GetStreamStatus",
+        "GetVirtualCamStatus",
+        "GetReplayBufferStatus",
+        "GetCurrentProgramScene",
+        "GetStudioModeEnabled",
+        "GetCurrentPreviewScene",
+        "GetSceneTransitionList",
+    ] {
+        c.request(status, Json::Null, After::Status)?;
+    }
     Ok(c)
 }
 
 impl Conn {
-    fn request(
-        &mut self,
-        kind: &str,
-        data: Json,
-        reply: Option<Sender<anyhow::Result<Json>>>,
-    ) -> anyhow::Result<()> {
+    fn request(&mut self, kind: &str, data: Json, after: After) -> anyhow::Result<()> {
         self.next_id += 1;
         let id = format!("{kind}#{}", self.next_id);
         let mut d = json!({ "requestType": kind, "requestId": id });
@@ -433,65 +601,334 @@ impl Conn {
         }
         self.ws
             .send(Message::Text(json!({ "op": 6, "d": d }).to_string().into()))?;
-        self.waiting.push((id, reply));
+        self.waiting.push((id, after));
+        Ok(())
+    }
+
+    /// Do what a key asks for.
+    fn perform(&mut self, what: &ObsDo) -> anyhow::Result<()> {
+        match what {
+            ObsDo::Verb(ObsVerb::StudioMode) => {
+                self.request("GetStudioModeEnabled", Json::Null, After::Studio)
+            }
+            ObsDo::Source(s) => {
+                let on_air = seen().scene.clone();
+                let Some(scene) = s.scene.clone().or(on_air) else {
+                    let after = After::Do(what.clone());
+                    return self.request("GetCurrentProgramScene", Json::Null, after);
+                };
+                let then = s.show.map_or(Then::Flip, Then::Set);
+                self.item(scene, s.source.clone(), then)
+            }
+            ObsDo::Filter(f) => match f.on {
+                Some(on) => self.set_filter(&f.source, &f.filter, on),
+                None => self.filter(f.source.clone(), f.filter.clone(), true),
+            },
+            ObsDo::Transition(t) => {
+                self.request(
+                    "SetCurrentSceneTransition",
+                    json!({ "transitionName": t.transition }),
+                    After::Nothing,
+                )?;
+                let Some(ms) = t.duration else { return Ok(()) };
+                self.request(
+                    "SetCurrentSceneTransitionDuration",
+                    json!({ "transitionDuration": ms }),
+                    After::Nothing,
+                )
+            }
+            _ => match request_for(what) {
+                Some((kind, data)) => self.request(kind, data, After::Nothing),
+                None => Ok(()),
+            },
+        }
+    }
+
+    fn item(&mut self, scene: String, source: String, then: Then) -> anyhow::Result<()> {
+        self.request(
+            "GetSceneItemId",
+            json!({ "sceneName": scene, "sourceName": source }),
+            After::Item {
+                scene,
+                source,
+                then,
+            },
+        )
+    }
+
+    fn filter(&mut self, source: String, filter: String, flip: bool) -> anyhow::Result<()> {
+        self.request(
+            "GetSourceFilter",
+            json!({ "sourceName": source, "filterName": filter }),
+            After::Filter {
+                source,
+                filter,
+                flip,
+            },
+        )
+    }
+
+    fn set_item(&mut self, scene: &str, id: i64, show: bool) -> anyhow::Result<()> {
+        self.request(
+            "SetSceneItemEnabled",
+            json!({ "sceneName": scene, "sceneItemId": id, "sceneItemEnabled": show }),
+            After::Nothing,
+        )
+    }
+
+    fn set_filter(&mut self, source: &str, filter: &str, on: bool) -> anyhow::Result<()> {
+        self.request(
+            "SetSourceFilterEnabled",
+            json!({ "sourceName": source, "filterName": filter, "filterEnabled": on }),
+            After::Nothing,
+        )
+    }
+
+    /// Ask about the things keys show that aren't known yet.
+    fn look(&mut self) -> anyhow::Result<()> {
+        let wanted = std::mem::take(&mut seen().wanted);
+        for thing in wanted {
+            match thing {
+                Thing::Mute(name) => {
+                    let data = json!({ "inputName": name });
+                    self.request("GetInputMute", data, After::Mute(name))?;
+                }
+                Thing::Item { scene, source } => self.item(scene, source, Then::Look)?,
+                Thing::Filter { source, filter } => self.filter(source, filter, false)?,
+            }
+        }
         Ok(())
     }
 
     /// Read whatever OBS has sent.
     fn pump(&mut self) -> anyhow::Result<()> {
+        self.look()?;
         while let Some(m) = read_json(&mut self.ws)? {
             let d = &m["d"];
             match m["op"].as_u64() {
                 Some(5) => {
-                    let active = d["eventData"]["outputActive"].as_bool();
-                    match (d["eventType"].as_str(), active) {
-                        (Some("RecordStateChanged"), Some(a)) => {
-                            RECORDING.store(a, Ordering::Relaxed)
-                        }
-                        (Some("StreamStateChanged"), Some(a)) => {
-                            STREAMING.store(a, Ordering::Relaxed)
-                        }
-                        (Some("ExitStarted"), _) => bail!("OBS is quitting"),
-                        _ => {}
+                    let kind = d["eventType"].as_str().unwrap_or("");
+                    if kind == "ExitStarted" {
+                        bail!("OBS is quitting");
+                    }
+                    seen().news(kind, &d["eventData"]);
+                    if kind == "StudioModeStateChanged" {
+                        self.request("GetCurrentPreviewScene", Json::Null, After::Status)?;
                     }
                 }
-                Some(7) => self.answered(d),
+                Some(7) => self.answered(d)?,
                 _ => {}
             }
         }
         Ok(())
     }
 
-    fn answered(&mut self, d: &Json) {
+    fn answered(&mut self, d: &Json) -> anyhow::Result<()> {
         let id = d["requestId"].as_str().unwrap_or("");
         let Some(i) = self.waiting.iter().position(|(w, _)| w == id) else {
-            return;
+            return Ok(());
         };
-        let (_, reply) = self.waiting.remove(i);
-        let ok = d["requestStatus"]["result"].as_bool() == Some(true);
+        let (_, after) = self.waiting.remove(i);
         let kind = d["requestType"].as_str().unwrap_or("");
-        if ok {
-            let active = d["responseData"]["outputActive"].as_bool();
-            match (kind, active) {
-                ("GetRecordStatus", Some(a)) => RECORDING.store(a, Ordering::Relaxed),
-                ("GetStreamStatus", Some(a)) => STREAMING.store(a, Ordering::Relaxed),
+        let got = &d["responseData"];
+        if d["requestStatus"]["result"].as_bool() != Some(true) {
+            let comment = d["requestStatus"]["comment"]
+                .as_str()
+                .unwrap_or("it failed");
+            match after {
+                After::Reply(tx) => {
+                    let _ = tx.send(Err(anyhow!(comment.to_owned())));
+                }
+                a if a.matters() => log!("OBS {kind}: {comment}"),
+                // It isn't there (any more).
+                After::Mute(name) => {
+                    seen().on.remove(&Thing::Mute(name));
+                }
+                After::Item { scene, source, .. } | After::Shown { scene, source, .. } => {
+                    seen().on.remove(&Thing::Item { scene, source });
+                }
+                After::Filter { source, filter, .. } => {
+                    seen().on.remove(&Thing::Filter { source, filter });
+                }
                 _ => {}
             }
+            return Ok(());
         }
-        let comment = d["requestStatus"]["comment"]
-            .as_str()
-            .unwrap_or("it failed")
-            .to_owned();
-        match reply {
-            Some(tx) => {
-                let _ = tx.send(if ok {
-                    Ok(d["responseData"].clone())
-                } else {
-                    Err(anyhow!(comment))
-                });
+        match after {
+            After::Nothing => {}
+            After::Status => seen().status(kind, got),
+            After::Reply(tx) => {
+                let _ = tx.send(Ok(got.clone()));
             }
-            None if !ok => log!("OBS {kind}: {comment}"),
-            None => {}
+            After::Do(what) => {
+                let mut s = seen();
+                s.status(kind, got);
+                let known = s.scene.is_some();
+                drop(s);
+                if known {
+                    self.perform(&what)?;
+                }
+            }
+            After::Item {
+                scene,
+                source,
+                then,
+            } => {
+                let Some(id) = got["sceneItemId"].as_i64() else {
+                    return Ok(());
+                };
+                seen().items.insert((scene.clone(), id), source.clone());
+                if let Then::Set(show) = then {
+                    return self.set_item(&scene, id, show);
+                }
+                let data = json!({ "sceneName": scene, "sceneItemId": id });
+                let flip = matches!(then, Then::Flip);
+                self.request(
+                    "GetSceneItemEnabled",
+                    data,
+                    After::Shown {
+                        scene,
+                        source,
+                        id,
+                        flip,
+                    },
+                )?;
+            }
+            After::Shown {
+                scene,
+                source,
+                id,
+                flip,
+            } => {
+                let Some(on) = got["sceneItemEnabled"].as_bool() else {
+                    return Ok(());
+                };
+                if flip {
+                    self.set_item(&scene, id, !on)?;
+                } else {
+                    seen().on.insert(Thing::Item { scene, source }, on);
+                }
+            }
+            After::Filter {
+                source,
+                filter,
+                flip,
+            } => {
+                let Some(on) = got["filterEnabled"].as_bool() else {
+                    return Ok(());
+                };
+                if flip {
+                    self.set_filter(&source, &filter, !on)?;
+                } else {
+                    seen().on.insert(Thing::Filter { source, filter }, on);
+                }
+            }
+            After::Mute(name) => {
+                if let Some(on) = got["inputMuted"].as_bool() {
+                    seen().on.insert(Thing::Mute(name), on);
+                }
+            }
+            After::Studio => {
+                if let Some(on) = got["studioModeEnabled"].as_bool() {
+                    self.request(
+                        "SetStudioModeEnabled",
+                        json!({ "studioModeEnabled": !on }),
+                        After::Nothing,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Seen {
+    /// The answer to one of the questions asked on connecting.
+    fn status(&mut self, kind: &str, d: &Json) {
+        let active = d["outputActive"].as_bool() == Some(true);
+        let text = |k: &str| d[k].as_str().map(str::to_owned);
+        match kind {
+            "GetRecordStatus" => {
+                self.recording = active;
+                self.paused = d["outputPaused"].as_bool() == Some(true);
+            }
+            "GetStreamStatus" => self.streaming = active,
+            "GetVirtualCamStatus" => self.virtualcam = active,
+            "GetReplayBufferStatus" => self.replay_buffer = active,
+            "GetStudioModeEnabled" => {
+                self.studio_mode = d["studioModeEnabled"].as_bool() == Some(true);
+            }
+            // The second names are those of OBS 28 and 29.
+            "GetCurrentProgramScene" => {
+                self.scene = text("sceneName").or_else(|| text("currentProgramSceneName"));
+            }
+            "GetCurrentPreviewScene" => {
+                self.preview = text("sceneName").or_else(|| text("currentPreviewSceneName"));
+            }
+            "GetSceneTransitionList" => self.transition = text("currentSceneTransitionName"),
+            _ => {}
+        }
+    }
+
+    /// Something changed in OBS.
+    fn news(&mut self, kind: &str, d: &Json) {
+        let active = d["outputActive"].as_bool() == Some(true);
+        let text = |k: &str| d[k].as_str().map(str::to_owned);
+        match kind {
+            "RecordStateChanged" => {
+                // A paused recording isn't "active", but it's still a recording.
+                self.paused = d["outputState"] == "OBS_WEBSOCKET_OUTPUT_PAUSED";
+                self.recording = active || self.paused;
+            }
+            "StreamStateChanged" => self.streaming = active,
+            "VirtualcamStateChanged" => self.virtualcam = active,
+            "ReplayBufferStateChanged" => self.replay_buffer = active,
+            "StudioModeStateChanged" => {
+                self.studio_mode = d["studioModeEnabled"].as_bool() == Some(true);
+            }
+            "CurrentProgramSceneChanged" => self.scene = text("sceneName"),
+            "CurrentPreviewSceneChanged" => self.preview = text("sceneName"),
+            "CurrentSceneTransitionChanged" => self.transition = text("transitionName"),
+            "InputMuteStateChanged" => {
+                if let (Some(name), Some(on)) = (text("inputName"), d["inputMuted"].as_bool()) {
+                    self.on.insert(Thing::Mute(name), on);
+                }
+            }
+            "SourceFilterEnableStateChanged" => {
+                if let (Some(source), Some(filter), Some(on)) = (
+                    text("sourceName"),
+                    text("filterName"),
+                    d["filterEnabled"].as_bool(),
+                ) {
+                    self.on.insert(Thing::Filter { source, filter }, on);
+                }
+            }
+            "SceneItemEnableStateChanged" => {
+                if let (Some(scene), Some(id), Some(on)) = (
+                    text("sceneName"),
+                    d["sceneItemId"].as_i64(),
+                    d["sceneItemEnabled"].as_bool(),
+                ) && let Some(source) = self.items.get(&(scene.clone(), id)).cloned()
+                {
+                    self.on.insert(Thing::Item { scene, source }, on);
+                }
+            }
+            "SceneNameChanged" => {
+                if self.scene == text("oldSceneName") {
+                    self.scene = text("sceneName");
+                }
+                self.forget();
+            }
+            "SceneItemCreated"
+            | "SceneItemRemoved"
+            | "InputCreated"
+            | "InputRemoved"
+            | "InputNameChanged"
+            | "SourceFilterCreated"
+            | "SourceFilterRemoved"
+            | "SourceFilterNameChanged"
+            | "CurrentSceneCollectionChanged" => self.forget(),
+            _ => {}
         }
     }
 }
@@ -590,8 +1027,167 @@ mod tests {
         let mut c = connect_within(&format!("ws://{at}"), Duration::from_millis(300)).unwrap();
         std::thread::sleep(Duration::from_millis(600));
         c.pump().unwrap();
-        c.request("ToggleRecord", Json::Null, None).unwrap();
+        c.request("ToggleRecord", Json::Null, After::Nothing)
+            .unwrap();
         c.pump().unwrap();
+    }
+
+    /// A stand-in for OBS with one webcam: answers what MisterHUB asks and tells its news.
+    fn fake_obs(s: TcpStream) {
+        let mut ws = tungstenite::accept(s).unwrap();
+        let say = |ws: &mut WebSocket<TcpStream>, op: u8, d: Json| {
+            ws.send(Message::text(json!({ "op": op, "d": d }).to_string()))
+                .unwrap();
+        };
+        say(&mut ws, 0, json!({}));
+        let (mut shown, mut blur, mut muted, mut studio) = (true, false, false, false);
+        let mut scene = "Desk".to_owned();
+        while let Ok(m) = ws.read() {
+            let Ok(text) = m.to_text() else { continue };
+            let Ok(m) = serde_json::from_str::<Json>(text) else {
+                continue;
+            };
+            if m["op"] == 1 {
+                assert_eq!(m["d"]["eventSubscriptions"], NEWS);
+                say(&mut ws, 2, json!({}));
+                continue;
+            }
+            let (kind, q) = (
+                m["d"]["requestType"].as_str().unwrap().to_owned(),
+                &m["d"]["requestData"],
+            );
+            let cam = q["sourceName"] == "Webcam";
+            let mut news = None;
+            let got = match kind.as_str() {
+                "GetCurrentProgramScene" => Some(json!({ "sceneName": scene })),
+                "GetSceneItemId" if cam && q["sceneName"] == "Desk" => {
+                    Some(json!({ "sceneItemId": 7 }))
+                }
+                "GetSceneItemEnabled" if q["sceneItemId"] == 7 => {
+                    Some(json!({ "sceneItemEnabled": shown }))
+                }
+                "SetSceneItemEnabled" if q["sceneItemId"] == 7 => {
+                    shown = q["sceneItemEnabled"].as_bool().unwrap();
+                    news = Some(("SceneItemEnableStateChanged", q.clone()));
+                    Some(json!({}))
+                }
+                "GetSourceFilter" if cam && q["filterName"] == "Blur" => {
+                    Some(json!({ "filterEnabled": blur }))
+                }
+                "SetSourceFilterEnabled" if cam => {
+                    blur = q["filterEnabled"].as_bool().unwrap();
+                    news = Some(("SourceFilterEnableStateChanged", q.clone()));
+                    Some(json!({}))
+                }
+                "GetInputMute" => Some(json!({ "inputMuted": muted })),
+                "ToggleInputMute" => {
+                    muted = !muted;
+                    news = Some((
+                        "InputMuteStateChanged",
+                        json!({ "inputName": q["inputName"], "inputMuted": muted }),
+                    ));
+                    Some(json!({ "inputMuted": muted }))
+                }
+                "GetStudioModeEnabled" => Some(json!({ "studioModeEnabled": studio })),
+                "SetStudioModeEnabled" => {
+                    studio = q["studioModeEnabled"].as_bool().unwrap();
+                    news = Some(("StudioModeStateChanged", q.clone()));
+                    Some(json!({}))
+                }
+                "SetCurrentProgramScene" => {
+                    scene = q["sceneName"].as_str().unwrap().to_owned();
+                    news = Some(("CurrentProgramSceneChanged", q.clone()));
+                    Some(json!({}))
+                }
+                "ToggleRecordPause" => {
+                    news = Some((
+                        "RecordStateChanged",
+                        json!({ "outputActive": false, "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED" }),
+                    ));
+                    Some(json!({}))
+                }
+                _ => None,
+            };
+            let status = json!({ "result": got.is_some(), "code": 100 });
+            let id = &m["d"]["requestId"];
+            say(
+                &mut ws,
+                7,
+                json!({ "requestType": kind, "requestId": id, "requestStatus": status, "responseData": got }),
+            );
+            if let Some((kind, data)) = news {
+                say(&mut ws, 5, json!({ "eventType": kind, "eventData": data }));
+            }
+        }
+    }
+
+    /// The only test that looks at what's on in OBS, which is kept in one place.
+    #[test]
+    fn keys_change_and_follow_what_is_on() {
+        let act = |t: &str| -> ObsDo {
+            toml::from_str::<toml::Table>(&format!("v = {t}")).unwrap()["v"]
+                .clone()
+                .try_into()
+                .unwrap()
+        };
+        let at = server(fake_obs);
+        let mut c = connect_within(&format!("ws://{at}"), Duration::from_secs(5)).unwrap();
+        let until = |c: &mut Conn, what: &ObsDo, want: bool| {
+            let from = Instant::now();
+            while on(what) != want {
+                assert!(from.elapsed() < Duration::from_secs(5), "{what:?}: {want}");
+                c.pump().unwrap();
+            }
+        };
+        let desk = act(r#"{ scene = "Desk" }"#);
+        let game = act(r#"{ scene = "Game" }"#);
+        until(&mut c, &desk, true);
+        assert!(!on(&game));
+
+        // Asked about, as nothing has changed yet; then followed as it's flipped.
+        let cam = act(r#"{ source = "Webcam" }"#);
+        let hide = act(r#"{ source = "Webcam", scene = "Desk", show = false }"#);
+        until(&mut c, &cam, true);
+        for shown in [false, true] {
+            c.perform(&cam).unwrap();
+            until(&mut c, &cam, shown);
+            assert_eq!(on(&hide), !shown);
+        }
+        c.perform(&hide).unwrap();
+        until(&mut c, &hide, true);
+        assert!(!on(&cam));
+
+        let blur = act(r#"{ filter = "Blur", source = "Webcam" }"#);
+        assert!(matches!(blur, ObsDo::Filter(_)));
+        c.perform(&blur).unwrap();
+        until(&mut c, &blur, true);
+        c.perform(&blur).unwrap();
+        until(&mut c, &blur, false);
+
+        let mute = act(r#"{ mute = "Mic/Aux" }"#);
+        c.perform(&mute).unwrap();
+        until(&mut c, &mute, true);
+        let studio = act(r#""studio_mode""#);
+        c.perform(&studio).unwrap();
+        until(&mut c, &studio, true);
+
+        // A paused recording is still one.
+        let pause = act(r#""pause""#);
+        c.perform(&pause).unwrap();
+        until(&mut c, &pause, true);
+        assert!(recording());
+
+        // In another scene, a source that isn't there.
+        c.perform(&game).unwrap();
+        until(&mut c, &game, true);
+        assert!(!on(&desk));
+        assert!(!on(&cam));
+        // Renaming things asks about them again.
+        seen().news("InputNameChanged", &json!({}));
+        assert!(on(&mute));
+        assert_eq!(seen().wanted, [Thing::Mute("Mic/Aux".into())]);
+        *seen() = Seen::default();
+        assert!(!on(&mute));
     }
 
     #[test]
@@ -648,9 +1244,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             request_for(&scene),
-            ("SetCurrentProgramScene", json!({ "sceneName": "Gaming" }))
+            Some(("SetCurrentProgramScene", json!({ "sceneName": "Gaming" })))
         );
         let rec: ObsDo = toml::Value::String("record".into()).try_into().unwrap();
-        assert_eq!(request_for(&rec).0, "ToggleRecord");
+        assert_eq!(request_for(&rec).unwrap().0, "ToggleRecord");
     }
 }

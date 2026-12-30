@@ -99,8 +99,8 @@ pub struct Face<'a> {
     pub position: Option<LabelPosition>,
     /// The label's size in pixels, smaller only when it wouldn't fit.
     pub size: Option<u8>,
-    /// A green dot in the corner: the key's app is open.
-    pub dot: bool,
+    /// A dot in the corner.
+    pub dot: Option<Dot>,
 }
 
 /// What draws a key's icon.
@@ -130,7 +130,7 @@ impl Face<'_> {
             label: None,
             position: None,
             size: None,
-            dot: false,
+            dot: None,
         }
     }
 }
@@ -386,8 +386,8 @@ impl Renderer {
             darken(&mut img, y0 as u32, y1 as u32);
             self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, f.fg);
         }
-        if f.dot {
-            draw_dot(&mut img);
+        if let Some(dot) = f.dot {
+            draw_dot(&mut img, dot);
         }
         img
     }
@@ -774,10 +774,21 @@ fn darken(img: &mut RgbImage, y0: u32, y1: u32) {
     }
 }
 
-/// Draw `ch` from `font` centred on `centre`, its larger side `size` pixels, in `color`.
-/// A green dot in the top right corner, ringed in black so it shows on any picture.
-fn draw_dot(img: &mut RgbImage) {
-    const GREEN: [f32; 3] = [52.0, 211.0, 96.0];
+/// The mark in a key's corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dot {
+    /// The key's app is open, or what it does is on.
+    Green,
+    /// The audience sees or hears it: on air, recording, muted.
+    Red,
+}
+
+/// A dot in the top right corner, ringed in black so it shows on any picture.
+fn draw_dot(img: &mut RgbImage, dot: Dot) {
+    let fill: [f32; 3] = match dot {
+        Dot::Green => [52.0, 211.0, 96.0],
+        Dot::Red => [255.0, 59.0, 48.0],
+    };
     let (w, h) = (img.width() as f32, img.height() as f32);
     let r = w.min(h) * 0.075;
     let ring = r * 1.45;
@@ -790,14 +801,15 @@ fn draw_dot(img: &mut RgbImage) {
             let outer = (ring - d + 0.5).clamp(0.0, 1.0);
             let inner = (r - d + 0.5).clamp(0.0, 1.0);
             let px = img.get_pixel_mut(x, y);
-            for (c, green) in px.0.iter_mut().zip(GREEN) {
+            for (c, fill) in px.0.iter_mut().zip(fill) {
                 let under = f32::from(*c) * (1.0 - outer);
-                *c = (under * (1.0 - inner) + green * inner).round() as u8;
+                *c = (under * (1.0 - inner) + fill * inner).round() as u8;
             }
         }
     }
 }
 
+/// Draw `ch` from `font` centred on `centre`, its larger side `size` pixels, in `color`.
 fn draw_icon(
     img: &mut RgbImage,
     font: &FontVec,
@@ -947,7 +959,8 @@ mod tests {
                 },
             )
         };
-        let (with, without) = (key(true), key(false));
+        let (with, without) = (key(Some(Dot::Green)), key(None));
+        assert_ne!(with, key(Some(Dot::Red)));
         if let Some(to) = std::env::var_os("MISTERHUB_DOT") {
             with.save(to).unwrap();
         }

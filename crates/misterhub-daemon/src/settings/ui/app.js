@@ -543,8 +543,19 @@ const SOUND_AGAIN = [['stop', 'Stops it'], ['restart', 'Starts it over'], ['over
 const OBS_DO = [
   ['record', 'Start or stop recording'], ['stream', 'Start or stop streaming'], ['pause', 'Pause or resume recording'],
   ['replay', 'Save the replay buffer'], ['virtualcam', 'Start or stop the virtual camera'],
-  ['scene', 'Switch scene'], ['mute', 'Mute or unmute a source'],
+  ['scene', 'Switch scene'], ['mute', 'Mute or unmute a source'], ['source', 'Show or hide a source'],
+  ['filter', 'Turn a filter on or off'], ['transition_to', 'Choose the transition'], ['replay_buffer', 'Start or stop the replay buffer'],
+  ['studio_mode', 'Studio mode on or off'], ['preview', 'Studio mode: preview a scene'], ['transition', 'Studio mode: put the preview on air'],
 ];
+/** Which of those an action is, and what each starts out as. */
+function obsKind(v) {
+  if (typeof v !== 'object') return v;
+  return ['filter', 'source', 'scene', 'mute', 'preview'].find((k) => v[k] !== undefined) || 'transition_to';
+}
+const OBS_NEW = {
+  scene: { scene: '' }, mute: { mute: '' }, source: { source: '' }, filter: { filter: '', source: '' },
+  transition_to: { transition: '' }, preview: { preview: '' },
+};
 /** Home Assistant services most keys want. */
 const HA_SERVICES = ['light.toggle', 'light.turn_on', 'light.turn_off', 'switch.toggle', 'scene.turn_on', 'script.turn_on',
   'input_boolean.toggle', 'fan.toggle', 'cover.toggle', 'media_player.media_play_pause', 'media_player.volume_up', 'media_player.volume_down'];
@@ -1196,8 +1207,21 @@ function describeAction(a) {
   if (a.timer !== undefined) return a.timer === 'stop' ? 'Stop the timer' : `Timer ${a.timer} min`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
   if (a.obs !== undefined) {
-    if (typeof a.obs === 'string') return { record: 'Record', stream: 'Stream', pause: 'Pause recording', replay: 'Save replay', virtualcam: 'Virtual camera' }[a.obs] || 'OBS';
-    return a.obs.scene !== undefined ? `Scene ${a.obs.scene}` : `Mute ${a.obs.mute}`;
+    const v = a.obs;
+    if (typeof v === 'string') {
+      return {
+        record: 'Record', stream: 'Stream', pause: 'Pause recording', replay: 'Save replay', virtualcam: 'Virtual camera',
+        replay_buffer: 'Replay buffer', studio_mode: 'Studio mode', transition: 'Put the preview on air',
+      }[v] || 'OBS';
+    }
+    switch (obsKind(v)) {
+      case 'filter': return `Filter ${v.filter}`;
+      case 'source': return v.show === true ? `Show ${v.source}` : v.show === false ? `Hide ${v.source}` : `Show or hide ${v.source}`;
+      case 'scene': return `Scene ${v.scene}`;
+      case 'preview': return `Preview ${v.preview}`;
+      case 'mute': return `Mute ${v.mute}`;
+      default: return `Transition ${v.transition}`;
+    }
   }
   if (a.home_assistant) {
     const c = a.home_assistant;
@@ -1335,6 +1359,20 @@ function libraryGroups() {
     { name: 'Rainbow lights', icon: 'light', label: 'Rainbow', action: { lighting: { effect: 'rainbow' } } },
     { name: 'Back to the profile’s lighting', icon: 'undo', label: 'Lights', action: { lighting: 'profile' } },
   ]]);
+  if (S.doc.obs) {
+    groups.push(['OBS Studio', [
+      { name: 'Record', icon: 'record', label: 'Record', action: { obs: 'record' } },
+      { name: 'Stream', icon: 'tabler:broadcast', label: 'Stream', action: { obs: 'stream' } },
+      ...(S.obsLists?.scenes || []).map((scene) => ({ name: `Scene ${scene}`, icon: 'tabler:slideshow', label: scene, action: { obs: { scene } } })),
+      { name: 'Switch scene', icon: 'tabler:slideshow', label: 'Scene', action: { obs: { scene: '' } } },
+      { name: 'Show or hide a source', icon: 'tabler:eye', label: 'Source', action: { obs: { source: '' } } },
+      { name: 'Turn a filter on or off', icon: 'tabler:filter', label: 'Filter', action: { obs: { filter: '', source: '' } } },
+      { name: 'Mute or unmute a source', icon: 'mute', label: 'Mute', action: { obs: { mute: '' } } },
+      { name: 'Save the replay buffer', icon: 'save', label: 'Replay', action: { obs: 'replay' } },
+      { name: 'Virtual camera', icon: 'video', label: 'Camera', action: { obs: 'virtualcam' } },
+      { name: 'Put the preview on air', icon: 'forward', label: 'On air', action: { obs: 'transition' } },
+    ]]);
+  }
   groups.push(['Pages', [
     { name: 'Next page', icon: 'forward', label: 'More', action: { page: 'next' } },
     { name: 'Previous page', icon: 'back', label: 'Back', action: { page: 'previous' } },
@@ -2532,19 +2570,44 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     hint('Pressed in this app even while you’re in another: MisterHUB brings its window forward for a moment, presses the keys, and puts your window back. Name the program as in a profile’s apps (zoom, ms-teams).'));
   } else if (t === 'obs') {
     const v = a.obs;
-    const kind = typeof v === 'string' ? v : v?.scene !== undefined ? 'scene' : 'mute';
+    const kind = obsKind(v);
+    const store = (patch, structural = false) => {
+      const next = { ...v, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      set({ obs: next }, structural, structural ? null : tag);
+    };
+    /** A name of something in OBS, with those there are as suggestions. */
+    const name = (key, label, placeholder, list, { optional = false, then = false } = {}) => h('div', { class: 'field' }, h('input', {
+      type: 'text', value: v[key] || '', list: `obs-${key}-list`, placeholder, spellcheck: 'false', 'aria-label': label,
+      oninput: (e) => store({ [key]: e.target.value || (optional ? undefined : '') }),
+      // The next field's suggestions depend on this one.
+      onchange: () => { if (then) renderPanel(); },
+    }), h('datalist', { id: `obs-${key}-list` }, (list || []).map((n) => h('option', { value: n }))));
+    const L = S.obsLists || {};
     kids.push(h('div', { class: 'field' }, h('select', {
-      'aria-label': 'What OBS does',
-      onchange: (e) => { const k = e.target.value; set({ obs: k === 'scene' ? { scene: '' } : k === 'mute' ? { mute: '' } : k }, true); },
+      'aria-label': 'What OBS does', onchange: (e) => set({ obs: OBS_NEW[e.target.value] || e.target.value }, true),
     }, OBS_DO.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
-    if (kind === 'scene' || kind === 'mute') {
-      const list = kind === 'scene' ? 'scenes' : 'inputs';
-      kids.push(h('div', { class: 'field' }, h('input', {
-        type: 'text', value: v[kind] || '', list: `obs-${list}`, placeholder: kind === 'scene' ? 'Scene name' : 'Mic/Aux', spellcheck: 'false',
-        'aria-label': kind === 'scene' ? 'Scene' : 'Source',
-        oninput: (e) => set({ obs: { [kind]: e.target.value } }, false, tag),
-      }), h('datalist', { id: `obs-${list}` }, (S.obsLists?.[list] || []).map((n) => h('option', { value: n })))));
-      loadObsLists();
+    if (typeof v === 'object') loadObsLists();
+    if (kind === 'scene' || kind === 'preview') kids.push(name(kind, 'Scene', 'Scene name', L.scenes));
+    if (kind === 'mute') kids.push(name('mute', 'Source', 'Mic/Aux', L.inputs));
+    if (kind === 'source') {
+      kids.push(name('scene', 'Scene', 'The scene on air', L.scenes, { optional: true, then: true }),
+        name('source', 'Source', 'Source name', v.scene ? obsInside({ scene: v.scene }) : L.inputs));
+    }
+    if (kind === 'filter') {
+      kids.push(name('source', 'Source', 'Source name', [...(L.inputs || []), ...(L.scenes || [])], { then: true }),
+        name('filter', 'Filter', 'Filter name', v.source ? obsInside({ source: v.source }) : []));
+    }
+    if (kind === 'source' || kind === 'filter') {
+      const [key, on, off] = kind === 'source' ? ['show', 'Show', 'Hide'] : ['on', 'On', 'Off'];
+      kids.push(h('div', { class: 'field' }, seg([['flip', 'Switch'], ['yes', on], ['no', off]], v[key] === undefined ? 'flip' : v[key] ? 'yes' : 'no',
+        (x) => store({ [key]: x === 'flip' ? undefined : x === 'yes' }, true))));
+    }
+    if (kind === 'transition_to') {
+      kids.push(name('transition', 'Transition', 'Transition name', L.transitions), field('Duration (ms)', h('input', {
+        type: 'number', min: 50, max: 20000, step: 50, value: v.duration ?? '', placeholder: 'As it is', 'aria-label': 'Duration in milliseconds',
+        onchange: (e) => { const n = Math.round(Number(e.target.value)); store({ duration: n > 0 ? Math.max(50, Math.min(20000, n)) : undefined }, true); },
+      })));
     }
     kids.push(hint(S.doc.obs ? 'Sent to OBS through its WebSocket server.' : 'Turn OBS on under Settings › Connections first.', !S.doc.obs));
   } else if (t === 'home_assistant') {
@@ -3207,7 +3270,7 @@ function keyPanel(i) {
   const action = k.plugin ? plugin : section('When pressed', actionEditor({
     caption: null, tag: `key${i}:action`,
     get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => setOrDel(kk, 'action', a), s, t),
-  }), live ? null : appKeyFields(k, edit));
+  }), live ? null : markFields(k, edit));
   return [
     head, note, look, action,
     moreOptions([
@@ -3395,8 +3458,15 @@ function appIconField(k, edit) {
       h('button', { class: 'icon-btn', title: 'Don’t use the app’s icon', 'aria-label': 'Don’t use the app’s icon', onclick: () => edit((kk) => { delete kk.app_icon; }) }, icon('x'))));
 }
 
-/** For a key that shows an app: whether it marks the app as open, and closes it when held. */
-function appKeyFields(k, edit) {
+/** For a key that shows an app: whether it marks the app as open, and closes it when held.
+ * For one that does something in OBS: whether it marks that as on. */
+function markFields(k, edit) {
+  const obs = k.action?.obs;
+  if (obs !== undefined && !k.running) {
+    if (['replay', 'transition'].includes(obs) || k.looks?.length || k.toggle) return null;
+    return field('Dot while it’s on', seg([['yes', 'Yes'], ['no', 'No']], k.dot === false ? 'no' : 'yes', (v) => edit((kk) => setOrDel(kk, 'dot', v === 'no' ? false : undefined))),
+      hint('In the corner of the key, on the hub: red for what’s on air, recording or muted, green for the rest.'));
+  }
   const name = k.app_icon ? appName(k.app_icon) : k.running;
   if (!name) return null;
   const closes = k.hold?.close !== undefined;
@@ -3547,7 +3617,7 @@ async function pickIcon(current) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot'];
 
 /** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
 function keyCopy(k) {
@@ -4233,8 +4303,21 @@ function generalPanel() {
 function loadObsLists(force = false) {
   if (!S.doc.obs || (S.obsAsked && !force)) return;
   S.obsAsked = true;
+  S.obsIn = {};
   saveWaiting().then(() => MH.call('obsLists', { address: S.doc.obs.address || '' }))
-    .then((r) => { S.obsLists = r; renderPanel(); }).catch((e) => { if (force) toast(`OBS: ${e}`); });
+    .then((r) => { S.obsLists = r; renderPanel(); renderLibrary(); }).catch((e) => { if (force) toast(`OBS: ${e}`); });
+}
+/** The names of what's in a scene, or of a source's filters: none until OBS has answered. */
+function obsInside(what) {
+  if (!S.doc.obs) return [];
+  const key = JSON.stringify(what);
+  S.obsIn ||= {};
+  if (!S.obsIn[key]) {
+    S.obsIn[key] = [];
+    MH.call('obsInside', { address: S.doc.obs.address || '', ...what })
+      .then((names) => { S.obsIn[key] = names || []; if (!busy()) renderPanel(); }).catch(() => { delete S.obsIn[key]; });
+  }
+  return S.obsIn[key];
 }
 function loadHaEntities(force = false) {
   if (!S.doc.home_assistant?.url || (S.haAsked && !force)) return;
@@ -4299,7 +4382,7 @@ function connectionsPanel() {
       obsKids.push(hint('This address isn’t on your home network and isn’t wss://, so the password would cross the internet unencrypted. OBS doesn’t encrypt by itself: reach it through a TLS proxy and use wss://.', true));
     }
   }
-  obsKids.push(hint('In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes and mute sources, and look different while OBS records or streams.'));
+  obsKids.push(hint('In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes, show sources and mute them, and have a dot while what they do is on.'));
 
   const ha = S.doc.home_assistant;
   const [haToken, haInput] = secretField('Access token', 'home_assistant', 'A long-lived access token');

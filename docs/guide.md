@@ -126,7 +126,16 @@ from a terminal, it prints its log there too.
 - OBS Studio (28 or later, with Tools › WebSocket Server Settings › Enable WebSocket server):
   `{ obs = "record" }` starts or stops recording; also `"stream"`, `"pause"` (the recording),
   `"replay"` (saves the replay buffer) and `"virtualcam"`; `{ obs = { scene = "Gaming" } }`
-  switches scene and `{ obs = { mute = "Mic/Aux" } }` mutes or unmutes a source. `[obs]` in
+  switches scene and `{ obs = { mute = "Mic/Aux" } }` mutes or unmutes a source.
+  `{ obs = { source = "Webcam", scene = "Desk" } }` shows or hides a source (in the scene on air
+  without a `scene`; `show = true` or `false` always does the one), and `{ obs = { filter =
+  "Blur", source = "Webcam" } }` turns a filter on or off (`on = true` or `false`).
+  `{ obs = { transition = "Fade", duration = 300 } }` picks the transition from then on.
+  `"replay_buffer"` starts or stops that, `"studio_mode"` turns studio mode on or off,
+  `{ obs = { preview = "Desk" } }` picks its preview and `"transition"` puts that on air.
+  A key for OBS has a dot in its corner while what it does is on: red for the scene on air,
+  recording, streaming and a muted source, green for the rest. `dot = false` leaves it out, and
+  a key with looks or a second state of its own shows those instead. `[obs]` in
   the config turns it on (`address = "ws://127.0.0.1:4455"` is the usual one), and key looks
   can use `when = "obs_recording"` or `"obs_streaming"`.
 - Home Assistant: `{ home_assistant = { service = "light.toggle", entity = "light.desk" } }`
