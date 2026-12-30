@@ -31,7 +31,7 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   review before it's added), and import from Cooler Master's MasterHUB and from Stream Deck
   profiles.
 - **Faders** that set the master, app or mic volume, monitor or hub brightness, a MIDI
-  controller, an OBS source's volume or a Home Assistant light.
+  controller, an OBS or Streamlabs source's volume or a Home Assistant light.
 - **Lighting** for the base, knobs and faders, per profile. Status lights show a muted mic,
   a camera in use or a running timer.
 - **Connections:** OBS Studio (scenes, sources, filters, transitions, recording, streaming, replay
@@ -42,7 +42,8 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   shortcuts and more) that go on with one click.
 - **A menu on the dial:** turn to choose, press to run.
 - **On screen and on your phone:** the keys, dial, knobs and faders in a small window on the
-  computer, or on a phone or tablet on your network, with or without a hub.
+  computer, or on a phone or tablet on your network, with or without a hub
+  ([more below](#on-your-screen-and-your-phone)).
 - **Stream Deck plugins** on keys, the dial and the knobs, inside multi-step actions, and with
   the profiles they come with.
 - **Behaves well:** a screensaver, dark when the PC sleeps or the monitors turn off, the hub
@@ -51,7 +52,29 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 - **Languages:** English, Spanish, French, German, Japanese and Simplified Chinese.
 - **Scripts and AI assistants:** a local HTTP API and an MCP server (off until you turn it on).
 
-![Settings in the light theme: lighting](docs/screenshots/settings-light.png)
+| Ideas: a set of keys in one click | A menu on the dial |
+|---|---|
+| ![The Ideas dialog, with sets for music, focus time, the PC's readings and lights](docs/screenshots/ideas.png) | ![Settings with the dial selected and a menu on it](docs/screenshots/dial-menu.png) |
+
+![Settings: effects, colours and brightness for the lights](docs/screenshots/lighting.png)
+
+## On your screen and your phone
+
+<p>
+  <img src="docs/screenshots/on-screen.png" width="64%" alt="The hub in a window on the computer: keys, dial and knobs">
+  <img src="docs/screenshots/phone.png" width="31%" alt="The same hub on a phone's screen">
+</p>
+
+- **On the computer:** pick **Show the hub on screen** in the tray menu. The window stays on top
+  and leaves the keyboard with the app you're in, so shortcut keys still reach it.
+- **On a phone or tablet:** in Settings › Phone & Screen, turn **Phones and tablets** on, pick
+  **Link a phone** and scan the code. There's no app to install.
+
+Phones are off until you turn them on. Each one has a key of its own that you can take back in
+Settings, and what's shown and pressed is encrypted. The page itself loads without encryption,
+so use it on a network you trust, never on public Wi-Fi. If a phone can't reach MisterHUB, check
+that Windows has your home network set to **Private** and that MisterHUB is allowed on private
+networks. The [guide](docs/guide.md#the-hub-on-screen-and-on-phones) has the details.
 
 ## Getting started
 
