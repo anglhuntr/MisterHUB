@@ -419,7 +419,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 /* ---------- the board of modules ---------- */
 /* The board is drawn at --s of its size. What's written on it gets bigger as that gets smaller,
    as far as there's room, so it can still be read. (What's on the keys is the hub's own.) */
-.board { --name-size: clamp(12.5px, 10.5px / var(--s, 1), 18px); --small-size: clamp(11px, 10px / var(--s, 1), 17px); position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
+.board { --small-size: clamp(11px, 10px / var(--s, 1), 17px); position: absolute; left: 50%; top: 50%; width: 820px; height: 608px; transform-origin: center; }
 /* The light under the hub, on what it stands on. */
 .pool { position: absolute; border-radius: 40px; filter: blur(38px); transform: translateY(16px); opacity: 0.6; pointer-events: none; }
 .pool .lit { inset: -14px; border-radius: 40px; }
@@ -430,7 +430,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
   box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 40px 60px -14px rgba(0, 0, 0, 0.75);
 }
 .card.plate::before { content: none; }
-.card.plate .card-foot { background: none; border: 0; padding: 0 24px 12px; height: 50px; margin-top: -12px; }
+.card.plate .card-foot { position: relative; background: none; border: 0; padding: 0 24px 12px; height: 50px; margin-top: -12px; }
 .lit.edge {
   inset: 5px; border-radius: 19px; padding: 4px;
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
@@ -493,7 +493,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
   transform: rotate(calc(var(--unturn, 0deg) - var(--upright, 0deg)));
 }
 .card-turn .knob-name { transform: rotate(var(--unturn, 0deg)); }
-.card-turn.sideways .wheel { top: 12px; bottom: 12px; }
+.card-turn.sideways .wheel { top: 28px; bottom: 28px; }
 .card-turn.sideways .wheel span { top: 50%; transform: translate(-50%, -50%) rotate(var(--unturn, 0deg)); padding: 1px 8px; border-radius: 8px; background: rgba(10, 10, 12, 0.8); }
 /* A module: a glossy black rim round a matte, sunken face. */
 .card {
@@ -510,25 +510,20 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 /* Not plugged in: dimmed, but solid, so the light under the hub doesn't show through. */
 .card.away { filter: brightness(0.6) saturate(0.75); }
 .card-body { flex: 1; position: relative; }
+/* The way into a module's settings is in its top corner, over its picture, so what's on it can be
+   in the very middle, as on the real one. The base's are under its modules. */
 .card-foot {
-  height: 38px; flex: none; position: relative; display: flex; align-items: center; gap: 8px; padding: 0 13px 5px 18px;
-  color: #d2d2da; font-size: var(--name-size); font-weight: 600;
+  position: absolute; z-index: 2; right: 0; top: 0; height: 38px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 4px 11px 0 0;
 }
-.card-foot .name { flex: 1; }
-/* A module's own settings: a button that reads as one against the dark card. */
+/* A module's own settings: an icon that reads as a button against the dark card. */
 .card-foot .foot-btn {
-  display: inline-flex; align-items: center; gap: 6px; height: clamp(28px, 24px / var(--s, 1), 36px); padding: 0 10px 0 8px; flex: none;
-  border-radius: 7px; cursor: pointer; color: #f0f0f4; font: 600 var(--name-size)/1 var(--font);
+  --size: clamp(28px, 24px / var(--s, 1), 36px); display: grid; place-items: center; width: var(--size); height: var(--size); padding: 0; flex: none;
+  border-radius: 7px; cursor: pointer; color: #f0f0f4;
   background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14);
 }
-.card-foot .foot-btn svg { width: 15px; height: 15px; }
-.card-foot.tight .foot-btn span { display: none; }
+.card-foot .foot-btn svg { width: 60%; height: 60%; }
 .card-foot .foot-btn:hover { background: rgba(255, 255, 255, 0.2); color: #fff; }
 .card-foot .foot-btn.on { color: #111; background: #fff; border-color: #fff; }
-.card-foot .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
-.dot.on { background: var(--good); box-shadow: 0 0 8px rgba(47, 212, 154, 0.7); }
-.away-note { color: var(--text-3); font-weight: 500; }
 
 .hit { cursor: pointer; }
 /* What's selected: a white line, with black inside it to keep it off a light key. */
@@ -542,7 +537,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 
 /* keypad */
 .keypad-screen {
-  position: absolute; inset: 14px 16px 10px;
+  position: absolute; inset: 44px 16px;
   border-radius: 10px; background: transparent center / cover no-repeat;
   display: grid; grid-template: repeat(3, 88px) / repeat(5, 88px);
   gap: 13px 10px; place-content: center;
@@ -632,7 +627,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 /* roller */
 /* Two ribbed rollers lying in a trough. */
 .wheel {
-  position: absolute; top: 18px; bottom: 30px; border-radius: 6px; cursor: pointer;
+  position: absolute; top: 38px; bottom: 38px; border-radius: 6px; cursor: pointer;
   background:
     linear-gradient(90deg, rgba(0, 0, 0, 0.75), transparent 4%, transparent 96%, rgba(0, 0, 0, 0.75)),
     linear-gradient(180deg, rgb(16, 16, 20) 0.0%, rgb(13, 13, 17) 0.3%, #060607 0.3% 0.9%,
@@ -669,9 +664,9 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
   box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 6px 10px rgba(0, 0, 0, 0.7);
 }
 /* sliders: each a column with its track and name */
-.fader { position: absolute; top: 8px; bottom: 6px; width: 80px; border-radius: 10px; cursor: pointer; }
+.fader { position: absolute; top: 36px; bottom: 14px; width: 80px; border-radius: 10px; cursor: pointer; }
 .fader:hover { background: rgba(255, 255, 255, 0.03); }
-.fader .track { left: 36px; top: 12px; bottom: 30px; }
+.fader .track { left: 36px; top: 10px; bottom: 32px; }
 .fader-name { position: absolute; left: 0; right: 0; bottom: 4px; text-align: center; font-size: var(--small-size); color: #c2c2cc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-turn .fader-name { transform: rotate(var(--unturn, 0deg)); }
 .fader.moved .track b { box-shadow: 0 0 0 2px #fff, 0 6px 10px rgba(0, 0, 0, 0.7); }

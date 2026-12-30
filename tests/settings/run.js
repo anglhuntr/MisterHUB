@@ -305,6 +305,37 @@ const TESTS = {
     });
   },
 
+  async 'what’s on a module is in the middle of it, clear of its button'(page) {
+    for (const how of ['', 'turn=vertical', 'faders', 'mods=base']) {
+      await page.open(how);
+      await page.run(async () => {
+        setShowAway(true);
+        select({ t: 'none' });
+        await settle();
+        const cards = [...document.querySelectorAll('.board > .card:not(.plate)')];
+        if (cards.length < 3) throw new Error('modules are missing');
+        for (const card of cards) {
+          const name = card.getAttribute('aria-label');
+          const away = card.classList.contains('away');
+          same(card.title, away ? name : '', 'the tooltip');
+          same(/not connected$/.test(name), away, `what ${name} says`);
+          const m = card.getBoundingClientRect();
+          const on = [...card.querySelectorAll('.key, .dial-ring, .knob, .wheel, .track')].map((el) => el.getBoundingClientRect());
+          const middle = (from, to) => (Math.min(...on.map((r) => r[from])) + Math.max(...on.map((r) => r[to]))) / 2;
+          const off = [middle('left', 'right') - (m.left + m.right) / 2, middle('top', 'bottom') - (m.top + m.bottom) / 2];
+          if (off.some((n) => Math.abs(n) > 1)) throw new Error(`${name} is off by ${off}`);
+          // Nothing of the module's is under the bottom of its button.
+          for (const r of [card.querySelector('.foot-btn')].filter(Boolean).map((x) => x.getBoundingClientRect())) {
+            for (let x = r.left + 1; x < r.right; x += 4) {
+              const under = document.elementsFromPoint(x, r.bottom - 2).find((el) => el.matches('.key, .dial-ring, .knob, .wheel, .track'));
+              if (under) throw new Error(`${name}: ${under.className} is under its button`);
+            }
+          }
+        }
+      });
+    }
+  },
+
   async 'a sound is picked, and turned into a random one'(page) {
     await page.open();
     await page.run(async () => {
