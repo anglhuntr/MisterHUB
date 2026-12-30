@@ -47,6 +47,13 @@ pub struct Config {
     /// `[home_assistant]`: where Home Assistant is, for `home_assistant` actions. Its token is
     /// kept apart (see [`crate::secrets`]).
     pub home_assistant: Option<HomeAssistant>,
+    /// `[streamlabs]`: use Streamlabs Desktop, for `streamlabs` actions.
+    pub streamlabs: Option<Streamlabs>,
+    /// `[twitch]`: the app that signed in to Twitch, for `twitch` actions. Who signed in is
+    /// kept apart (see [`crate::secrets`]).
+    pub twitch: Option<SignInApp>,
+    /// `[discord]`: the same for Discord and `discord` actions.
+    pub discord: Option<SignInApp>,
     /// What the keypad and dial screens do when the hub is left alone a while.
     pub screensaver: Option<Screensaver>,
     /// LEDs that show what's going on, over the profiles' lighting. For each LED module the
@@ -142,6 +149,14 @@ pub enum When {
     ObsRecording,
     /// OBS is streaming (with `[obs]` set).
     ObsStreaming,
+    /// The same for Streamlabs Desktop (with `[streamlabs]` set).
+    StreamlabsRecording,
+    StreamlabsStreaming,
+    /// Muted or deafened in Discord (with `[discord]` set).
+    DiscordMuted,
+    DiscordDeafened,
+    /// In a voice channel in Discord.
+    DiscordInVoice,
     Always,
 }
 
@@ -155,6 +170,19 @@ pub struct ObsServer {
 
 fn obs_address() -> String {
     crate::obs::DEFAULT_ADDRESS.to_owned()
+}
+
+/// `[streamlabs]`: there is nothing to set, as it lets in any program on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Streamlabs {}
+
+/// `[twitch]` and `[discord]`: the app registered with the service, by its public id.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInApp {
+    #[serde(default)]
+    pub client_id: String,
 }
 
 /// `[home_assistant]`: Home Assistant's address, e.g. `url = "http://homeassistant.local:8123"`.
@@ -605,7 +633,8 @@ pub struct KeyBinding {
     pub image_fit: ImageFit,
     /// An app to watch, by its name or program: the key has a green dot while it's open.
     pub running: Option<String>,
-    /// `false` leaves out the dot a key for OBS has while what it does is on.
+    /// `false` leaves out the dot a key for OBS, Streamlabs Desktop, Twitch or Discord has while
+    /// what it does is on.
     pub dot: Option<bool>,
     /// Other looks, each while its condition holds: the first that holds wins.
     #[serde(default)]
@@ -920,6 +949,8 @@ pub enum FaderSets {
     Midi(FaderMidi),
     /// An OBS source's volume: `sets = { obs = "Mic/Aux" }`.
     Obs(String),
+    /// A Streamlabs Desktop source's: `sets = { streamlabs = "Mic/Aux" }`.
+    Streamlabs(String),
     /// A Home Assistant light's brightness; the bottom turns it off:
     /// `sets = { light = "light.desk" }`.
     Light(String),
@@ -942,7 +973,10 @@ impl FaderSets {
     pub fn gap(&self) -> std::time::Duration {
         std::time::Duration::from_millis(match self {
             FaderSets::Light(_) => 250,
-            FaderSets::Obs(_) | FaderSets::Brightness | FaderSets::Monitor(_) => 50,
+            FaderSets::Obs(_)
+            | FaderSets::Streamlabs(_)
+            | FaderSets::Brightness
+            | FaderSets::Monitor(_) => 50,
             _ => 30,
         })
     }
@@ -966,6 +1000,9 @@ impl FaderSets {
             }
             FaderSets::Obs(name) if name.trim().is_empty() => {
                 return Err("OBS: name the source".into());
+            }
+            FaderSets::Streamlabs(name) if name.trim().is_empty() => {
+                return Err("Streamlabs Desktop: name the source".into());
             }
             FaderSets::Light(e) if !matches!(e.split_once('.'), Some((d, o)) if part(d) && part(o)) =>
             {
@@ -1174,6 +1211,17 @@ pub enum Action {
     /// `"transition"`; `obs = { scene = "Gaming" }`; `obs = { mute = "Mic/Aux" }`; see [`ObsDo`]
     /// for the others.
     Obs(ObsDo),
+    /// Tell Streamlabs Desktop to do something: `streamlabs = "record"`, `"stream"`,
+    /// `"replay"`, `"replay_buffer"`, `"studio_mode"`, `"transition"`; `{ scene = "Gaming" }`,
+    /// `{ mute = "Mic/Aux" }` or `{ source = "Webcam" }`, as for OBS.
+    Streamlabs(SlDo),
+    /// Do something on your Twitch channel: `twitch = "clip"`, `"marker"`, `"snooze_ad"`,
+    /// `"clear_chat"`, `"slow_chat"`, `"followers_only"`, `"subscribers_only"`,
+    /// `"emotes_only"`, `"shield"`; see [`TwitchDo`] for the others.
+    Twitch(TwitchDo),
+    /// Discord's voice controls: `discord = "mute"`, `"deafen"`, `"push_to_talk"`,
+    /// `"noise_suppression"`, `"leave"`; `{ join = "a channel's id" }`.
+    Discord(DiscordDo),
     /// Close an app: `close = "spotify"` closes its windows as their close buttons do, so it can
     /// ask about unsaved work; `close = "app_in_front"` the window in front; `close = { app =
     /// "spotify", force = true }` ends it there and then, unsaved work and all.
@@ -1486,6 +1534,172 @@ pub enum ObsVerb {
     StudioMode,
     /// Studio mode: put the preview on air.
     Transition,
+}
+
+/// What a `streamlabs` action does: see [`Action::Streamlabs`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum SlDo {
+    Verb(SlVerb),
+    // Before `Scene`, which has part of what it does.
+    Source(ObsSource),
+    Scene { scene: String },
+    Mute { mute: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlVerb {
+    /// Start or stop recording.
+    Record,
+    /// Start or stop streaming.
+    Stream,
+    /// Save the replay buffer.
+    Replay,
+    /// Start or stop the replay buffer.
+    ReplayBuffer,
+    /// Turn studio mode on or off.
+    StudioMode,
+    /// Studio mode: put the preview on air.
+    Transition,
+}
+
+impl SlDo {
+    fn check(&self) -> Result<(), String> {
+        let named = match self {
+            SlDo::Verb(_) => true,
+            SlDo::Scene { scene: n } | SlDo::Mute { mute: n } => !n.trim().is_empty(),
+            SlDo::Source(s) => {
+                !s.source.trim().is_empty() && s.scene.as_ref().is_none_or(|n| !n.trim().is_empty())
+            }
+        };
+        if named {
+            Ok(())
+        } else {
+            Err("Streamlabs Desktop: name the scene or source".into())
+        }
+    }
+
+    /// As [`ObsDo::is_live`].
+    pub fn is_live(&self) -> bool {
+        matches!(
+            self,
+            SlDo::Verb(SlVerb::Record | SlVerb::Stream) | SlDo::Scene { .. } | SlDo::Mute { .. }
+        )
+    }
+}
+
+/// What a `twitch` action does: see [`Action::Twitch`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum TwitchDo {
+    Verb(TwitchVerb),
+    /// Play an ad this many seconds long: `{ ad = 60 }`.
+    Ad {
+        ad: u16,
+    },
+    /// Mark this moment of the stream, with a few words: `{ marker = "Boss fight" }`.
+    Mark {
+        marker: String,
+    },
+    /// Give the stream another title: `{ title = "..." }`.
+    Title {
+        title: String,
+    },
+    /// Say something in your chat: `{ say = "Back in five minutes" }`.
+    Say {
+        say: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TwitchVerb {
+    /// Make a clip of the last half minute.
+    Clip,
+    /// Mark this moment of the stream.
+    Marker,
+    /// Put the next ad off by five minutes.
+    SnoozeAd,
+    /// Remove every message from the chat.
+    ClearChat,
+    /// Chat modes, on or off.
+    SlowChat,
+    FollowersOnly,
+    SubscribersOnly,
+    EmotesOnly,
+    /// Shield mode, on or off.
+    Shield,
+}
+
+impl TwitchDo {
+    fn check(&self) -> Result<(), String> {
+        let (what, words, max) = match self {
+            TwitchDo::Verb(_) => return Ok(()),
+            TwitchDo::Ad { ad } if (30..=180).contains(ad) && ad % 30 == 0 => return Ok(()),
+            TwitchDo::Ad { ad } => {
+                return Err(format!(
+                    "Twitch: an ad of {ad} seconds: use 30, 60, 90, 120, 150 or 180"
+                ));
+            }
+            TwitchDo::Mark { marker } => ("marker", marker, 140),
+            TwitchDo::Title { title } => ("title", title, 140),
+            TwitchDo::Say { say } => ("message", say, 500),
+        };
+        if words.trim().is_empty() {
+            return Err(format!("Twitch: the {what} is empty"));
+        }
+        if words.chars().count() > max {
+            return Err(format!("Twitch: a {what} has at most {max} letters"));
+        }
+        Ok(())
+    }
+}
+
+/// What a `discord` action does: see [`Action::Discord`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum DiscordDo {
+    Verb(DiscordVerb),
+    Join(DiscordJoin),
+}
+
+/// `{ join = "81384788765712384" }`: join a voice channel, or leave it when in it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordJoin {
+    /// The channel's id.
+    pub join: String,
+    /// What it's called, for Settings.
+    #[allow(dead_code)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscordVerb {
+    /// Mute the microphone, or turn it back on.
+    Mute,
+    /// Deafen, or hear again.
+    Deafen,
+    /// Push to talk, or voice activity.
+    PushToTalk,
+    NoiseSuppression,
+    /// Leave the voice channel.
+    Leave,
+}
+
+impl DiscordDo {
+    fn check(&self) -> Result<(), String> {
+        match self {
+            DiscordDo::Join(j)
+                if j.join.is_empty() || !j.join.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                Err("Discord: choose a voice channel".into())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Keys for one app, wherever it is: see [`Action::AppKeys`].
@@ -2175,6 +2389,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
             }
         }
         Action::Obs(what) => what.check()?,
+        Action::Streamlabs(what) => what.check()?,
+        Action::Twitch(what) => what.check()?,
+        Action::Discord(what) => what.check()?,
         Action::Close(c) => {
             if let Some(app) = c.app() {
                 crate::apps::check(app)?;
@@ -2687,6 +2904,55 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn streamlabs_twitch_and_discord() {
+        let cfg = |action: &str| {
+            Config::parse(&format!(
+                "[streamlabs]\n[twitch]\nclient_id = \"abc\"\n[discord]\n[[profiles]]\nname = \"a\"\nkeys = [{{ key = 0, action = {{ {action} }}, looks = [{{ when = \"discord_muted\", color = \"#C62828\" }}] }}]"
+            ))
+        };
+        let action = |a: &str| cfg(a).unwrap().profiles[0].keys[0].action.clone().unwrap();
+        assert_eq!(
+            action("streamlabs = { scene = 'Desk', source = 'Webcam' }"),
+            Action::Streamlabs(SlDo::Source(ObsSource {
+                source: "Webcam".into(),
+                scene: Some("Desk".into()),
+                show: None,
+            }))
+        );
+        assert_eq!(
+            action("streamlabs = { scene = 'Desk' }"),
+            Action::Streamlabs(SlDo::Scene {
+                scene: "Desk".into()
+            })
+        );
+        assert_eq!(
+            action("twitch = 'followers_only'"),
+            Action::Twitch(TwitchDo::Verb(TwitchVerb::FollowersOnly))
+        );
+        assert_eq!(
+            action("twitch = { ad = 90 }"),
+            Action::Twitch(TwitchDo::Ad { ad: 90 })
+        );
+        assert_eq!(
+            action("discord = { join = '42', name = 'Lounge' }"),
+            Action::Discord(DiscordDo::Join(DiscordJoin {
+                join: "42".into(),
+                name: Some("Lounge".into()),
+            }))
+        );
+        for bad in [
+            "streamlabs = 'virtualcam'",
+            "streamlabs = { mute = ' ' }",
+            "twitch = { ad = 45 }",
+            "twitch = { say = '' }",
+            "discord = { join = 'Lounge' }",
+            "discord = { join = '' }",
+        ] {
+            assert!(cfg(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

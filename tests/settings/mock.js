@@ -40,6 +40,10 @@
     pluginProfiles: () => ({ notes: [], review: [], profiles: [{ name: 'Discord', keys: [{ key: 0, plugin: { action: 'com.discord.mute', id: 'd1' } }] }] }),
     copyPluginSettings: (a) => { (window.__copied ||= []).push(...a.pairs); return null; }, audioDevices: () => ['Headphones', 'Speakers'],
     backups: () => [], timeZones: () => [{ key: 'Tokyo Standard Time', name: 'Tokyo' }], zoneTimes: () => ({}), masterHubApp: () => true, temps: () => ({ cpu: 54, gpu: 48 }),
+    streamlabsLists: () => ({ scenes: [{ name: 'Desk', items: ['Webcam'] }, { name: 'Gaming', items: ['Logo'] }], sounds: ['Mic/Aux'] }),
+    twitchWho: () => null, discordWho: () => null, twitchSignIn: () => ({ code: 'ABCD-1', page: 'x' }), discordSignIn: () => 'kim',
+    twitchWait: async () => { while (window.__wait) await new Promise((r) => setTimeout(r, 5)); return 'sam'; },
+    discordChannels: () => [{ id: '7', name: 'Lounge', server: 'Friends' }, { id: '8', name: 'Spotify', server: 'Friends' }],
     secretHas: () => false, obsLists: () => ({ scenes: ['Desk', 'Gaming'], inputs: ['Mic/Aux', 'Webcam'], transitions: ['Cut', 'Fade'] }), obsInside: (a) => (a.scene ? ['Webcam', 'Logo'] : ['Blur']), pickSound: () => 'C:\\Sounds\\ding dong.mp3', pickSoundFolder: () => 'C:\\Sounds', midiOutputs: () => [], galleryList: () => [{ id: 'a', title: 'Blender', about: 'x', kind: 'app' }, { id: 'b', title: 'Doom', about: 'y', kind: 'game' }], updateCheck: () => ({ newer: null }),
   };
   window.__calls = [];
@@ -47,6 +51,6 @@
     const { id, cmd, args } = JSON.parse(m);
     window.__calls.push(cmd);
     if (cmd === 'theme') return void setTimeout(() => window.MH.reply(id, true, null));
-    setTimeout(() => { try { window.MH.reply(id, true, (answers[cmd] || (() => null))(args)); } catch (e) { window.MH.reply(id, false, e.message); } }, 5);
+    setTimeout(async () => { try { window.MH.reply(id, true, await (answers[cmd] || (() => null))(args)); } catch (e) { window.MH.reply(id, false, e.message); } }, 5);
   } };
 })();

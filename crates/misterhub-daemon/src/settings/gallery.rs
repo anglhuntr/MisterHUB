@@ -478,6 +478,19 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                         "note",
                         "Controls OBS (scenes, sources, recording or streaming).".to_owned(),
                     ),
+                    ("streamlabs", _) => push(
+                        out,
+                        "note",
+                        "Controls Streamlabs Desktop (scenes, sources, recording or streaming)."
+                            .to_owned(),
+                    ),
+                    ("twitch", what) => review_twitch(what, out),
+                    ("discord", _) => push(
+                        out,
+                        "note",
+                        "Controls your voice in Discord (mute, or which channel you're in)."
+                            .to_owned(),
+                    ),
                     ("plugin", Json::Object(pl)) => {
                         if let Some(a) = pl.get("action").and_then(|a| a.as_str()) {
                             push(
@@ -496,6 +509,23 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
         Json::Array(a) => a.iter().for_each(|x| walk(x, out)),
         _ => {}
     }
+}
+
+/// What others see on your Twitch channel is said in full.
+fn review_twitch(what: &Json, out: &mut Vec<Json>) {
+    let said = |k: &str| what[k].as_str().map(shorten);
+    let text = if let Some(t) = said("say") {
+        format!("Says “{t}” in your Twitch chat.")
+    } else if let Some(t) = said("title") {
+        format!("Changes your Twitch stream’s title to “{t}”.")
+    } else if what["ad"].is_number() {
+        "Plays ads on your Twitch channel.".to_owned()
+    } else if what == "clear_chat" {
+        "Clears your Twitch chat.".to_owned()
+    } else {
+        "Controls your Twitch channel (clips, markers or chat modes).".to_owned()
+    };
+    push(out, "note", text);
 }
 
 /// Opening the Run box (or Windows' search) and typing into it runs whatever is typed; so does

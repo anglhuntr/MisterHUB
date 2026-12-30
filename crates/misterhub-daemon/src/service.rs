@@ -2283,6 +2283,11 @@ impl Service {
             When::TimerDone => self.countdown.just_done(),
             When::ObsRecording => crate::obs::recording(),
             When::ObsStreaming => crate::obs::streaming(),
+            When::StreamlabsRecording => crate::streamlabs::recording(),
+            When::StreamlabsStreaming => crate::streamlabs::streaming(),
+            When::DiscordMuted => crate::discord::muted(),
+            When::DiscordDeafened => crate::discord::deafened(),
+            When::DiscordInVoice => crate::discord::in_voice(),
         }
     }
 
@@ -2316,20 +2321,14 @@ impl Service {
     }
 
     /// The dot each key of the active profile should have: its app is open, or what it does in
-    /// OBS is on. A key with looks or states of its own shows that in its own way.
+    /// OBS or the like is on. A key with looks or states of its own shows that in its own way.
     fn dots_now(&self) -> [Option<Dot>; 15] {
         let mut dots = [None; 15];
         for k in self.profile().keys.iter().filter(|k| k.key < 15) {
             dots[k.key as usize] = match &k.action {
                 _ if k.running.is_some() => self.open[k.key as usize].then_some(Dot::Green),
-                Some(Action::Obs(what))
-                    if k.dot != Some(false) && k.looks.is_empty() && k.toggle.is_none() =>
-                {
-                    crate::obs::on(what).then_some(if what.is_live() {
-                        Dot::Red
-                    } else {
-                        Dot::Green
-                    })
+                Some(a) if k.dot != Some(false) && k.looks.is_empty() && k.toggle.is_none() => {
+                    dot_for(a)
                 }
                 _ => None,
             };
@@ -2952,6 +2951,26 @@ fn key_colors(p: &Profile, key: u8) -> (Color, Color) {
         .or(p.keypad.text_color)
         .unwrap_or(DEFAULT_FG);
     (bg, fg)
+}
+
+/// The dot for what `action` does in another program, while it's on there: red for what the
+/// audience, or the others in a call, notice.
+fn dot_for(action: &Action) -> Option<Dot> {
+    use crate::config::{DiscordDo, DiscordVerb};
+    let (on, live) = match action {
+        Action::Obs(what) => (crate::obs::on(what), what.is_live()),
+        Action::Streamlabs(what) => (crate::streamlabs::on(what), what.is_live()),
+        Action::Twitch(what) => (crate::twitch::on(what), false),
+        Action::Discord(what) => (
+            crate::discord::on(what),
+            matches!(
+                what,
+                DiscordDo::Verb(DiscordVerb::Mute | DiscordVerb::Deafen)
+            ),
+        ),
+        _ => return None,
+    };
+    on.then_some(if live { Dot::Red } else { Dot::Green })
 }
 
 /// The kind of LED module a model is (for the base, knobs and sliders).

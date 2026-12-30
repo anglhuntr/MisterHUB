@@ -16,6 +16,7 @@ pub(crate) mod live;
 pub(crate) mod page;
 mod place;
 mod plugins;
+mod services;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -54,13 +55,15 @@ const TITLE: &str = "MisterHUB";
 /// Where the Donate button on the About page goes; no button while there's none.
 const DONATE: Option<&str> = None;
 
-/// The pages the About page may open, by name. The page can't open any other address.
+/// The pages the page may open, by name. The page can't open any other address.
 fn link(name: &str) -> Option<&'static str> {
     Some(match name {
         "project" => "https://github.com/anglhuntr/MisterHUB",
         "issues" => "https://github.com/anglhuntr/MisterHUB/issues",
         "license" => "https://github.com/anglhuntr/MisterHUB#licence",
         "donate" => DONATE?,
+        "twitch_apps" => "https://dev.twitch.tv/console/apps/create",
+        "discord_apps" => "https://discord.com/developers/applications",
         _ => return None,
     })
 }
@@ -308,6 +311,18 @@ impl State {
                 if !ok {
                     log!("settings: getting Tabler Icons failed: {}", value);
                 }
+                let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
+            });
+            return false;
+        }
+        if let Some(job) = services::job(cmd, args) {
+            // Asks a service or waits for someone to sign in: answered when it's done.
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                let (ok, value) = match job() {
+                    Ok(v) => (true, v),
+                    Err(e) => (false, Json::String(format!("{e:#}"))),
+                };
                 let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
             });
             return false;

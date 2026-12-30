@@ -73,6 +73,9 @@ impl Runner {
         self.obs = cfg.obs.as_ref().map(|o| o.address.clone());
         self.home_assistant = cfg.home_assistant.as_ref().map(|h| h.url.clone());
         crate::obs::watch(self.obs.as_deref());
+        crate::streamlabs::watch(cfg.streamlabs.is_some());
+        crate::twitch::watch(cfg.twitch.as_ref().map(|t| t.client_id.as_str()));
+        crate::discord::watch(cfg.discord.as_ref().map(|d| d.client_id.as_str()));
     }
 
     pub fn volume(&self) -> Option<&Volume> {
@@ -117,6 +120,7 @@ impl Runner {
                 input,
                 level,
             ),
+            FaderSets::Streamlabs(source) => crate::streamlabs::set_volume(source, level),
             FaderSets::Light(entity) => match &self.home_assistant {
                 Some(url) => crate::home_assistant::set_light(url, entity, level),
                 None => log!("Home Assistant isn't set up: add it in Settings › Connections"),
@@ -274,6 +278,9 @@ impl Runner {
                 self.obs.as_deref().unwrap_or(crate::obs::DEFAULT_ADDRESS),
                 what,
             ),
+            Action::Streamlabs(what) => crate::streamlabs::act(what),
+            Action::Twitch(what) => crate::twitch::act(what),
+            Action::Discord(what) => crate::discord::act(what),
             Action::Close(c) => {
                 let app = c.app().map(crate::apps::named);
                 let closed = foreground::close(app.as_ref(), c.force())?;

@@ -142,7 +142,7 @@ function helpers() {
   }).map((el) => el.outerHTML.slice(0, 160));
   /** Everywhere there is to go: each kind of control, each settings page, each kind of action. */
   window.everywhere = async (visit) => {
-    commit((d) => { d.obs = {}; d.home_assistant = { url: 'http://ha.local:8123' }; });
+    commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; });
     for (const [t] of SHEETS) { select({ t }); await settle(); await visit(`the ${t} page`); }
     select({ t: 'none' });
     for (const sel of [{ t: 'none' }, { t: 'keypad' }, { t: 'dial' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }]) {
@@ -164,6 +164,8 @@ function helpers() {
     const actions = ACTIONS.map(([t]) => defaultAction(t)).filter(Boolean);
     actions.push({ lighting: 'profile' }, { sound: 'stop' }, { sound: { folder: 'Sounds', volume: 40 } }, { close: { app: 'spotify', force: true } });
     actions.push(...OBS_DO.map(([k]) => ({ obs: OBS_NEW[k] || k })), { obs: { source: 'Webcam', scene: 'Desk', show: true } });
+    actions.push(...SL_DO.map(([k]) => ({ streamlabs: OBS_NEW[k] || k })), ...TWITCH_DO.map(([k]) => ({ twitch: TWITCH_NEW[k] || k })), { twitch: { marker: 'Boss fight' } },
+      ...DISCORD_DO.map(([k]) => ({ discord: k === 'join' ? { join: '' } : k })), { discord: { join: '9', name: 'Lounge' } });
     for (const action of actions) {
       commit(() => putKey(P(), 9, { key: 9, icon: 'play', action }));
       select({ t: 'none' });
@@ -182,10 +184,42 @@ function helpers() {
 const NAMES = /^(ms|media|play|zoom|(ctrl|shift|alt|win)\+[\w+]+|#[0-9A-F]{6}|\w+:(\/\/|\\).*|[\w-]+\.exe|toggle|light\.\w+|\{.*\}|spotify|Mic\/Aux|.*\n.*|OBS Studio|OBS|Home Assistant|MIDI|MisterHUB|MasterHUB|MasterCTRL|Stream Deck|Tabler Icons|Discord|Spotify|Claude.*|GitHub|Windows|macOS|Linux|English|Español|Français|Deutsch|日本語|简体中文)$/;
 
 const TESTS = {
+  async 'signing in to Twitch and Discord, and choosing what is there'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (text) => [...document.querySelectorAll('#panel button')].find((b) => b.textContent.toLowerCase() === text.toLowerCase() && !b.disabled);
+      select({ t: 'connections' });
+      commit((d) => { d.twitch = { client_id: '' }; }, { panel: true });
+      await until(() => S.who?.twitch === null, 'who is signed in');
+      renderPanel();
+      if (button('Sign in')) throw new Error('signs in without a client ID');
+      commit((d) => { d.twitch.client_id = 'abc'; }, { panel: true });
+      await until(() => button('Sign in'), 'the button');
+      window.__wait = true;
+      button('Sign in').click();
+      await until(() => document.querySelector('.sign-code')?.textContent === 'ABCD-1', 'the code');
+      window.__wait = false;
+      await until(() => document.querySelector('#panel').textContent.includes('Signed in as sam'), 'the name');
+      button('Sign out').click();
+      await until(() => button('Sign in'), 'signing out');
+      commit((d) => { delete d.twitch; d.discord = { client_id: '123' }; }, { panel: true });
+      await until(() => button('Sign in'), 'the Discord button');
+      button('Sign in').click();
+      await until(() => document.querySelector('#panel').textContent.includes('Signed in as kim'), 'the name on Discord');
+      commit(() => putKey(P(), 9, { key: 9, action: { discord: { join: '' } } }));
+      select({ t: 'key', i: 9 });
+      const list = () => document.querySelector('#panel select[aria-label="Voice channel"]');
+      await until(() => list()?.options.length === 3, 'the channels');
+      list().value = '7';
+      list().dispatchEvent(new Event('change'));
+      const got = JSON.stringify(keyOf(P(), 9).action);
+      if (got !== '{"discord":{"join":"7","name":"Lounge"}}') throw new Error(got);
+    });
+  },
   async 'every action in the list goes on a key and has an editor'(page) {
     await page.open();
     const n = await page.run(async () => {
-      commit((d) => { d.obs = {}; });
+      commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; });
       loadObsLists(true);
       loadApps();
       await until(() => S.apps?.length && S.obsLists, 'the lists');
