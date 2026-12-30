@@ -1,4 +1,4 @@
-//! Where the Settings window was and how big, so it opens there next time. Kept in the local
+//! Where a window (Settings, the hub on screen) was and how big, so it opens there next time. Kept in the local
 //! data folder (it belongs to this PC's screens), not in the config.
 
 use std::path::PathBuf;
@@ -25,16 +25,20 @@ pub struct Place {
 /// How much of the title bar must be on a screen for the window to go back there.
 const GRAB: i32 = 120;
 
-fn file() -> Option<PathBuf> {
-    crate::dirs::local().map(|d| d.join("settings-window.json"))
+/// The file for the Settings window's place.
+pub const SETTINGS: &str = "settings-window.json";
+
+fn file(name: &str) -> Option<PathBuf> {
+    crate::dirs::local().map(|d| d.join(name))
 }
 
 /// Open where the window was last time, if that's still on one of the screens.
 pub fn restore<T: 'static>(
+    name: &str,
     builder: WindowBuilder,
     target: &EventLoopWindowTarget<T>,
 ) -> WindowBuilder {
-    let Some(p) = file()
+    let Some(p) = file(name)
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|t| serde_json::from_str::<Place>(&t).ok())
     else {
@@ -84,12 +88,12 @@ pub fn normal(window: &Window) -> Option<Place> {
 }
 
 /// Remember the window's place as it closes: `last` is where it was before it was maximized.
-pub fn save(window: &Window, last: Option<Place>) {
+pub fn save(name: &str, window: &Window, last: Option<Place>) {
     let Some(mut p) = normal(window).or(last) else {
         return;
     };
     p.maximized = window.is_maximized();
-    let Some(f) = file() else { return };
+    let Some(f) = file(name) else { return };
     let text = serde_json::to_string(&p).unwrap_or_default();
     if let Err(e) = std::fs::write(&f, text) {
         log!(

@@ -1,4 +1,5 @@
-// Tests of the Settings window, in a browser with a made-up MisterHUB behind it (mock.js).
+// Tests of the Settings window, in a browser with a made-up MisterHUB behind it (mock.js), and
+// of the hub on screen and on phones (hub-mock.js).
 //
 //   node tests/settings/run.js            run them (Node 22 or later, and Chrome or Edge)
 //   node tests/settings/run.js --serve    only serve the page, to look at: ?lang=de, ?tour, ?faders
@@ -28,12 +29,25 @@ const FILES = {
   ...Object.fromEntries(LANGUAGES.map((l) => [`/i18n/${l}.json`, () => ['application/json', fs.readFileSync(path.join(SRC, `i18n/${l}.json`))]])),
 };
 
-function serve(port) {
+/** The page of the hub on screen, which has a server of its own as in MisterHUB. */
+const HUB_FILES = {
+  '/': () => ['text/html', fs.readFileSync(path.join(SRC, 'on_screen/ui/index.html'), 'utf8')
+    .replace('<script src="/app.js">', '<script src="/mock.js"></script><script src="/app.js">')],
+  '/app.js': () => ['text/javascript', fs.readFileSync(path.join(SRC, 'on_screen/ui/app.js'))],
+  '/app.css': () => ['text/css', fs.readFileSync(path.join(SRC, 'on_screen/ui/app.css'))],
+  '/mock.js': () => ['text/javascript', fs.readFileSync(path.join(__dirname, 'hub-mock.js'))],
+  '/words.json': () => ['application/json', '{"language":"en","words":{}}'],
+  '/icon.png': () => ['image/png', Buffer.alloc(0)],
+};
+/** As strict as MisterHUB's own: a script or style in the page itself is an error. */
+const HUB_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'";
+
+function serve(port, files = FILES, policy = null) {
   const server = http.createServer((q, r) => {
-    const file = FILES[new URL(q.url, 'http://x').pathname];
+    const file = files[new URL(q.url, 'http://x').pathname];
     if (!file) { r.writeHead(404); r.end(); return; }
     const [type, body] = file();
-    r.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+    r.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', ...(policy ? { 'content-security-policy': policy } : {}) });
     r.end(body);
   });
   return new Promise((done) => { server.listen(port, '127.0.0.1', () => done(server)); });
@@ -142,7 +156,7 @@ function helpers() {
   }).map((el) => el.outerHTML.slice(0, 160));
   /** Everywhere there is to go: each kind of control, each settings page, each kind of action. */
   window.everywhere = async (visit) => {
-    commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; });
+    commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; d.on_screen = { phones: true }; });
     for (const [t] of SHEETS) { select({ t }); await settle(); await visit(`the ${t} page`); }
     select({ t: 'none' });
     for (const sel of [{ t: 'none' }, { t: 'keypad' }, { t: 'dial' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }]) {
@@ -184,6 +198,37 @@ function helpers() {
 const NAMES = /^(ms|media|play|zoom|(ctrl|shift|alt|win)\+[\w+]+|#[0-9A-F]{6}|\w+:(\/\/|\\).*|[\w-]+\.exe|toggle|light\.\w+|\{.*\}|spotify|Mic\/Aux|.*\n.*|OBS Studio|OBS|Home Assistant|MIDI|MisterHUB|MasterHUB|MasterCTRL|Stream Deck|Tabler Icons|Discord|Spotify|Claude.*|GitHub|Windows|macOS|Linux|English|Español|Français|Deutsch|日本語|简体中文)$/;
 
 const TESTS = {
+  async 'linking a phone and removing it'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (text) => [...document.querySelectorAll('#panel button')].find((b) => b.textContent.toLowerCase() === text.toLowerCase() && !b.disabled);
+      select({ t: 'screens' });
+      await settle();
+      same(!!button('Link a phone'), false, 'offered while phones are off');
+      button('Show the hub on screen').click();
+      await until(() => window.__calls.includes('onScreen'), 'the window being asked for');
+      button('On').click();
+      await until(() => button('Link a phone'), 'the button');
+      same(S.doc.on_screen.phones, true);
+      button('Link a phone').click();
+      await until(() => document.querySelector('.qr svg'), 'the QR code');
+      same(document.querySelector('.invite .path').textContent.startsWith('http://192.168.1.20:4748/#'), true, 'the link');
+      button('Cancel').click();
+      await until(() => window.__calls.includes('phoneCancel') && button('Link a phone'), 'it being taken back');
+      button('Link a phone').click();
+      await until(() => document.querySelector('.qr svg'), 'another QR code');
+      // A phone used it: the code goes and the phone is listed.
+      window.__phones = [{ id: 'p1', name: 'iPhone', added: 1, seen: 1 }, { id: 'p2', name: 'My tablet', added: 2, seen: 2 }];
+      await until(() => !document.querySelector('.qr'), 'the code going away', 5000);
+      same(document.querySelector('#panel').textContent.includes('My tablet'), true, 'the new phone');
+      document.querySelector('[aria-label="Remove iPhone"]').click();
+      await until(() => window.__removed === 'p1', 'the phone being removed');
+      button('Off').click();
+      await settle();
+      same(S.doc.on_screen, undefined, 'left in the config');
+    });
+  },
+
   async 'signing in to Twitch and Discord, and choosing what is there'(page) {
     await page.open();
     await page.run(async () => {
@@ -430,6 +475,155 @@ const TESTS = {
   },
 
 };
+const LINK = '0123456789abcdef0123456789abcdef';
+Object.assign(TESTS, {
+  async 'on screen: a phone links with its link, and has its own key after'(page) {
+    await page.openHub(`new#${LINK}`);
+    const got = await page.run(() => ({ proof: window.__sent[0].proof, hash: location.hash, kept: localStorage.getItem('key') }));
+    // The same as in phones.rs, which checks them.
+    const want = { proof: '069d218b5346b8837f7a9389d45b102caa23ce70c7a981ec0caa31edc416533c', hash: '#3a0336391a7b1574531cb42759ba385b', kept: '3a0336391a7b1574531cb42759ba385b' };
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got));
+    // It comes back by itself, with its own key, and stops when that's no good any more.
+    await page.run(async () => {
+      const before = window.__ws;
+      window.__sent.length = 0;
+      before.close();
+      await until(() => window.__ws !== before && window.__sent.some((j) => j.proof), 'coming back');
+      window.__refuse = true;
+      window.__ws.close();
+      await until(() => document.querySelector('#hub').hidden, 'the hub going');
+      same(document.querySelector('#note').textContent.startsWith('This link no longer works.'), true, 'what it says');
+    });
+  },
+
+  async 'on screen: keys, dial, knobs, wheels and faders'(page) {
+    await page.openHub(`#${LINK}`);
+    await page.run(async () => {
+      const $ = (s) => document.querySelector(s);
+      const sent = () => window.__sent.splice(0).filter((j) => !j.hi);
+      const at = (el, dx = 0, dy = 0) => { const r = el.getBoundingClientRect(); return { clientX: r.x + r.width / 2 + dx, clientY: r.y + r.height / 2 + dy }; };
+      const fire = (el, type, where) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, ...where }));
+      sent();
+      const play = $('[aria-label="Play"]');
+      fire(play, 'pointerdown', at(play));
+      same(sent(), [{ down: 'key:0' }], 'down');
+      fire(play, 'pointerup', at(play));
+      same(sent(), [{ up: 'key:0' }], 'up');
+      same(document.querySelectorAll('.key:not(:disabled)').length, 2, 'keys to press');
+      // Let go of when the page goes away, so nothing stays held.
+      fire(play, 'pointerdown', at(play));
+      dispatchEvent(new Event('blur'));
+      same(sent(), [{ down: 'key:0' }, { up: 'key:0' }], 'leaving');
+      play.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      play.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat: true }));
+      play.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      same(sent(), [{ down: 'key:0' }, { up: 'key:0' }], 'the keyboard');
+
+      // A quarter turn round the dial is six notches, and no press.
+      const dial = $('#dial .round');
+      const r = dial.getBoundingClientRect().width * 0.4;
+      fire(dial, 'pointerdown', at(dial, r, 0));
+      for (let a = 0; a <= 91; a += 7) fire(dial, 'pointermove', at(dial, r * Math.cos(a * Math.PI / 180), r * Math.sin(a * Math.PI / 180)));
+      fire(dial, 'pointerup', at(dial, 0, r));
+      const turned = sent();
+      same(turned.every((j) => j.turn === 'dial'), true, 'only turned');
+      same(turned.reduce((n, j) => n + j.by, 0), 6, 'notches');
+      // A tap in the middle is a press, and staying there holds it.
+      fire(dial, 'pointerdown', at(dial));
+      fire(dial, 'pointerup', at(dial));
+      await until(() => window.__sent.length > 1, 'the tap');
+      same(sent(), [{ down: 'dial' }, { up: 'dial' }], 'a tap');
+      fire(dial, 'pointerdown', at(dial));
+      await until(() => window.__sent.length, 'the hold');
+      same(sent(), [{ down: 'dial' }], 'held');
+      fire(dial, 'pointerup', at(dial));
+      same(sent(), [{ up: 'dial' }], 'let go');
+      dial.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
+      same(sent(), [{ turn: 'dial', by: 1 }], 'the mouse wheel');
+
+      // What a press changes may take the control (or the key) away from under the finger.
+      fire(dial, 'pointerdown', at(dial));
+      await until(() => window.__sent.length, 'the hold');
+      window.__state({ dial: { name: 'Other', turn: true, press: true, screen: true } });
+      fire(play, 'pointerdown', at(play));
+      window.__state({ keys: Array(15).fill(null) });
+      same(sent(), [{ down: 'dial' }, { up: 'dial' }, { down: 'key:0' }, { up: 'key:0' }], 'let go of with it');
+      window.__state({ dial: { name: 'Volume', turn: true, press: true, screen: true } });
+
+      $('[aria-label="Turn left: Volume"]').click();
+      $('#knobs [aria-label="Turn right: Volume"]').click();
+      $('[aria-label="Turn right: Scroll"]').click();
+      same(sent(), [{ turn: 'dial', by: -1 }, { turn: 'knob:left', by: 1 }, { turn: 'wheel:right', by: 1 }], 'the arrows');
+      same(!!$('[aria-label^="Middle knob"]'), false, 'a knob that does nothing');
+
+      const [spotify, other] = document.querySelectorAll('.fader input');
+      same([spotify.value, other.getAttribute('aria-label')], ['40', 'Slider 3'], 'the faders');
+      spotify.value = 70;
+      spotify.dispatchEvent(new Event('input'));
+      await until(() => window.__sent.some((j) => j.fader), 'the fader');
+      same(sent(), [{ fader: 1, level: 70 }], 'the fader');
+      $('#after').click();
+      $('#profile').click();
+      [...document.querySelectorAll('#profiles button')][1].click();
+      same(sent(), [{ page: 1 }, { profile: 'edit' }], 'page and profile');
+      same(nameless(document.body).length, 0, 'controls without a name');
+    });
+  },
+
+  async 'on screen: pictures the right way up, however the hub stands, at any size'(page) {
+    await page.openHub(`#${LINK}`);
+    const check = () => page.run(async () => {
+      // Red on top as made for a hub lying flat; on the left once it stands up.
+      const c = document.createElement('canvas');
+      c.width = c.height = 144;
+      const g = c.getContext('2d');
+      const show = async (vertical) => {
+        window.__state({ vertical });
+        g.fillStyle = '#00f';
+        g.fillRect(0, 0, 144, 144);
+        g.fillStyle = '#f00';
+        // MisterHUB turns pictures a quarter clockwise for a hub that stands: the top is right.
+        if (vertical) g.fillRect(72, 0, 72, 144); else g.fillRect(0, 0, 144, 72);
+        const jpeg = new Uint8Array(await (await new Promise((r) => { c.toBlob(r, 'image/jpeg'); })).arrayBuffer());
+        const place = vertical ? 3 : 0;
+        const all = new Uint8Array(jpeg.length + 2);
+        all.set([place, 2]);
+        all.set(jpeg, 2);
+        window.__ws.say(all.buffer);
+        const key = document.querySelectorAll('.key')[place];
+        const on = key.querySelector('canvas');
+        await until(() => on.width === 144, 'the picture');
+        const px = (y) => [...on.getContext('2d').getImageData(72, y, 1, 1).data].map((v) => v > 128);
+        same([px(20), px(120)], [[true, false, false, true], [false, false, true, true]], 'top and bottom');
+        // Key 3 is in the fourth column: standing up that's the second row, at the left.
+        same(key.style.gridArea, vertical ? '2 / 1' : '1 / 1', 'its place');
+      };
+      await show(false);
+      await show(true);
+      // Laid flat again, what's there already turns with it.
+      window.__state({ vertical: false });
+      const px = [...document.querySelectorAll('.key')[3].querySelector('canvas').getContext('2d').getImageData(120, 72, 1, 1).data].map((v) => v > 128);
+      same(px, [true, false, false, true], 'turned back');
+    });
+    await check();
+    for (const [w, h] of [[375, 667], [667, 375], [1024, 768], [260, 220], [400, 640]]) {
+      await page.size(w, h);
+      await page.run(async () => {
+        for (const vertical of [false, true]) {
+          window.__state({ vertical });
+          await settle();
+          const at = `${innerWidth}×${innerHeight}${vertical ? ' standing' : ''}`;
+          same(document.documentElement.scrollWidth <= innerWidth, true, `${at}: fits sideways`);
+          const k = document.querySelector('.key').getBoundingClientRect();
+          const pad = document.querySelector('#pad').getBoundingClientRect();
+          same(Math.abs(k.width - k.height) < 1.5, true, `${at}: square keys`);
+          same(pad.left >= 0 && pad.right <= innerWidth && pad.top >= 48, true, `${at}: the whole pad is there`);
+          same(k.width >= 36, true, `${at}: large enough to hit`);
+        }
+      });
+    }
+  },
+});
 for (const [width, lang] of [[900, 'en'], [900, 'de'], [1240, 'fr']]) {
   TESTS[`nothing sticks out sideways: ${width} px, ${lang}`] = async (page) => {
     await page.size(width, 640);
@@ -473,8 +667,19 @@ for (const lang of LANGUAGES) {
 /* -------------------------------------------------------------- run them */
 
 /** A test's hold on its page. */
-function pageAt(at, { send }) {
+function pageAt(at, hub, { send }) {
   return {
+    /** The hub on screen, with `query` (and a key after a #). */
+    async openHub(query) {
+      await send('Page.navigate', { url: `${hub}?${query}` });
+      for (let i = 0; ; i++) {
+        const ready = await send('Runtime.evaluate', { expression: "!!document.querySelector('#bar:not([hidden])') && !!window.__sent", returnByValue: true }).catch(() => null);
+        if (ready?.result?.value) break;
+        if (i > 200) throw new Error('the hub didn’t come up');
+        await sleep(50);
+      }
+      await this.run(helpers);
+    },
     size: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }),
     async run(fn) {
       const r = await send('Runtime.evaluate', { expression: `(${fn})()`, awaitPromise: true, returnByValue: true });
@@ -505,6 +710,8 @@ async function main() {
     return;
   }
   const server = await serve(0);
+  const hubServer = await serve(0, HUB_FILES, HUB_POLICY);
+  const hub = `http://127.0.0.1:${hubServer.address().port}/`;
   const at = `http://127.0.0.1:${server.address().port}/`;
   const browser = await openBrowser();
   const only = process.argv[2];
@@ -517,7 +724,7 @@ async function main() {
       const from = Date.now();
       const tab = await browser.page();
       try {
-        const page = pageAt(at, tab);
+        const page = pageAt(at, hub, tab);
         await page.size(1240, 800);
         await test(page);
         if (tab.errors.length) throw new Error(`errors in the page:\n  ${tab.errors.slice(0, 5).join('\n  ')}`);
@@ -534,6 +741,7 @@ async function main() {
   } finally {
     await browser.close();
     server.close();
+    hubServer.close();
   }
   console.log(failed ? `${failed} failed` : 'All passed.');
   process.exitCode = failed ? 1 : 0;

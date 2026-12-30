@@ -27,6 +27,9 @@ pub struct Config {
     /// The local API for scripts and AI assistants; off unless turned on.
     #[serde(default)]
     pub api: Api,
+    /// `[on_screen]`: the hub on phones. (On this computer's screen it needs no setting.)
+    #[serde(default)]
+    pub on_screen: OnScreen,
     /// How the hub sits. Standing up, key and dial pictures are turned to read upright.
     #[serde(default)]
     pub orientation: Orientation,
@@ -331,6 +334,25 @@ impl Api {
     pub fn listen(&self) -> Option<u16> {
         self.enabled
             .then(|| self.port.unwrap_or(Self::DEFAULT_PORT))
+    }
+}
+
+/// `[on_screen]`: a page that shows the hub and works like it (see [`crate::on_screen`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnScreen {
+    /// Let phones that were linked in Settings connect over the network. Off unless turned on.
+    #[serde(default)]
+    pub phones: bool,
+    /// Default 4748.
+    pub port: Option<u16>,
+}
+
+impl OnScreen {
+    pub const DEFAULT_PORT: u16 = 4748;
+
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or(Self::DEFAULT_PORT)
     }
 }
 
@@ -2242,6 +2264,17 @@ impl Config {
             && port < 1024
         {
             bail!("api.port {port} is below 1024");
+        }
+        if let Some(port) = self.on_screen.port
+            && port < 1024
+        {
+            bail!("on_screen.port {port} is below 1024");
+        }
+        if self.on_screen.phones && self.api.listen() == Some(self.on_screen.port()) {
+            bail!(
+                "api.port and on_screen.port are both {}",
+                self.on_screen.port()
+            );
         }
         if let Some(ms) = self.timing.double_ms
             && !Timing::DOUBLE_RANGE.contains(&ms)

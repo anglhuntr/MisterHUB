@@ -26,6 +26,8 @@ pub const HOME_ASSISTANT: &str = "home_assistant";
 /// Who is signed in to Twitch and to Discord: an [`crate::oauth::Login`] each.
 pub const TWITCH: &str = "twitch";
 pub const DISCORD: &str = "discord";
+/// The phones that may show the hub: a [`crate::on_screen::phones::Book`].
+pub const PHONES: &str = "phones";
 
 /// One writer at a time, so two saves can't lose each other's change.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -34,18 +36,59 @@ fn path() -> Option<PathBuf> {
     crate::dirs::local().map(|d| d.join("secrets.bin"))
 }
 
-fn all() -> BTreeMap<String, String> {
-    path()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| unprotect(&b).ok())
+/// Everything saved. An error is a file that's there but can't be read just now; one this account
+/// can't decrypt (from another PC, say) counts as empty.
+fn all() -> std::io::Result<BTreeMap<String, String>> {
+    let Some(p) = path() else {
+        return Ok(BTreeMap::new());
+    };
+    let read = match retrying(|| std::fs::read(&p)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        r => r?,
+    };
+    Ok(unprotect(&read)
+        .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default())
+}
+
+/// Try a few times: on Windows another program (a virus scanner, or MisterHUB's other window) may
+/// have the file open for a moment.
+fn retrying<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..5 {
+        match what() {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+    what()
+}
+
+/// `text` for a file only this account may read, even in a folder others can: encrypted on
+/// Windows, as the secrets are.
+pub fn seal(text: &str) -> anyhow::Result<String> {
+    Ok(protect(text.as_bytes())?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// What [`seal`] was given.
+pub fn unseal(sealed: &str) -> Option<String> {
+    let bytes = sealed.as_bytes();
+    let bytes: Option<Vec<u8>> = bytes
+        .chunks(2)
+        .map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
+        .collect();
+    String::from_utf8(unprotect(&bytes?).ok()?).ok()
 }
 
 /// The secret saved under `name`, if any.
 pub fn get(name: &str) -> Option<String> {
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    all().remove(name).filter(|s| !s.is_empty())
+    all().ok()?.remove(name).filter(|s| !s.is_empty())
 }
 
 /// Save `value` under `name`, or forget it (`None` or empty).
@@ -53,7 +96,7 @@ pub fn set(name: &str, value: Option<&str>) -> anyhow::Result<()> {
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // The Settings window and the tray program both save here.
     let _turn = crate::dirs::hold("secrets.lock");
-    let mut map = all();
+    let mut map = all().context("reading the saved passwords")?;
     match value.filter(|v| !v.is_empty()) {
         Some(v) => map.insert(name.to_owned(), v.to_owned()),
         None => map.remove(name),
@@ -66,7 +109,10 @@ pub fn set(name: &str, value: Option<&str>) -> anyhow::Result<()> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    crate::desktop::write_private(&p, &protect(&serde_json::to_vec(&map)?)?)?;
+    // Put in place whole, so nobody reads half of it.
+    let part = p.with_extension("part");
+    crate::desktop::write_private(&part, &protect(&serde_json::to_vec(&map)?)?)?;
+    retrying(|| std::fs::rename(&part, &p))?;
     Ok(())
 }
 
@@ -139,6 +185,14 @@ fn unprotect(data: &[u8]) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_sealed_can_be_unsealed() {
+        let sealed = seal("0123 ✓").unwrap();
+        assert!(sealed.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(unseal(&sealed).as_deref(), Some("0123 ✓"));
+        assert_eq!(unseal("not hex"), None);
+    }
 
     #[cfg(windows)]
     #[test]

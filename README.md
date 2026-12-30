@@ -41,6 +41,8 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 - **Ideas:** ready-made sets of keys (music, calls, Teams, Zoom, OBS, focus time, Windows
   shortcuts and more) that go on with one click.
 - **A menu on the dial:** turn to choose, press to run.
+- **On screen and on your phone:** the keys, dial, knobs and faders in a small window on the
+  computer, or on a phone or tablet on your network, with or without a hub.
 - **Stream Deck plugins** on keys, the dial and the knobs, inside multi-step actions, and with
   the profiles they come with.
 - **Behaves well:** a screensaver, dark when the PC sleeps or the monitors turn off, the hub
@@ -81,7 +83,8 @@ No account and no usage data. MisterHUB goes online only for these:
 - **When you ask:** the profile gallery (GitHub), extra icons (Tabler Icons via jsDelivr) and
   Node.js for plugins (nodejs.org; the download must match a checksum list signed by the
   Node.js team).
-- **What you set up yourself:** OBS, Home Assistant, the plugins you add, and the local API.
+- **What you set up yourself:** OBS, Home Assistant, the plugins you add, the
+  local API, and phones you link, which reach MisterHUB over your own network.
 
 ## Status
 
@@ -94,7 +97,7 @@ Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module, scroll wh
 | Settings, profiles, gallery, import and export | Going dark at sleep and shutdown |
 | Live tiles, GIFs, icons, screensaver, languages | OBS, Home Assistant and the video-call profiles with the real apps |
 | Monitors-off handling, MIDI | Native-speaker checks of the translations |
-| Installer, portable zip, update check | |
+| Installer, portable zip, update check | The hub on a real phone |
 | Stream Deck plugins (Node.js and native) | |
 
 Not done yet: code signing. Won't be done: firmware updates (bricking risk).

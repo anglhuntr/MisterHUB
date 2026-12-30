@@ -41,6 +41,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let title = MenuItem::new("MisterHUB", false, None);
     let state = MenuItem::new("Starting…", false, None);
     let settings = MenuItem::new("Settings…", true, None);
+    let on_screen = MenuItem::new("Show the hub on screen", true, None);
     let profiles = Submenu::new("Profile", true);
     let follow = CheckMenuItem::new("Follow the app in front", true, true, None);
     let lights = Submenu::new("Lights", true);
@@ -72,6 +73,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     menu.append(&state)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&settings)?;
+    menu.append(&on_screen)?;
     menu.append(&profiles)?;
     menu.append(&follow)?;
     menu.append(&lights)?;
@@ -119,6 +121,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
         if crate::i18n::changes() != language {
             language = crate::i18n::changes();
             settings.set_text(tr("Settings…"));
+            on_screen.set_text(tr("Show the hub on screen"));
             profiles.set_text(tr("Profile"));
             follow.set_text(tr("Follow the app in front"));
             lights.set_text(tr("Lights"));
@@ -159,6 +162,10 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 ctl.stop.store(true, Ordering::SeqCst);
             } else if id == settings.id() {
                 open_settings(&ctl, &active);
+            } else if id == on_screen.id() {
+                if let Err(e) = crate::on_screen::window::open() {
+                    log!("{e:#}");
+                }
             } else if id == follow.id() {
                 let _ = ctl.commands.send(Command::FollowApps(follow.is_checked()));
             } else if let Some((s, _)) = switch.iter().find(|(_, item)| item.id() == id) {
