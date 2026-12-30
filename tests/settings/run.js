@@ -160,8 +160,21 @@ function helpers() {
   }).map((el) => el.outerHTML.slice(0, 160));
   /** Everywhere there is to go: each kind of control, each settings page, each kind of action. */
   window.everywhere = async (visit) => {
-    commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; d.on_screen = { phones: true }; });
+    commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; d.on_screen = { phones: true }; d.claude = { enabled: true, answer: true }; });
     for (const [t] of SHEETS) { select({ t }); await settle(); await visit(`the ${t} page`); }
+    select({ t: 'plugins' });
+    await until(() => S.catalog?.length, 'the catalog');
+    for (const e of [...S.catalog, { ...S.catalog[1], newer: false }]) {
+      catalogPlugin(e);
+      await visit(`the plugin ${e.uuid}`);
+      document.querySelector('#modal .buttons .btn').click();
+    }
+    window.__catalog = [...S.catalog, { ...S.catalog[1], uuid: 'com.added', newer: false }];
+    browseCatalog();
+    await until(() => document.querySelector('#modal .gallery'), 'the plugins');
+    await visit('the plugins to add');
+    window.__catalog = null;
+    document.querySelector('#modal .buttons .btn').click();
     select({ t: 'none' });
     for (const sel of [{ t: 'none' }, { t: 'keypad' }, { t: 'base' }, { t: 'key', i: 3 }, { t: 'dial' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }]) {
       select({ t: 'none' });
@@ -184,7 +197,7 @@ function helpers() {
     actions.push({ lighting: 'profile' }, { sound: 'stop' }, { sound: { folder: 'Sounds', volume: 40 } }, { close: { app: 'spotify', force: true } });
     actions.push(...OBS_DO.map(([k]) => ({ obs: OBS_NEW[k] || k })), { obs: { source: 'Webcam', scene: 'Desk', show: true } });
     actions.push(...SL_DO.map(([k]) => ({ streamlabs: OBS_NEW[k] || k })), ...TWITCH_DO.map(([k]) => ({ twitch: TWITCH_NEW[k] || k })), { twitch: { marker: 'Boss fight' } },
-      ...DISCORD_DO.map(([k]) => ({ discord: k === 'join' ? { join: '' } : k })), { discord: { join: '9', name: 'Lounge' } });
+      ...DISCORD_DO.map(([k]) => ({ discord: k === 'join' ? { join: '' } : k })), { discord: { join: '9', name: 'Lounge' } }, ...CLAUDE_DO.map(([k]) => ({ claude: k })));
     for (const action of actions) {
       commit(() => putKey(P(), 9, { key: 9, icon: 'play', action }));
       select({ t: 'none' });
@@ -201,6 +214,19 @@ function helpers() {
       select({ t: 'none' });
       select({ t: 'key', i: 9 });
       await visit(`a key showing ${name}`);
+    }
+    for (const session of [2, 'MisterHUB']) {
+      commit(() => putKey(P(), 9, { key: 9, show: 'claude', session, action: { claude: 'open' } }));
+      select({ t: 'none' });
+      select({ t: 'key', i: 9 });
+      await visit(`a key for Claude Code session ${session}`);
+    }
+    for (const claude of [{ connected: true, off: true }, { connected: false }, { connected: null }, { connected: null, found: false }, { problem: '…' }]) {
+      window.__claude = { file: 'C:\\settings.json', found: true, adds: '{}', ...claude };
+      select({ t: 'none' });
+      select({ t: 'connections' });
+      await until(() => S.claude === window.__claude || S.claude?.connected === claude.connected, 'Claude Code');
+      await visit(`connections with Claude Code ${JSON.stringify(claude)}`);
     }
     commit(() => putKey(P(), 9, { key: 9, label: '…', confirm: true, action: { volume: 1 }, looks: WHEN.filter(([w]) => w !== 'always').map(([w]) => ({ when: newWhen(w) })) }));
     select({ t: 'none' });
@@ -290,6 +316,89 @@ const TESTS = {
       if (got !== '{"discord":{"join":"7","name":"Lounge"}}') throw new Error(got);
     });
   },
+  async 'adding and updating plugins from the catalog'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (text, root = '#panel') => [...document.querySelectorAll(`${root} button`)].find((b) => b.textContent.trim().toLowerCase() === text.toLowerCase());
+      select({ t: 'plugins' });
+      await until(() => button('Update…'), 'the update');
+      button('Browse plugins…').click();
+      await until(() => document.querySelectorAll('#modal .gallery-card').length === 2, 'the plugins');
+      const search = document.querySelector('#modal input[type=search]');
+      search.value = 'lights';
+      search.dispatchEvent(new Event('input'));
+      same([...document.querySelectorAll('#modal .gallery-card strong')].map((x) => x.textContent), ['Lights at Home']);
+      document.querySelector('#modal .gallery-card').click();
+      await until(() => button('Add', '#modal'), 'the question');
+      const says = document.querySelector('#modal').textContent;
+      for (const s of ['is a program', 'github.com/a/0', 'ab'.repeat(32), 'Node.js', '1.5 MB']) same(says.includes(s), true, s);
+      button('Cancel', '#modal').click();
+      await settle();
+      same(window.__added ?? null, null, 'added without a yes');
+      window.__refuse = 'it isn’t the file';
+      button('Update…').click();
+      await until(() => button('Update', '#modal'), 'the question');
+      same(document.querySelector('#modal').textContent.includes('1.9 → 1.10'), true, 'the versions');
+      button('Update', '#modal').click();
+      await until(() => document.querySelector('#modal').textContent.includes('it isn’t the file'), 'why not');
+      same(window.__added, { uuid: 'com.discord', sha256: 'ab'.repeat(32) });
+      window.__refuse = null;
+      window.__catalog = [];
+      button('Try again', '#modal').click();
+      await until(() => document.querySelector('#modal').hidden && !button('Update…'), 'it being up to date');
+    });
+  },
+
+  async 'connecting Claude Code, and keys for its sessions'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (text, root = '#panel') => [...document.querySelectorAll(`${root} button`)].find((b) => b.textContent.trim().toLowerCase() === text.toLowerCase());
+      const inList = (name) => libraryGroups().flatMap(([, l]) => l).some((a) => a.name === name);
+      select({ t: 'connections' });
+      await until(() => button('Connect…'), 'the button');
+      same(inList('A Claude Code session'), false, 'listed before it can work');
+      button('Connect…').click();
+      await until(() => document.querySelector('.claude-adds'), 'what is added being shown');
+      same(document.querySelector('#modal .path').textContent.includes('.claude'), true, 'the file');
+      button('Cancel', '#modal').click();
+      await settle();
+      same([window.__calls.includes('claudeConnect'), S.doc.claude ?? null], [false, null], 'connected without a yes');
+      button('Connect…').click();
+      await until(() => button('Connect', '#modal'), 'the question');
+      button('Connect', '#modal').click();
+      await until(() => button('Disconnect'), 'being connected');
+      same(S.doc.claude, { enabled: true });
+      same([inList('A Claude Code session'), inList('Allow what Claude asks')], [true, false], 'the list');
+      [...document.querySelectorAll('#panel [role=switch]')].find((b) => /Answer Claude/.test(b.textContent)).click();
+      await settle();
+      same(S.doc.claude, { enabled: true, answer: true });
+      const item = (name) => libraryGroups().flatMap(([, l]) => l).find((a) => a.name === name);
+      applyAction(item('A Claude Code session'), { t: 'key', i: 9 });
+      same(keyOf(P(), 9), { key: 9, show: 'claude', action: { claude: 'open' } });
+      select({ t: 'key', i: 9 });
+      button('By number').click();
+      await settle();
+      same(keyOf(P(), 9).session, 1);
+      same(keyAsk(keyOf(P(), 9), {}, { css: 72 })[0].live.caption, 'Claude 1');
+      button('Show a title instead').click();
+      await settle();
+      same(keyOf(P(), 9), { key: 9, action: { claude: 'open' }, session: 1 });
+      // Allowing asks by itself, and isn't offered where nobody would see what's asked.
+      applyAction(item('Allow what Claude asks'), { t: 'key', i: 9 });
+      select({ t: 'key', i: 9 });
+      same(document.querySelector('#panel').textContent.includes('Ask before it does it'), false, 'asks twice');
+      const ways = () => [...document.querySelectorAll('#panel select[aria-label="What to do with a Claude Code session"]')].map((x) => x.options.length);
+      same(ways(), [3]);
+      commit(() => putKey(P(), 9, { key: 9, hold: { claude: 'open' } }), { panel: true });
+      same(ways(), [2]);
+      select({ t: 'connections' });
+      await until(() => button('Disconnect'), 'the button');
+      button('Disconnect').click();
+      await until(() => button('Connect…'), 'being disconnected');
+      same(S.doc.claude ?? null, null);
+    });
+  },
+
   async 'every action in the list goes on a key and has an editor'(page) {
     await page.open();
     const n = await page.run(async () => {
@@ -672,7 +781,7 @@ const TESTS = {
       const box = document.querySelector('.lib-search');
       same(document.activeElement === box, true, 'Ctrl+F goes to the search');
       const names = LIBRARY.flatMap(([, list]) => list.map((a) => a.name));
-      const extra = ['Lights off / on', 'Record', 'Stream', 'Stay on this profile', ...LIVE.map(([, name]) => name)];
+      const extra = ['Lights off / on', 'Record', 'Stream', 'Stay on this profile', 'A Claude Code session', 'Allow what Claude asks', 'Deny what Claude asks', ...LIVE.map(([, name]) => name)];
       same(Object.keys(ALSO).filter((n) => !names.includes(n) && !extra.includes(n)), [], 'words for things that aren’t there');
       const finds = async (q, name) => {
         box.value = q;
@@ -1021,7 +1130,7 @@ for (const lang of LANGUAGES) {
       return [...found];
     });
     const bad = missed.filter(([t]) => !NAMES.test(t));
-    if (bad.length) throw new Error(`not in ${lang}.json:\n  ${bad.slice(0, 40).map(([t, w]) => `${JSON.stringify(t)}  (${w})`).join('\n  ')}`);
+    if (bad.length) throw new Error(`not in ${lang}.json:\n  ${bad.slice(0, 200).map(([t, w]) => `${JSON.stringify(t)}  (${w})`).join('\n  ')}`);
   };
 }
 

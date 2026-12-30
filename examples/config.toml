@@ -132,7 +132,7 @@
 # front), mic, timer, weather (at the [weather] place), cpu_temp and gpu_temp
 # (LibreHardwareMonitor's web server, or nvidia-smi for an NVIDIA card), cpu, ram, gpu,
 # disk, net_down, net_up, battery, stopwatch, now_playing (the cover, or title, of what plays in any app that shows in Windows' media
-# controls). A clock can take zone = "Tokyo Standard Time".
+# controls), claude (what a Claude Code session is doing, see [claude]). A clock can take zone = "Tokyo Standard Time".
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
@@ -168,7 +168,7 @@
 # applies wins, and the lighting comes back when none does:
 #   [[status_lights]]
 #   when = "mic_muted"     muted, mic_in_use, camera_in_use, playing, timer_running,
-#                          timer_done, always
+#                          timer_done, claude_needs_you, claude_working, claude_done, always
 #   lights = "knobs"       all (the default), base, knobs, sliders
 #   color = "#FF0000"
 #   effect = "breathing"   as for lighting; static if left out
@@ -213,6 +213,20 @@
 #   [api]
 #   enabled = true
 #   port = 4746        (the default)
+#
+# [claude] shows Claude Code's sessions on keys. Connect Claude Code in Settings (Connections)
+# first, which turns this on and adds MisterHUB to Claude Code's own settings:
+#   [claude]
+#   enabled = true
+#   answer = true      keys may allow and deny what Claude asks to do (default false)
+# A key for a session, by its number or its project's folder; without `session`, the one that
+# wants you most:
+#   [[profiles.keys]]
+#   key = 0
+#   show = "claude"
+#   session = 1        or session = "my-project"
+#   action = { claude = "open" }      brings its window to the front; "allow" and "deny" answer
+#                                     ("allow" only as a key's own press, and takes two)
 #
 # [on_screen] lets phones and tablets on your network show the hub and use it, once linked in
 # Settings (Phone & Screen). Encrypted, but for networks you trust: see the guide. Off unless

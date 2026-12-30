@@ -18,6 +18,7 @@ mod actions;
 mod api;
 mod apps;
 mod brightness;
+mod claude;
 mod config;
 mod desktop;
 mod dirs;
@@ -137,6 +138,9 @@ struct Args {
     /// Show the running MisterHUB's hub in a small window on this screen.
     #[arg(long, conflicts_with_all = ["settings", "preview", "mcp"])]
     on_screen: bool,
+    /// Take this copy's hooks out of Claude Code's settings (as the uninstaller does).
+    #[arg(long, hide = true, conflicts_with_all = ["settings", "preview", "mcp"])]
+    claude_disconnect: bool,
     /// Ask the running MisterHUB to quit, and wait until it has (as the installer does).
     #[arg(long, conflicts_with_all = ["settings", "preview", "mcp"])]
     quit: bool,
@@ -148,6 +152,18 @@ static HAS_CONSOLE: AtomicBool = AtomicBool::new(false);
 const STARTER_CONFIG: &str = include_str!("../../../examples/config.toml");
 
 fn main() {
+    // Run by Claude Code each time something happens in it: quickly, and without a word.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == claude::FLAG)
+    {
+        logging::quiet();
+        let given = std::env::args_os().nth(3).map(PathBuf::from);
+        if let Some(config) = given.or_else(Config::default_path) {
+            claude::report(&config);
+        }
+        return;
+    }
     // Under --mcp, stdin and stdout are the assistant's pipes and carry only the protocol.
     let mcp = std::env::args_os().any(|a| a == "--mcp");
     if mcp {
@@ -234,6 +250,13 @@ fn run(args: Args) -> anyhow::Result<()> {
         // The exit code is the answer (for the installer): no message box either way.
         let gone = quit::ask(Duration::from_secs(20));
         std::process::exit(if gone { 0 } else { 1 });
+    }
+    if args.claude_disconnect {
+        // Nobody's there to read what went wrong.
+        if let Err(e) = settings::claude::forget_this_copy() {
+            log!("disconnecting Claude Code: {e:#}");
+        }
+        return Ok(());
     }
     if args.mcp {
         let path = match &args.config {

@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 use crate::actions;
+use crate::claude::{ClaudeDo, Which};
 use crate::icons::IconName;
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +28,9 @@ pub struct Config {
     /// The local API for scripts and AI assistants; off unless turned on.
     #[serde(default)]
     pub api: Api,
+    /// `[claude]`: Claude Code tells MisterHUB what its sessions are doing.
+    #[serde(default)]
+    pub claude: Claude,
     /// `[on_screen]`: the hub on phones. (On this computer's screen it needs no setting.)
     #[serde(default)]
     pub on_screen: OnScreen,
@@ -162,6 +166,12 @@ pub enum When {
     DiscordInVoice,
     /// The hub is pinned to its profile (see [`Action::Pin`]).
     Pinned,
+    /// A Claude Code session waits for permission or an answer (with `[claude]` on).
+    ClaudeNeedsYou,
+    /// One is at work.
+    ClaudeWorking,
+    /// One finished, and you haven't opened it from the hub since.
+    ClaudeDone,
     /// This app is in front: `when = { app = "spotify" }`, named as in a profile's `apps`.
     App(AppRule),
     /// It's between these times: `when = { time = "22:00-07:00" }`.
@@ -410,11 +420,21 @@ pub struct Api {
 impl Api {
     pub const DEFAULT_PORT: u16 = 4746;
 
-    /// The port to listen on while the API is on.
-    pub fn listen(&self) -> Option<u16> {
-        self.enabled
-            .then(|| self.port.unwrap_or(Self::DEFAULT_PORT))
+    fn port(&self) -> u16 {
+        self.port.unwrap_or(Self::DEFAULT_PORT)
     }
+}
+
+/// `[claude]`: Claude Code's sessions on keys (see [`crate::claude`]). Its hooks reach MisterHUB
+/// on the API's port, which is open to them alone while the API itself is off.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claude {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Whether keys can allow or deny what Claude asks to do.
+    #[serde(default)]
+    pub answer: bool,
 }
 
 /// `[on_screen]`: a page that shows the hub and works like it (see [`crate::on_screen`]).
@@ -742,6 +762,9 @@ pub struct KeyBinding {
     /// For a clock: a Windows time zone, e.g. `zone = "Tokyo Standard Time"`. The key's
     /// label, if it has one, then names the place under the time.
     pub zone: Option<String>,
+    /// For a key that shows or acts on a Claude Code session: which, by its number (`session =
+    /// 1`) or its project's folder (`session = "MisterHUB"`).
+    pub session: Option<Which>,
     /// A second state: each short press runs the action of the state the key is in, then
     /// switches to the other one, which the key then looks like.
     pub toggle: Option<KeyToggle>,
@@ -1220,10 +1243,12 @@ pub enum Live {
     Disk,
     /// The computer's own battery.
     Battery,
+    /// What a Claude Code session is doing: the key's `session`, or the one that wants you most.
+    Claude,
 }
 
 impl Live {
-    pub const ALL: [Live; 17] = [
+    pub const ALL: [Live; 18] = [
         Live::Clock,
         Live::Volume,
         Live::AppVolume,
@@ -1241,6 +1266,7 @@ impl Live {
         Live::Disk,
         Live::Battery,
         Live::Stopwatch,
+        Live::Claude,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1262,6 +1288,7 @@ impl Live {
             Live::Disk => "disk",
             Live::Battery => "battery",
             Live::Stopwatch => "stopwatch",
+            Live::Claude => "claude",
         }
     }
 
@@ -1415,6 +1442,10 @@ pub enum Action {
     /// ask about unsaved work; `close = "app_in_front"` the window in front; `close = { app =
     /// "spotify", force = true }` ends it there and then, unsaved work and all.
     Close(CloseApp),
+    /// For a Claude Code session, the key's `session` or the one that wants you most: bring its
+    /// window to the front (`claude = "open"`), or answer what it asks (`"allow"`, `"deny"`).
+    /// Allowing takes two presses of a key, the first of which shows what's asked.
+    Claude(ClaudeDo),
     /// Play a sound file: `sound = "sounds/ding.mp3"`, or `{ file = "...", volume = 50 }`; a
     /// random one with `{ folder = "sounds" }`. `sound = "stop"` stops all of them.
     Sound(Sound),
@@ -2365,7 +2396,9 @@ impl Config {
                 if let Some(t) = &mut k.toggle {
                     t.flip = Some(Action::Toggle(k.key));
                 }
-                if k.confirm && k.press().is_some() {
+                // Allowing what Claude asks does its own asking.
+                let asks = matches!(k.press(), Some(Action::Claude(ClaudeDo::Allow)));
+                if k.confirm && !asks && k.press().is_some() {
                     k.ask = Some(Action::Confirm(k.key));
                 }
             }
@@ -2495,6 +2528,10 @@ impl Config {
                         crate::apps::check(app)
                             .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
                     }
+                    if let Some(s) = &k.session {
+                        s.check()
+                            .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
+                    }
                     for l in &k.looks {
                         l.when
                             .check()
@@ -2518,7 +2555,18 @@ impl Config {
             if let Some(level) = p.lighting.levels().flatten().find(|&l| l > 100) {
                 bail!(ctx(format!("lighting brightness {level} is over 100")));
             }
+            // Only a key's own press may allow what Claude asks: the key shows what that is.
+            let own_press = |a: &Action| {
+                p.key_lists()
+                    .flat_map(|(_, keys)| keys)
+                    .filter(|k| k.toggle.is_none())
+                    .filter_map(|k| k.action.as_ref())
+                    .any(|x| std::ptr::eq(x, a))
+            };
             for a in p.all_actions() {
+                if *a == Action::Claude(ClaudeDo::Allow) && own_press(a) {
+                    continue;
+                }
                 check_action(a, &names, false).map_err(|e| anyhow::anyhow!(ctx(e)))?;
             }
             for (no, f) in &p.faders {
@@ -2601,7 +2649,7 @@ impl Config {
         {
             bail!("on_screen.port {port} is below 1024");
         }
-        if self.on_screen.phones && self.api.listen() == Some(self.on_screen.port()) {
+        if self.on_screen.phones && self.api_port() == Some(self.on_screen.port()) {
             bail!(
                 "api.port and on_screen.port are both {}",
                 self.on_screen.port()
@@ -2616,6 +2664,26 @@ impl Config {
             );
         }
         Ok(())
+    }
+
+    /// The port to listen on for scripts, or for Claude Code's hooks alone.
+    pub fn api_port(&self) -> Option<u16> {
+        (self.api.enabled || self.claude.enabled).then(|| self.api.port())
+    }
+
+    /// Whether what Claude asks can be answered here: it's turned on, and there's a key for it.
+    pub fn answers_claude(&self) -> bool {
+        self.claude.enabled
+            && self.claude.answer
+            && self.profiles.iter().any(|p| {
+                let answers =
+                    |a: &Action| matches!(a, Action::Claude(ClaudeDo::Allow | ClaudeDo::Deny));
+                p.all_actions().into_iter().any(|a| match a {
+                    Action::Macro(steps) => steps.iter().any(answers),
+                    Action::ByApp(apps) => apps.values().any(answers),
+                    a => answers(a),
+                })
+            })
     }
 
     pub fn start_profile(&self) -> usize {
@@ -2788,6 +2856,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
             if let Some(b) = s.brightness.filter(|&b| b > 100) {
                 return Err(format!("lighting brightness {b} is over 100"));
             }
+        }
+        Action::Claude(ClaudeDo::Allow) => {
+            return Err("claude = \"allow\" is only for a key's own press".into());
         }
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
         Action::Confirm(_) => return Err("confirm is set on the key, not as an action".into()),
@@ -3286,6 +3357,50 @@ mod tests {
         assert!(with("[screensaver]\nafter = 0").is_err());
         assert!(with("[screensaver]\nbrightness = 101").is_err());
         assert!(with("[screensaver]\nshow = 'sparkles'").is_err());
+    }
+
+    #[test]
+    fn claude_code_keys() {
+        let of = |keys: &str| {
+            Config::parse(&format!(
+                "[claude]\nenabled = true\nanswer = true\n[[profiles]]\nname = \"a\"\n{keys}"
+            ))
+        };
+        let cfg = of(
+            "[[profiles.keys]]\nkey = 0\nshow = \"claude\"\nsession = 2\n\
+             action = { claude = \"open\" }\n\
+             [[profiles.keys]]\nkey = 1\nsession = \"MisterHUB\"\nconfirm = true\n\
+             action = { claude = \"allow\" }",
+        )
+        .unwrap();
+        assert_eq!(cfg.api_port(), Some(Api::DEFAULT_PORT));
+        assert!(cfg.answers_claude());
+        let p = &cfg.profiles[0];
+        assert_eq!(p.key(0).unwrap().session, Some(Which::Number(2)));
+        // It asks by itself, so once is enough.
+        assert_eq!(p.key(1).unwrap().ask, None);
+        assert!(!of("").unwrap().answers_claude());
+        assert_eq!(
+            Config::parse("[[profiles]]\nname = \"a\"")
+                .unwrap()
+                .api_port(),
+            None
+        );
+        // Allowing is for a key's own press: nowhere it could happen unseen.
+        for bad in [
+            "[[profiles.keys]]\nkey = 0\nhold = { claude = \"allow\" }",
+            "[[profiles.keys]]\nkey = 0\naction = { macro = [{ claude = \"allow\" }] }",
+            "[[profiles.keys]]\nkey = 0\naction = { by_app = { \"*\" = { claude = \"allow\" } } }",
+            "[[profiles.keys]]\nkey = 0\naction = { claude = \"allow\" }\ntoggle = {}",
+            "[profiles.dial]\npress = { claude = \"allow\" }",
+            "[[profiles.keys]]\nkey = 0\nsession = 0",
+            "[[profiles.keys]]\nkey = 0\nsession = \" \"",
+        ] {
+            assert!(of(bad).is_err(), "{bad}");
+        }
+        assert!(of("[profiles.dial]\npress = { claude = \"deny\" }").is_ok());
+        let allow = Action::Claude(ClaudeDo::Allow);
+        assert!(cfg.check(&allow).is_err());
     }
 
     #[test]

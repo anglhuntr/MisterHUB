@@ -10,6 +10,8 @@
 pub(crate) mod backups;
 mod base;
 mod bundle;
+mod catalog;
+pub mod claude;
 pub(crate) mod doc;
 mod gallery;
 pub(crate) mod live;
@@ -334,6 +336,9 @@ impl State {
             "secretHas" => {
                 secret_name(&args["name"]).map(|n| json!(crate::secrets::get(n).is_some()))
             }
+            "claude" => claude::status(&self.opts.config),
+            "claudeConnect" => claude::connect(&self.opts.config),
+            "claudeDisconnect" => claude::disconnect(&self.opts.config),
             "midiOutputs" => Ok(json!(crate::midi::outputs())),
             "midiTest" => {
                 let device = args["device"]
@@ -444,6 +449,10 @@ impl State {
                 }
                 None => Err(anyhow::anyhow!("no link called {}", args["name"])),
             },
+            "catalogPage" => catalog::page(args["uuid"].as_str().unwrap_or("")).map(|url| {
+                crate::desktop::open(&url);
+                Json::Null
+            }),
             "openNotices" => match notices() {
                 Some(file) => {
                     open_in_notepad(&file);
@@ -511,6 +520,15 @@ impl State {
             "pictures" => {
                 let args = args.clone();
                 Box::new(move || pictures::draw(&args, &dir))
+            }
+            "catalogList" => {
+                let config = self.opts.config.clone();
+                Box::new(move || catalog::list(&config))
+            }
+            "catalogAdd" => {
+                let config = self.opts.config.clone();
+                let (uuid, sha256) = (text("uuid"), text("sha256"));
+                Box::new(move || catalog::add(&config, &uuid, &sha256))
             }
             "galleryList" => Box::new(gallery::list),
             "galleryGet" => {

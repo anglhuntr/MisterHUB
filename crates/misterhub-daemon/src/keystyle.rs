@@ -23,6 +23,8 @@ pub enum Art {
     Temperature,
     /// A WMO weather code, and whether it's night there.
     Weather(u8, bool),
+    /// What a Claude Code session is doing.
+    Claude(crate::claude::State),
 }
 
 const WHITE: Color = Color([255, 255, 255]);

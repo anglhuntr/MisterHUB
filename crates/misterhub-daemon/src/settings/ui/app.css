@@ -354,6 +354,7 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .gallery-card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 10px; background: var(--card-2); border: 1px solid transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
 .gallery-card:hover { border-color: var(--hover-line); }
 .gallery-card p { margin: 0; color: var(--text-2); font-size: 13.5px; }
+.gallery-card p.hint { margin-top: auto; color: var(--text-3); }
 .modal.wide:has(.gallery-review) { width: min(760px, calc(100vw - 40px)); }
 .gallery-review { overflow-y: auto; min-height: 0; margin-bottom: 14px; }
 .gallery-top { display: grid; grid-template-columns: 260px 1fr; gap: 16px; align-items: start; }
@@ -900,8 +901,18 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .pi-box { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #2d2d2d; }
 .pi-box > .hint { padding: 10px; margin: 0; background: var(--card); }
 .pi-frame { display: block; width: 100%; height: 420px; border: 0; background: #2d2d2d; }
+.link { border: 0; padding: 0; background: none; color: var(--accent-text, var(--text)); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.facts { display: grid; gap: 6px; margin: 12px 0; }
+.facts ~ .notice { margin-bottom: 18px; }
+.fact { display: grid; grid-template-columns: 110px 1fr; gap: 12px; align-items: baseline; }
+.fact > :first-child { color: var(--text-3); }
+.fact > :last-child { min-width: 0; justify-self: start; overflow-wrap: anywhere; text-align: left; user-select: text; }
+.fact .sum { font-size: 12px; color: var(--text-2); }
+.claude-adds { max-height: 260px; overflow: auto; }
 .plugin-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .plugin { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); }
+.plugin > .grow { flex: 1; min-width: 0; }
+.plugin > .btn { flex: none; }
 .plugin img, .plugin-noicon { width: 40px; height: 40px; border-radius: 8px; object-fit: contain; background: var(--bg); flex: none; }
 .plugin-name { font-weight: 600; }
 .plugin-ver { color: var(--text-3); font-weight: 500; }

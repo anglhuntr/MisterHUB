@@ -50,7 +50,10 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   computer, or on a phone or tablet on your network, with or without a hub
   ([more below](#on-your-screen-and-your-phone)).
 - **Stream Deck plugins** on keys, the dial and the knobs, inside multi-step actions, and with
-  the profiles they come with.
+  the profiles they come with. A catalog of free ones that were checked to run adds and updates
+  them from their authors' own pages.
+- **Claude Code sessions** on keys: working, done, or waiting for you. Press one to go to its
+  window, or allow and deny what Claude asks from the hub (off until you turn it on).
 - **Behaves well:** a screensaver, dark when the PC sleeps or the monitors turn off, the hub
   handed back to its firmware on exit, light or dark theme, changes saved as you make them,
   and a short tour the first time.
@@ -64,6 +67,10 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 | Four styles for the keys | Lighting, shown on your hub |
 |---|---|
 | ![The keypad's settings with the four key styles: soft gradient, solid, glow and classic](docs/screenshots/key-styles.png) | ![The Lighting page: the lit hub beside the effects, colors and brightness](docs/screenshots/lighting.png) |
+
+| Plugins, added from their authors' pages | Claude Code sessions on keys |
+|---|---|
+| ![The plugin catalog: calendar, clocks, Sonos, OBS, Docker and more](docs/screenshots/plugins.png) | ![Keys for Claude Code sessions: one asks, one works, one is done](docs/screenshots/claude.png) |
 
 ## On your screen and your phone
 
@@ -110,7 +117,8 @@ No account and no usage data. MisterHUB goes online only for these:
 
 - **Updates:** once a day it asks GitHub for the newest release (General › Updates turns it off).
 - **Weather keys:** [Open-Meteo](https://open-meteo.com), for the place you type in.
-- **When you ask:** the profile gallery (GitHub), extra icons (Tabler Icons via jsDelivr) and
+- **When you ask:** the profile gallery (GitHub), the plugin catalog and its plugins (GitHub;
+  a download must match the catalog's checksum), extra icons (Tabler Icons via jsDelivr) and
   Node.js for plugins (nodejs.org; the download must match a checksum list signed by the
   Node.js team).
 - **What you set up yourself:** OBS, Streamlabs Desktop, Twitch, Discord, Home Assistant, the
@@ -130,7 +138,8 @@ Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module, scroll wh
 | Monitors-off handling, MIDI | Native-speaker checks of the translations |
 | Installer, portable zip, update check | The hub on Android phones and on tablets |
 | Stream Deck plugins (Node.js and native) | The dial's menu, lighting keys and the dots on app keys on a hub |
-| The hub on screen and on an iPhone | |
+| The hub on screen and on an iPhone | Push to talk, monitor inputs and Claude Code keys on a hub |
+| Claude Code sessions, Allow and Deny, with the hub on screen | Catalog plugins together with the app or device they are for |
 
 Not done yet: code signing. Won't be done: firmware updates (bricking risk).
 

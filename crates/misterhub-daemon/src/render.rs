@@ -111,6 +111,11 @@ pub struct Face<'a> {
 /// The side of a key on the hub, in pixels, which sizes on keys are given for.
 const KEY_PX: f32 = 72.0;
 
+/// The smallest writing, in pixels, in which a key shows what Claude asks to be allowed.
+const SMALLEST_ASKED: f32 = 11.0;
+/// Where a word goes on in the next line.
+const BROKEN: char = '\u{ac}';
+
 /// What draws a key's icon.
 #[derive(Clone, Copy)]
 pub enum IconArt<'a> {
@@ -434,6 +439,76 @@ impl Renderer {
             draw_dot(&mut img, dot);
         }
         img
+    }
+
+    /// A key showing all of `text` that Claude asks to be allowed, or none when it doesn't fit.
+    /// Where a word is broken over two lines there's a mark that can't be typed, so it can't be
+    /// taken for a space.
+    pub fn asked_face(&self, (w, h): (u32, u32), text: &str) -> Option<RgbImage> {
+        let k = w as f32 / KEY_PX;
+        let (wide, high) = (w as f32 - 8.0 * k, h as f32 - 6.0 * k);
+        let mut px = 18.0;
+        let lines = loop {
+            let lines = self.break_lines(text, wide, px * k);
+            if self.measure(&lines, px * k).1 <= high {
+                break lines;
+            }
+            px -= 1.0;
+            if px < SMALLEST_ASKED {
+                return None;
+            }
+        };
+        let mut img = RgbImage::from_pixel(w, h, Rgb([0xFF, 0xB0, 0x20]));
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        self.draw_text_at(&mut img, &lines, cx, cy, px * k, Color([26, 18, 6]));
+        Some(img)
+    }
+
+    /// `text` in lines no wider than `wide`, broken at spaces, and inside words too long for a
+    /// line with [`BROKEN`] at the break.
+    fn break_lines(&self, text: &str, wide: f32, px: f32) -> String {
+        let fits = |s: &str| self.line_width(s, px) <= wide;
+        let mut lines: Vec<String> = Vec::new();
+        let mut line = String::new();
+        for word in text.split(' ') {
+            let joined = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if fits(&joined) {
+                line = joined;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            for ch in word.chars() {
+                if !line.is_empty() && !fits(&format!("{line}{ch}{BROKEN}")) {
+                    line.push(BROKEN);
+                    lines.push(std::mem::take(&mut line));
+                }
+                line.push(ch);
+            }
+        }
+        lines.push(line);
+        lines.join("\n")
+    }
+
+    /// One line of `text`, cut short with an ellipsis when it's wider than `wide` at `px`.
+    pub fn shorten(&self, text: &str, wide: f32, px: f32) -> String {
+        let text = text.lines().next().unwrap_or("").trim();
+        if self.line_width(text, px) <= wide {
+            return text.to_owned();
+        }
+        let mut c: Vec<char> = text.chars().collect();
+        loop {
+            c.pop();
+            let cut = format!("{}\u{2026}", c.iter().collect::<String>().trim_end());
+            if c.len() <= 1 || self.line_width(&cut, px) <= wide {
+                return cut;
+            }
+        }
     }
 
     /// The largest size up to `max_px` at which `text` fits `max_w` × `max_h`.
@@ -1102,6 +1177,27 @@ pub(crate) fn blend(under: Rgb<u8>, over: Rgb<u8>, alpha: f32) -> Rgb<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_claude_asks_is_shown_in_full_or_not() {
+        let r = Renderer::new(None).unwrap();
+        let shown = |t: &str| r.asked_face((72, 72), t).is_some();
+        assert!(shown("ls") && shown("git push origin main") && shown("npm run build -- --prod"));
+        assert!(!shown(&"word ".repeat(30)) && !shown(&"x".repeat(120)));
+        // Whatever the breaks, it's all there, and a broken word can't pass for two.
+        for text in [
+            "cargo test --workspace --locked",
+            "rm -rf /home/someone/projects",
+        ] {
+            let lines = r.break_lines(text, 64.0, 12.0);
+            assert!(lines.contains('\n'));
+            let back = lines.replace(&format!("{BROKEN}\n"), "").replace('\n', " ");
+            assert_eq!(back, text);
+        }
+        assert_eq!(r.shorten("app", 60.0, 13.0), "app");
+        let cut = r.shorten("a-rather-long-project-name", 60.0, 13.0);
+        assert!(cut.ends_with('\u{2026}') && cut.starts_with("a-r"), "{cut}");
+    }
 
     fn renderer() -> Option<Renderer> {
         Renderer::new(None).ok()

@@ -569,8 +569,47 @@ PC's paths filled in. An assistant connected this way can do anything the settin
 including binding keys to programs; the server asks it to check with you before changing the
 config or typing and starting things.
 
+## Claude Code on the hub
+
+Keys can show what your [Claude Code](https://claude.com/claude-code) sessions are doing: blue
+while one works, amber when it needs you, green when it's done, red when something went wrong.
+
+**To set it up,** open **Settings** › **Connections** › **Claude Code** and pick **Connect…**. It
+shows the file it changes (`settings.json` in `~/.claude`, or in `CLAUDE_CONFIG_DIR`) and the
+entries it adds: hooks that run `MisterHUB.exe --claude-hook` when a session starts, works, asks
+or ends. The rest of the file stays as it is, with a copy beside it
+(`settings.json.before-misterhub`). **Disconnect** takes the entries out, and so does uninstalling.
+Then add keys from **Claude Code** in the list, or the **Claude Code sessions** idea.
+
+- **Which session:** a key can follow a session by number (they count up from 1 as they start),
+  by project folder, or whichever wants you most.
+- **A press** brings the session's window to the front. With several terminal tabs in one window,
+  it's the window that comes, not the tab.
+- **Allow and Deny** are off until you turn on **Answer Claude from the hub**. Allow takes two
+  presses: the first shows the request on the key, all of it, and the second allows it once. A
+  request too long for the key can't be allowed from it. Claude Code asks in its own window too, and the
+  first answer counts. If you answer there, the key stays amber until that step is done.
+- **Looks and status lights** can go by it: *Claude needs you*, *is working*, *is done*.
+- **What MisterHUB is told:** the session's id, its folder, the kind of event, and what a tool is
+  about to do when Claude asks for permission. Your prompts and Claude's answers aren't passed
+  on, and nothing leaves the PC. It arrives on the local API's port with the same token; with the
+  API off, that port answers nothing else.
+
+In a config: `show = "claude"`, `session = 1` or `session = "my-project"`, and
+`action = { claude = "open" }`, `"allow"` or `"deny"`, with `[claude]` `enabled` and `answer`.
+
 ## Stream Deck plugins
 
+- **Settings** › **Plugins** › **Browse plugins…** lists free, open-source plugins that were
+  checked to start, draw their keys and take presses in MisterHUB on Windows. Ones made for a
+  program or device say so when they weren't tried with it. The list is
+  [`plugins.json`](https://github.com/anglhuntr/MisterHUB-profiles/blob/main/plugins.json) in the
+  gallery's repository. It holds no plugins: each is downloaded from its author's releases on
+  GitHub and added only if it's the very file that was checked, by its SHA-256. That shows the file
+  wasn't changed, not that it's safe.
+- An installed plugin on the list gets an **Update…** button once a newer version has been checked
+  and listed. MisterHUB looks when you open the Plugins page, and nothing updates by itself.
+- Any other plugin goes in with **Add from a file…** (a `.streamDeckPlugin` file).
 - Plugins live in `Plugins` beside the config, their settings in `plugin-settings.json`, and
   what each one writes to its log in `%LOCALAPPDATA%\MisterHUB\plugins`.
 - Plugins written in JavaScript need Node.js 20 or newer. MisterHUB uses the one on `PATH`, or
@@ -582,7 +621,8 @@ config or typing and starting things.
 - Plugins are programs and run as you: add only ones you trust. Each one is stopped with
   MisterHUB, and restarted (up to three times a minute) if it stops by itself.
 - Older plugins that run as a web page (`CodePath` of an `.html` file) run in a hidden
-  WebView2 window, which sees only that plugin's own files.
+  WebView2 window, which sees only that plugin's own files. It can reach any address on the
+  network and read the answer, as plugins that are programs can.
 - A plugin's action can also run as a step, a hold, a line of the dial's menu or anywhere else
   an action goes: pick **Plugin action**. An action with two states, such as muted and not, can
   be set to one of them. The plugin is told it's in a multi-action, and doesn't draw there.

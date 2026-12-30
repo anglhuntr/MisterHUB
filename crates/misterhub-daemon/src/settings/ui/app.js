@@ -574,7 +574,7 @@ const ACTIONS = [
   ['seek', 'Seek in media'], ['timer', 'Timer'], ['stopwatch', 'Stopwatch'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
   ['sound', 'Play a sound'], ['close', 'Close an app'],
   ['obs', 'OBS Studio'], ['streamlabs', 'Streamlabs Desktop'], ['twitch', 'Twitch'], ['discord', 'Discord'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
-  ['plugin', 'Plugin action'],
+  ['claude', 'Claude Code'], ['plugin', 'Plugin action'],
   ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
 /** A monitor's inputs, as the config and people call them. */
@@ -625,6 +625,13 @@ const DISCORD_DO = [
 ];
 /** The programs and services a key can show the state of, as the config and people call them. */
 const FOLLOWED = { obs: 'OBS', streamlabs: 'Streamlabs Desktop', twitch: 'Twitch', discord: 'Discord' };
+/** What a key does with a Claude Code session. */
+const CLAUDE_DO = [['open', 'Go to the session'], ['allow', 'Allow what it asks'], ['deny', 'Deny what it asks']];
+/** What a key for `session` is called while there's no such session, as service.rs has it. */
+function claudeName(session) {
+  if (typeof session === 'number') return `Claude ${session}`;
+  return String(session || '').trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Claude';
+}
 /** What those do that is over at once: there is nothing to show as on. */
 const AT_ONCE = ['replay', 'transition', 'clip', 'marker', 'say', 'title', 'ad', 'snooze_ad', 'clear_chat', 'leave'];
 /** Home Assistant services most keys want. */
@@ -638,7 +645,10 @@ const LIVE = [
   ['cpu_temp', 'CPU temperature', '54\u00b0', 'CPU TEMP'], ['gpu_temp', 'GPU temperature', '48\u00b0', 'GPU TEMP'],
   ['net_down', 'Download speed', '12.4', '\u2193 MB/s'], ['net_up', 'Upload speed', '860', '\u2191 KB/s'], ['disk', 'Disk', '12%', 'DISK'],
   ['battery', 'Battery', '82%', 'BATTERY'], ['stopwatch', 'Stopwatch', '1:23', 'STOPWATCH'],
+  ['claude', 'Claude Code session', 'Working', 'Claude'],
 ];
+/** What names a live key: for a Claude Code session, which one it is. */
+const liveLabel = (k) => (k?.show === 'claude' ? claudeName(k.session) : k?.label);
 /** Readings with a history, which a key can show as a line. */
 const LOADS = ['cpu', 'ram', 'gpu', 'disk'];
 /** A made-up history, for pictures of keys that aren't on the hub. */
@@ -654,6 +664,7 @@ function madeUp(name, dial) {
   return {
     value: dial && value.endsWith('%') ? String(level) : value, caption: dial && name === 'volume' ? 'VOLUME' : caption, level, dim: false,
     ...(LOADS.includes(name) ? { was: MADE_UP } : {}), ...(name === 'weather' ? { code: 2 } : {}), ...(name === 'now_playing' ? { playing: true } : {}),
+    ...(name === 'claude' ? { state: 'working' } : {}),
   };
 }
 
@@ -669,6 +680,8 @@ function liveNow(name, dial, zone, label) {
     if (!z) return { value: '12:34', caption: named || zone.replace(/ Standard Time$/, ''), level: null, dim: !S.extra };
     return { value: z.time, caption: named || (dial ? z.dial : z.key), level: null, dim: false };
   }
+  // What the sessions are doing is only on the hub: here it's the key at rest.
+  if (name === 'claude') return { value: 'Ready', caption: label || 'Claude', level: null, dim: false, state: 'idle' };
   const deg = (v, caption) => (v == null ? { value: '\u2013', caption, level: null, dim: true } : { value: `${v}\u00b0`, caption, level: Math.max(0, Math.min(100, v)), dim: false });
   if (S.extra && name === 'cpu_temp') return deg(S.extra.temps?.cpu, 'CPU TEMP');
   if (S.extra && name === 'gpu_temp') return deg(S.extra.temps?.gpu, 'GPU TEMP');
@@ -784,7 +797,7 @@ function reading(name, v, gauge) {
   return {
     kind: name, value: String(v.value), caption: String(v.caption ?? ''), level: v.level == null ? null : Math.round(v.level), dim: !!v.dim,
     ...(gauge === 'graph' && v.was ? { was: v.was } : {}),
-    ...(v.code == null ? {} : { code: v.code, night: !!v.night }),
+    ...(v.code == null ? {} : { code: v.code, night: !!v.night }), ...(v.state ? { state: v.state } : {}),
     ...(v.playing === undefined ? {} : { playing: v.playing, cover: !!v.cover }),
   };
 }
@@ -797,7 +810,7 @@ function keyAsk(k, pad, { css, at, sample = false }) {
   const ask = { keypad: only(pad, ['style', 'key_color', 'text_color']), key: only(k, DRAWN), scale: picScale(css, 72) };
   const live = liveOf(k?.show)?.[0];
   if (live) {
-    const v = sample ? madeUp(live, false) : liveNow(live, false, k.zone, k.label);
+    const v = sample ? madeUp(live, false) : liveNow(live, false, k.zone, liveLabel(k));
     return [{ ...ask, live: reading(live, v, k.gauge) }, v.cover];
   }
   if (at !== undefined && pad?.scene && !k?.image && !k?.color) {
@@ -1037,8 +1050,19 @@ async function loadPlugins() {
     const list = await MH.call('plugins');
     const changed = JSON.stringify(list) !== JSON.stringify(S.plugins);
     S.plugins = list;
+    if (changed && S.catalog) loadCatalog();
     if (changed) { renderStage(); if (['plugins', 'key', 'dial', 'knob'].includes(S.sel.t)) renderPanel(); }
   } catch { /* keep the last list */ }
+}
+
+/** The plugin catalog, for its updates: without it (offline, say) there are none to show. */
+async function loadCatalog() {
+  try {
+    const list = await MH.call('catalogList') || [];
+    const changed = JSON.stringify(list) !== JSON.stringify(S.catalog);
+    S.catalog = list;
+    if (changed && S.sel.t === 'plugins' && !busy()) renderPanel();
+  } catch { S.catalog ||= []; }
 }
 
 /** Choosing between MisterHUB's own actions and a plugin's, for a key (`keys`) or a dial or knob. */
@@ -1511,6 +1535,7 @@ function describeAction(a) {
     if (kind === 'ad') return `Play an ad (${v.ad} s)`;
     return TWITCH_DO.find(([k]) => k === kind)?.[1] || 'Twitch';
   }
+  if (a.claude !== undefined) return CLAUDE_DO.find(([k]) => k === a.claude)?.[1] || 'Claude Code';
   if (a.discord !== undefined) {
     const v = a.discord;
     if (typeof v === 'object') return v.name ? `Join ${v.name}` : 'Join or leave a voice channel';
@@ -1655,7 +1680,7 @@ const LIBRARY = [
 const LIVE_ICONS = {
   clock: 'clock', volume: 'volume', app_volume: 'music', cpu: 'bolt', ram: 'bolt', gpu: 'monitor', now_playing: 'music',
   mic: 'mic', timer: 'stopwatch', weather: 'cloud', cpu_temp: 'bolt', gpu_temp: 'bolt',
-  net_down: 'down', net_up: 'up', disk: 'save', battery: 'bolt', stopwatch: 'stopwatch',
+  net_down: 'down', net_up: 'up', disk: 'save', battery: 'bolt', stopwatch: 'stopwatch', claude: 'robot',
 };
 /** What people also call the things in the list, for its search. */
 const ALSO = {
@@ -1700,6 +1725,9 @@ const ALSO = {
   'Lights off / on': 'led rgb glow',
   'Record': 'recording capture video',
   'Stream': 'go live broadcast',
+  'A Claude Code session': 'ai agent assistant coding robot',
+  'Allow what Claude asks': 'ai agent permission yes approve',
+  'Deny what Claude asks': 'ai agent permission no refuse',
 };
 /** Whether something in the list, from group `g`, is what `q` looks for: each word of it is in
  * the name, the title it gives a key, its group or what people also call it. */
@@ -1777,12 +1805,21 @@ function libraryGroups() {
       { name: 'Push to talk on or off', icon: 'mic', label: 'Push to talk', action: { discord: 'push_to_talk' } },
     ]]);
   }
+  if (S.doc.claude?.enabled) {
+    groups.push(['Claude Code', [
+      { name: 'A Claude Code session', icon: 'robot', show: 'claude', action: { claude: 'open' } },
+      ...(S.doc.claude.answer ? [
+        { name: 'Allow what Claude asks', icon: 'check', label: 'Allow', color: '#1B5E20', action: { claude: 'allow' } },
+        { name: 'Deny what Claude asks', icon: 'close', label: 'Deny', color: '#7F1D1D', action: { claude: 'deny' } },
+      ] : []),
+    ]]);
+  }
   groups.push(['Pages', [
     { name: 'Next page', icon: 'forward', label: 'More', action: { page: 'next' } },
     { name: 'Previous page', icon: 'back', label: 'Back', action: { page: 'previous' } },
     { name: 'Turn pages', icon: 'forward', turn: { clockwise: { page: 'next' }, anticlockwise: { page: 'previous' } }, press: { page: 1 } },
   ]]);
-  groups.push(['Live tiles', LIVE.map(([n, name]) => ({ name, icon: LIVE_ICONS[n] || 'info', show: n }))]);
+  groups.push(['Live tiles', LIVE.filter(([n]) => n !== 'claude').map(([n, name]) => ({ name, icon: LIVE_ICONS[n] || 'info', show: n }))]);
   const plugins = (S.plugins?.plugins || []).flatMap((p) => p.actions
     .filter((a) => a.keys || a.dials)
     .map((a) => ({ name: a.name, plugin: a.uuid, keys: a.keys, dials: a.dials, img: a.icon, from: p.name })));
@@ -1982,6 +2019,8 @@ const IDEAS = [
         { name: 'Leave the voice channel', label: 'Leave', icon: 'phone', color: '#7F1D1D', action: { discord: 'leave' } }] },
   ]],
   ['Work', [
+    { name: 'Claude Code sessions', icon: 'robot', about: 'See from across the desk which session is working, done or needs you. Press a key to go to it.', needs: 'claude',
+      keys: [1, 2, 3, 4].map((session) => ({ show: 'claude', session, action: { claude: 'open' } })) },
     { name: 'Edit text', icon: 'edit', about: 'Undo, copy, paste, find and save, in any app.',
       keys: ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', { name: 'Select all', label: 'All', icon: 'check', action: { keys: 'ctrl+a' } },
         { name: 'Find', label: 'Find', icon: 'search', action: { keys: 'ctrl+f' } }, { name: 'Save', label: 'Save', icon: 'save', action: { keys: 'ctrl+s' } }] },
@@ -2058,11 +2097,11 @@ function addIdea(idea, fresh = false) {
   }, { panel: true });
   S.sel = { t: 'none' };
   if (idea.dial) select({ t: 'dial' });
-  const off = idea.needs && !S.doc[idea.needs];
+  const off = idea.needs && !(idea.needs === 'claude' ? S.doc.claude?.enabled : S.doc[idea.needs]);
   if (off) select({ t: 'connections' });
   renderAll();
   showPicked();
-  toast(off ? `Added. Turn ${FOLLOWED[idea.needs]} on here to use the keys.`
+  toast(off ? `Added. Turn ${FOLLOWED[idea.needs] || 'Claude Code'} on here to use the keys.`
     : fresh ? `“${P().name}” is a profile of its own now.`
       : idea.dial ? 'The dial has a menu now. Undo (Ctrl+Z) takes it back.'
         : stuck ? `Added page ${page + 1}. Put “Next page” (under Pages in the list) on a key or knob of each page, so the hub can turn to it.`
@@ -2101,8 +2140,11 @@ function labelOf(a) {
 function keyFrom(a, i) {
   const k = { key: i };
   if (a.plugin) k.plugin = { action: a.plugin, id: newId() };
-  else if (a.show) k.show = a.show;
-  else {
+  else if (a.show) {
+    k.show = a.show;
+    if (a.action) k.action = clone(a.action);
+    if (a.session) k.session = a.session;
+  } else {
     k.action = clone(a.action);
     const label = labelOf(a);
     if (label) k.label = label;
@@ -2637,7 +2679,7 @@ function renderStage() {
       ondragleave: (e) => e.currentTarget.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from) dropKey(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
-      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, k.label).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': k.label || null }, liveKeyKids(liveOf(k.show)[0], k.zone, k.label))
+      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, liveLabel(k)).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': liveLabel(k) || null }, liveKeyKids(liveOf(k.show)[0], k.zone, liveLabel(k)))
       : face.kids, k?.plugin ? null : pic(`key:${i}`, () => keyAsk(k, pad, { css: KEY_PX * (S.boardScale || 1), at: i }))));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders
@@ -3019,6 +3061,7 @@ function select(sel, side = 'edit') {
   const was = S.sel;
   const inPanel = $('#panel').contains(document.activeElement);
   if (isSheet(sel) && !isSheet(was)) S.sheetFrom = focusBack();
+  if (sel.t === 'connections' && was.t !== 'connections') S.claudeAsked = false;
   S.sel = sel;
   stopRecording();
   renderStage();
@@ -3155,6 +3198,7 @@ function defaultAction(t) {
     case 'streamlabs': return { streamlabs: 'record' };
     case 'twitch': return { twitch: 'clip' };
     case 'discord': return { discord: 'mute' };
+    case 'claude': return { claude: 'open' };
     case 'plugin': return { plugin: { action: pluginSteps()[0]?.[1][0].uuid || '', id: newId() } };
     case 'home_assistant': return { home_assistant: { service: 'light.toggle' } };
     case 'midi': return { midi: { note: 60 } };
@@ -3180,7 +3224,7 @@ const joinArgs = (a) => a.map((x) => (/\s/.test(x) || x === '' ? `"${x}"` : x)).
  * Edits one action. `get()` reads it; `set(action, structural)` stores it (undefined clears).
  * `turning` tells the hints that this action runs on a turn.
  */
-function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false, inner = false }) {
+function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false, inner = false, press = false }) {
   const a = get();
   /** The action as it is by now: what's typed is stored without drawing the panel again. */
   const now = () => get() || {};
@@ -3354,6 +3398,17 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       mute: 'Also ends being deafened, as Discord’s own button does.',
       push_to_talk: 'Switches between push to talk and voice activity. The key to hold is the one set in Discord.',
     }[kind] || 'Works while Discord’s desktop app is open, whatever is in front.'));
+  } else if (t === 'claude') {
+    // Allowing is only for a key's own press: it shows what's asked first.
+    const can = CLAUDE_DO.filter(([k]) => k !== 'allow' || press || a.claude === 'allow');
+    kids.push(h('div', { class: 'field' }, h('select', {
+      'aria-label': 'What to do with a Claude Code session', onchange: (e) => set({ claude: e.target.value }, true),
+    }, can.map(([k, label]) => h('option', { value: k, selected: k === a.claude }, label)))));
+    kids.push(needsClaude(a.claude) || hint({
+      open: S.os === 'windows' ? 'Brings the window the session is in to the front. When a terminal has several tabs, it can’t pick the tab.' : 'Bringing a session’s window to the front works only on Windows for now.',
+      allow: 'The first press shows on the key exactly what Claude asks to do. Press again to allow it. What doesn’t fit on the key has to be answered in Claude Code.',
+      deny: 'One press tells Claude no.',
+    }[a.claude]));
   } else if (t === 'home_assistant') {
     const v = a.home_assistant || {};
     const store = (patch, structural = false) => {
@@ -4026,7 +4081,7 @@ function keyPanel(i) {
   const preview = h('div', {
     class: `key key-preview${k.show ? '' : pf.cls}`,
     style: { backgroundColor: bg, color: fg, backgroundImage: k.image ? cssUrl(k.image) : null, ...(k.show ? {} : pf.style || {}) },
-  }, k.show ? h('span', { class: 'label live' }, liveKeyKids(live?.[0] ?? 'clock', k.zone, k.label)) : pf.kids);
+  }, k.show ? h('span', { class: 'label live' }, liveKeyKids(live?.[0] ?? 'clock', k.zone, liveLabel(k))) : pf.kids);
   const what = k.plugin ? (pluginAction(k.plugin.action)?.action.name || 'A plugin action')
     : live ? shows(live[1])
       : k.action ? describeAction(k.action) : 'Nothing yet: drag an action here from the list';
@@ -4054,9 +4109,10 @@ function keyPanel(i) {
   }));
   const look = k.plugin ? null : live
     ? section('Live tile',
-      liveField(live[0], (v) => edit((kk) => { kk.show = v; if (v !== 'clock') delete kk.zone; if (!LEVELS.has(v) || (kk.gauge === 'graph' && !LOADS.includes(v))) delete kk.gauge; }),
+      liveField(live[0], (v) => edit((kk) => { kk.show = v; if (v === 'claude') kk.action ||= { claude: 'open' }; tidySession(kk); if (v !== 'clock') delete kk.zone; if (!LEVELS.has(v) || (kk.gauge === 'graph' && !LOADS.includes(v))) delete kk.gauge; }),
         k.zone, (z) => edit((kk) => setOrDel(kk, 'zone', z))),
       gaugeField(live[0], k.gauge, pad, (v) => edit((kk) => setOrDel(kk, 'gauge', v))),
+      live[0] === 'claude' ? sessionField(k, i, edit) : null,
       k.zone ? field('Place name', h('input', {
         type: 'text', value: k.label || '', placeholder: k.zone.replace(/ Standard Time$/, ''), 'aria-label': 'Place name',
         oninput: (e) => edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`),
@@ -4065,7 +4121,7 @@ function keyPanel(i) {
         label: 'Background', value: k.color, inherit: pad.key_color || '#000000', tag: `key${i}:color`,
         set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'color', v), structural, tag),
       }),
-      h('button', { class: 'btn small', onclick: () => edit((kk) => { delete kk.show; delete kk.zone; }) }, 'Show a title instead'))
+      h('button', { class: 'btn small', onclick: () => edit((kk) => { delete kk.show; delete kk.zone; tidySession(kk); }) }, 'Show a title instead'))
     : section('Look',
       field('Title', h('textarea', {
         rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Title',
@@ -4086,8 +4142,9 @@ function keyPanel(i) {
       }));
   const action = k.plugin ? plugin : section('When pressed', actionEditor({
     caption: null, tag: `key${i}:action`,
-    get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => setOrDel(kk, 'action', a), s, t),
-  }), live ? null : markFields(k, edit), k.action || k.confirm ? h('div', { class: 'field' },
+    get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => { setOrDel(kk, 'action', a); if (a?.claude === 'allow') delete kk.confirm; tidySession(kk); }, s, t),
+    press: !k.toggle,
+  }), live ? null : markFields(k, edit), live?.[0] === 'claude' ? null : sessionField(k, i, edit), (k.action || k.confirm) && k.action?.claude !== 'allow' ? h('div', { class: 'field' },
     toggle('Ask before it does it', !!k.confirm, (on) => edit((kk) => setOrDel(kk, 'confirm', on ? true : undefined))),
     hint('The first press only shows “Press again”; a second one within 4 seconds does it. For things such as ending a stream.')) : null);
   return [
@@ -4095,7 +4152,7 @@ function keyPanel(i) {
     moreOptions([
       k.plugin ? null : section('Hold and press twice', holdEditors({
         id: `key${i}`, get: () => keyOf(P(), i),
-        set: (f, a, s, t) => edit((kk) => setOrDel(kk, f, a), s, t),
+        set: (f, a, s, t) => edit((kk) => { setOrDel(kk, f, a); tidySession(kk); }, s, t),
       })),
       k.plugin || k.show ? null : section('Title and picture',
         field('Title size', h('select', {
@@ -4115,7 +4172,7 @@ function keyPanel(i) {
         k.image ? field(null, seg([['fill', 'Fill the key'], ['fit', 'Whole picture']], k.image_fit || 'fill',
           (v) => edit((kk) => setOrDel(kk, 'image_fit', v === 'fill' ? undefined : v)))) : null,
         hint('A GIF plays on the key.')),
-      k.plugin || k.show ? null : toggleSection(i, k, bg, fg, edit),
+      k.plugin || k.show || k.action?.claude === 'allow' ? null : toggleSection(i, k, bg, fg, edit),
       k.plugin || k.show ? null : looksSection(i, k, bg, fg, edit),
       k.plugin ? null : plugin,
     ]),
@@ -4473,7 +4530,7 @@ async function pickIcon(current) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot', 'zone'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot', 'zone', 'session'];
 
 /** A key as it can go on another key: without its place, and its plugin actions with ids of
  * their own. */
@@ -4600,6 +4657,7 @@ function liveField(value, set, zone, setZone) {
     timer: 'The countdown a Timer action starts. It says DONE for a minute when the time is up.',
     weather: 'The temperature and sky now at the place set under Settings › General, from Open-Meteo.',
     cpu_temp: 'Needs LibreHardwareMonitor running with its web server on (Options › Remote Web Server › Run).',
+    claude: S.doc.claude?.enabled ? 'Blue while it works, amber when it needs you, green when it’s done, red when something went wrong.' : 'Connect Claude Code under Settings › Connections first.',
     gpu_temp: 'From LibreHardwareMonitor\u2019s web server, or for an NVIDIA card from its own driver.',
   }[value] || '')];
 }
@@ -5393,6 +5451,47 @@ function obsInside(what) {
   }
   return S.obsIn[key];
 }
+/** Says what's missing for a key to do `what` (`open`, `allow`, `deny`) with a Claude Code session. */
+function needsClaude(what) {
+  if (!S.doc.claude?.enabled) return hint('Connect Claude Code under Settings › Connections first.', true);
+  if (what !== 'open' && !S.doc.claude.answer) return hint('Switch on answering Claude from the hub under Settings › Connections first.', true);
+  return null;
+}
+/** Which Claude Code session key `k` is for. */
+function sessionField(k, i, edit) {
+  const claude = k.show === 'claude' || [k.action, k.hold, k.double].some((a) => a?.claude !== undefined);
+  if (!claude) return null;
+  const kind = typeof k.session === 'number' ? 'number' : k.session === undefined ? 'any' : 'folder';
+  return [
+    field('Session', seg([['any', 'Any'], ['number', 'By number'], ['folder', 'By project']], kind,
+      (v) => edit((kk) => setOrDel(kk, 'session', { any: undefined, number: 1, folder: 'project' }[v])))),
+    kind === 'number' ? field('Number', h('input', {
+      type: 'number', min: 1, max: 99, value: k.session, 'aria-label': 'Session number',
+      onchange: (e) => {
+        const n = Math.round(Number(e.target.value));
+        if (!(n >= 1 && n <= 99)) { toast('Use 1 to 99.'); e.target.value = k.session; return; }
+        edit((kk) => { kk.session = n; });
+      },
+    })) : null,
+    kind === 'folder' ? field('Project folder', h('input', {
+      type: 'text', value: k.session, spellcheck: 'false', 'aria-label': 'Project folder',
+      onchange: (e) => {
+        if (!e.target.value.trim()) { e.target.value = k.session; return; }
+        edit((kk) => { kk.session = e.target.value.trim(); }, true, `key${i}:session`);
+      },
+    })) : null,
+    hint({
+      any: 'The session that wants you most: one that asks something, then one that failed or finished, then one that’s working.',
+      number: 'Sessions are numbered from 1 as they start, and keep their number until they end.',
+      folder: 'The folder’s name, or its whole path.',
+    }[kind]),
+  ];
+}
+/** Forget which session a key is for once it has nothing to do with one. */
+function tidySession(k) {
+  if (k.show !== 'claude' && ![k.action, k.hold, k.double].some((a) => a?.claude !== undefined)) delete k.session;
+}
+
 /** Says to turn a service on, or sign in to it, when an action for it couldn't work yet. */
 function needsOn(service) {
   const name = FOLLOWED[service];
@@ -5473,6 +5572,64 @@ async function tryConnection(command, args, what) {
   } catch (e) { toast(`${what}: ${tr(e.message)}`); }
 }
 
+/** Where Claude Code stands: read each time the page is opened, as its settings change outside. */
+function loadClaude() {
+  if (S.claudeAsked) return;
+  S.claudeAsked = true;
+  MH.call('claude').then((r) => { S.claude = r; }, (e) => { S.claude = { problem: String(e.message || e) }; })
+    .then(() => { if (!busy()) renderPanel(); });
+}
+
+/** Claude Code's sessions on keys: entries in its own settings, shown before they're added. */
+function claudeSection() {
+  loadClaude();
+  const c = S.claude;
+  const on = S.doc.claude?.enabled === true;
+  const about = hint('Keys then show what each Claude Code session is doing: working, done, or waiting for you. Press one to go to its window. Your prompts and Claude’s answers never reach MisterHUB, and nothing leaves this computer.');
+  const title = 'Claude Code';
+  if (!c) return section(title, hint('Looking for Claude Code…'), about);
+  const run = async (what, then) => {
+    try { S.claude = await MH.call(what) || c; then(); } catch (e) { toast(`Claude Code: ${tr(String(e.message || e))}`); }
+    renderPanel();
+    renderLibrary();
+  };
+  const connect = async () => {
+    const ok = await modal({
+      title: 'Connect Claude Code?',
+      wide: true,
+      buttons: [{ label: 'Cancel', value: false }, { label: 'Connect', value: true, kind: 'primary' }],
+      body: () => [
+        h('p', null, 'MisterHUB adds the entries below to Claude Code’s own settings. With them, Claude Code tells MisterHUB when a session starts, works, asks something or ends.'),
+        h('p', null, 'Everything else in the file stays as it is. A copy of it is kept beside it first, and Disconnect takes the entries out again.'),
+        field('The file', h('div', { class: 'path mono' }, raw(c.file))),
+        field('What is added', h('pre', { class: 'code claude-adds', tabindex: '0', 'aria-label': 'What is added' }, raw(c.adds))),
+      ],
+    });
+    if (!ok) return;
+    await run('claudeConnect', () => {
+      commit((d) => { d.claude = { ...d.claude, enabled: true }; });
+      toast('Claude Code is connected. Sessions show up from their next step on.');
+    });
+  };
+  const disconnect = () => run('claudeDisconnect', () => { commit((d) => { delete d.claude; }); toast('Claude Code is disconnected.'); });
+  const button = (label, what, primary) => h('button', { class: `btn small${primary ? ' primary' : ''}`, onclick: what }, label);
+  if (c.problem) return section(title, hint(c.problem, true), h('div', { class: 'row' }, button('Look again', () => { S.claudeAsked = false; S.claude = null; renderPanel(); }), on ? button('Turn off', () => { commit((d) => { delete d.claude; }, { panel: true }); }) : null), about);
+  if (on && c.connected) {
+    return section(title,
+      h('div', { class: 'row' }, h('div', { class: 'grow' }, h('strong', null, 'Connected')), button('Disconnect', disconnect)),
+      c.off ? hint('Claude Code’s settings have all hooks switched off (disableAllHooks), so it tells MisterHUB nothing.', true) : null,
+      toggle('Answer Claude from the hub', S.doc.claude.answer === true, (now) => commit((d) => { setOrDel(d.claude, 'answer', now || undefined); }, { panel: true })),
+      hint('Lets keys allow or deny what Claude asks to do. Allow takes two presses: the first shows the request on the key, all of it. Claude Code asks in its own window as well, and whichever is answered first counts.'),
+      about);
+  }
+  if (!c.found && c.connected == null) return section(title, hint('Claude Code isn’t on this computer, or was never opened.'), about);
+  return section(title,
+    c.connected === false ? hint('Claude Code’s settings name another copy of MisterHUB, or an older one. Connect again to use this one.', true)
+      : on ? hint('MisterHUB’s entries are gone from Claude Code’s settings. Connect again to put them back.', true) : null,
+    h('div', { class: 'row' }, button('Connect…', connect, true), c.connected != null || on ? button('Disconnect', disconnect) : null),
+    about);
+}
+
 function connectionsPanel() {
   loadSecrets();
   loadMidiOutputs();
@@ -5525,7 +5682,7 @@ function connectionsPanel() {
   ];
 
   return [
-    panelHead('Connections', 'OBS, Streamlabs, Twitch, Discord, Home Assistant and MIDI'),
+    panelHead('Connections', 'OBS, Streamlabs, Twitch, Discord, Claude Code, Home Assistant and MIDI'),
     section('OBS Studio', ...obsKids),
     section('Streamlabs Desktop',
       onOff('Use Streamlabs Desktop', 'streamlabs', () => ({})),
@@ -5541,6 +5698,7 @@ function connectionsPanel() {
       steps: ['Keys can mute, deafen, switch to push to talk and join voice channels, in Discord’s desktop app.',
         ...(S.doc.discord ? ['To get an application ID, make a new application on Discord’s developer page. Under OAuth2, switch on Public Client, add the redirect http://localhost and save. Then copy the application ID here. It isn’t a secret.'] : [])],
     }),
+    claudeSection(),
     section('Home Assistant', ...haKids),
     section('MIDI', ...midiKids),
   ];
@@ -5755,6 +5913,7 @@ const WHEN = [
   ['streamlabs_recording', 'Streamlabs Desktop is recording'], ['streamlabs_streaming', 'Streamlabs Desktop is streaming'],
   ['discord_muted', 'You’re muted in Discord'], ['discord_deafened', 'You’re deafened in Discord'], ['discord_in_voice', 'You’re in a voice channel in Discord'],
   ['app', 'An app is in front'], ['time', 'It’s a certain time of day'], ['pinned', 'The hub stays on its profile'],
+  ['claude_needs_you', 'Claude Code needs you'], ['claude_working', 'Claude Code is working'], ['claude_done', 'Claude Code has finished'],
   ['cpu_over', 'The CPU is busy'], ['ram_over', 'Memory is filling up'], ['gpu_over', 'The GPU is busy'],
   ['cpu_temp_over', 'The CPU is hot'], ['gpu_temp_over', 'The GPU is hot'], ['battery_under', 'The battery is low'],
   ['always', 'Always'],
@@ -5899,6 +6058,8 @@ function apiSection() {
 
 function pluginsPanel() {
   const L = S.plugins;
+  if (!S.catalogAsked) { S.catalogAsked = true; loadCatalog(); }
+  const update = (uuid) => (S.catalog || []).find((e) => e.newer && e.uuid.toLowerCase() === uuid.toLowerCase());
   if (!L) { loadPlugins(); return [panelHead('Plugins', 'Stream Deck plugins'), hint('Looking for plugins…')]; }
   const used = (uuid) => {
     const names = new Set(L.plugins.find((p) => p.uuid === uuid)?.actions.map((a) => a.uuid));
@@ -5954,7 +6115,7 @@ function pluginsPanel() {
   const nodeBtn = h('button', { class: 'btn small' }, 'Get Node.js');
   nodeBtn.onclick = () => getNode(nodeBtn);
   kids.push(section('Installed',
-    h('div', { class: 'row' }, h('button', { class: 'btn small primary', onclick: add }, 'Add a plugin…')),
+    h('div', { class: 'row' }, h('button', { class: 'btn small primary', onclick: browseCatalog }, 'Browse plugins…'), h('button', { class: 'btn small', onclick: add }, 'Add from a file…')),
     L.pending ? hint('Adding or removing… MisterHUB does it within a second or two.') : null,
     L.plugins.length ? h('div', { class: 'plugin-list' }, L.plugins.map((p) => h('div', { class: 'plugin' },
       p.icon ? h('img', { src: p.icon, alt: '' }) : h('div', { class: 'plugin-noicon' }),
@@ -5964,15 +6125,94 @@ function pluginsPanel() {
           p.actions.length === 1 ? '1 action' : `${p.actions.length} actions`),
         h('div', { class: `plugin-state${p.problem ? ' bad' : ''}` }, p.problem ? p.problem : (p.running ? 'Running' : (L.service ? 'Starting…' : 'Not running'))),
         bundled(p)),
-      h('button', { class: 'btn small', onclick: () => remove(p) }, 'Remove')))) : hint('None yet.'),
+      update(p.uuid) ? h('button', { class: 'btn small primary', 'aria-label': `Update ${p.name}`, onclick: () => catalogPlugin(update(p.uuid)) }, 'Update…') : null,
+      h('button', { class: 'btn small', 'aria-label': `Remove ${p.name}`, onclick: () => remove(p) }, 'Remove')))) : hint('None yet.'),
     L.broken.map((b) => hint(`${b.folder}: ${b.problem}`, true))));
   if (L.needsNode || L.node) {
     kids.push(section('Node.js',
       L.node ? hint(`Node.js ${L.node.version} runs the plugins written in JavaScript (${L.node.path}).`)
         : [hint('Some of these plugins are written in JavaScript and need Node.js 20 or newer, which this PC doesn’t have.'), nodeBtn]));
   }
-  kids.push(hint('Plugins come as .streamDeckPlugin files from their makers’ sites or GitHub. They are programs: add only ones you trust. Protected plugins from Elgato’s Marketplace only run in Elgato’s own app.'));
+  kids.push(hint('Other plugins come as .streamDeckPlugin files from their makers’ sites or GitHub. Plugins are programs: add only ones you trust. Protected plugins from Elgato’s Marketplace only run in Elgato’s own app.'));
   return kids;
+}
+
+/** Pick a plugin from the catalog, then look it over before it's added. */
+async function browseCatalog() {
+  const list = await fetched('Plugins', 'Couldn’t open the plugin catalog', async () => {
+    const got = await MH.call('catalogList');
+    await iconList();
+    return got;
+  });
+  if (!list) return;
+  S.catalog = list;
+  let q = '';
+  const picked = await modal({
+    title: 'Plugins',
+    wide: true,
+    buttons: [{ label: 'Close', value: null }],
+    body: (done) => {
+      const box = h('div', { class: 'gallery-list' });
+      const search = h('input', {
+        type: 'search', class: 'lib-search', placeholder: `Search ${list.length} plugins`, 'aria-label': 'Search the plugins',
+        oninput: (ev) => { q = ev.target.value; draw(); },
+      });
+      const card = (e) => h('button', { class: 'gallery-card', onclick: () => done(e) },
+        h('div', { class: 'card-title' }, e.icon ? h('span', { class: 'card-icon gallery-icon' }, iconEl(e.icon)) : letterTile(e.name, 'card-icon gallery-icon'), h('strong', null, raw(e.name)),
+          e.installed == null ? null : h('span', { class: 'badge' }, e.newer ? 'Update' : 'Added')),
+        h('p', null, e.about),
+        h('p', { class: 'hint' }, [raw(e.author), ' · ', raw(e.license)]));
+      const draw = () => {
+        const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const hits = list.filter((e) => {
+          const all = [e.name, e.author, e.needs, ...[e.about, e.group].flatMap((s) => [s, tr(s)])].join(' ').toLowerCase();
+          return words.every((w) => all.includes(w));
+        });
+        const groups = [...new Set(hits.map((e) => e.group))];
+        box.replaceChildren(...(hits.length ? groups.flatMap((g) => [g ? h('h3', { class: 'gallery-group' }, g) : '', h('div', { class: 'gallery-grid' }, hits.filter((e) => e.group === g).map(card))])
+          : [h('div', { class: 'lib-none' }, list.length ? 'No plugin has that name.' : 'There are no plugins for this system yet.')]));
+      };
+      draw();
+      return h('div', { class: 'gallery' },
+        hint('Free Stream Deck plugins that were checked to run in MisterHUB. Each comes from its author’s own page on GitHub.'),
+        h('div', { class: 'lib-find' }, icon('search'), search),
+        box);
+    },
+  });
+  if (picked) await catalogPlugin(picked);
+}
+
+/** One plugin of the catalog: who made it, what it is, and Add. */
+async function catalogPlugin(e) {
+  const mb = (e.size / 1e6).toFixed(e.size < 1e7 ? 1 : 0);
+  const fresh = e.installed == null;
+  const node = e.node && !S.plugins?.node;
+  const line = (label, value) => h('div', { class: 'fact' }, h('span', null, label), value);
+  const ok = await modal({
+    title: fresh ? `Add ${e.name}?` : e.newer ? `Update ${e.name}?` : e.name,
+    wide: true,
+    buttons: fresh || e.newer ? [{ label: 'Cancel', value: false }, { label: fresh ? 'Add' : 'Update', value: true, kind: 'primary' }] : [{ label: 'Close', value: false }],
+    body: () => [
+      h('p', null, e.about),
+      h('div', { class: 'facts' },
+        line('Made by', h('span', null, raw(e.author))),
+        line('Version', h('span', null, raw(fresh || !e.newer ? e.version : `${e.installed} → ${e.version}`))),
+        line('License', h('span', null, raw(e.license))),
+        line('Download', h('span', null, raw(`${mb} MB`))),
+        e.needs ? line('For', h('span', null, raw(e.needs))) : null,
+        line('From', h('button', { class: 'link', onclick: () => MH.call('catalogPage', { uuid: e.uuid }).catch((x) => toast(tr(x.message))) }, raw(e.page.replace('https://', '')))),
+        line('Fingerprint', h('span', { class: 'mono sum' }, raw(e.sha256)))),
+      e.needs ? hint(`It was checked to start and draw its keys, but not together with ${e.needs}.`) : null,
+      node ? hint('It’s written in JavaScript and needs Node.js, which this PC doesn’t have. After adding it, press Get Node.js on the Plugins page.', true) : null,
+      fresh || e.newer ? h('div', { class: 'notice' }, h('strong', null, 'A plugin is a program.'), ' ', 'It runs as you and can do whatever you can: read your files, use the network, start other programs. The fingerprint only proves that the file is the one that was checked, not that it’s safe. Add it if you trust its author.') : null,
+    ],
+  });
+  if (!ok) return;
+  const r = await fetched(fresh ? `Adding ${e.name}` : `Updating ${e.name}`, `Couldn’t add ${e.name}`, () => MH.call('catalogAdd', { uuid: e.uuid, sha256: e.sha256 }));
+  if (!r) return;
+  toast(r.queued ? `Adding ${e.name}…` : `Added ${e.name}.`);
+  await loadPlugins();
+  loadCatalog();
 }
 
 /* ------------------------------------------------------------------ profiles */
@@ -6194,7 +6434,7 @@ async function galleryProfile(entry) {
 /** Short names for live readings on the small key pictures. */
 const SHOW_SHORT = {
   clock: '12:00', volume: 'Vol', app_volume: 'App', mic: 'Mic', timer: 'Timer', weather: 'Sky',
-  cpu_temp: 'CPU °', gpu_temp: 'GPU °', cpu: 'CPU', ram: 'RAM', gpu: 'GPU', now_playing: '♫',
+  cpu_temp: 'CPU °', gpu_temp: 'GPU °', cpu: 'CPU', ram: 'RAM', gpu: 'GPU', now_playing: '♫', claude: 'Claude',
 };
 
 async function deleteProfile() {

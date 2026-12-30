@@ -330,11 +330,13 @@ impl Runner {
             Action::Sound(s) => crate::sound::act(s, &self.folder),
             Action::Lighting(l) => return Ok(Effect::Lighting(*l)),
             // The service switches toggle keys, asks before the keys that want that, runs the
-            // timer, the stopwatch and the dial's menu, pins profiles, and has the plugins.
+            // timer, the stopwatch and the dial's menu, pins profiles, and has the plugins and
+            // Claude Code's sessions.
             Action::Toggle(_)
             | Action::Confirm(_)
             | Action::Timer(_)
             | Action::Stopwatch(_)
+            | Action::Claude(_)
             | Action::Pin(_)
             | Action::Menu(_)
             | Action::Plugin(_) => {}

@@ -574,7 +574,7 @@ mod tests {
                 "DELETE /helix/moderation/chat?broadcaster_id=42&moderator_id=42",
                 r#"POST /helix/channels/commercial {"broadcaster_id":"42","length":60}"#,
                 r#"PATCH /helix/channels?broadcaster_id=42 {"title":"Hi"}"#,
-                r#"POST /helix/chat/messages {"broadcaster_id":"42","message":"spam","sender_id":"42"}"#,
+                r#"POST /helix/chat/messages {"broadcaster_id":"42","sender_id":"42","message":"spam"}"#,
             ]
         );
         let on = t.modes("app").unwrap();

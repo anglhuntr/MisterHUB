@@ -238,7 +238,12 @@ const NOT_RUNNING: &str = "MisterHUB isn't running, or its local API is off: in 
 Settings > Advanced, turn on \"Let scripts and AI assistants control MisterHUB\" and save.";
 
 /// One request to the local API: its JSON answer, or the error it gave.
-fn api_call(config: &Path, method: &str, path: &str, body: Option<&Json>) -> Result<Json, String> {
+pub fn api_call(
+    config: &Path,
+    method: &str,
+    path: &str,
+    body: Option<&Json>,
+) -> Result<Json, String> {
     let (port, token) = crate::api::read_info(config).map_err(|_| NOT_RUNNING.to_owned())?;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))

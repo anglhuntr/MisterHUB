@@ -300,6 +300,17 @@ pub fn open_windows() -> Vec<Window> {
     imp::open_windows()
 }
 
+/// The programs this one was started by, and the window of their terminal. Not looked for on
+/// macOS or Linux yet.
+pub fn started_by() -> (Vec<crate::claude::Program>, Option<u64>) {
+    (Vec::new(), None)
+}
+
+/// Bring a Claude Code session's window to the front. Not done on macOS or Linux yet.
+pub fn bring_forward(_window: Option<u64>, _under: &[crate::claude::Program], _name: &str) -> bool {
+    false
+}
+
 /// Whether a program of this name is running. Only asked about Cooler Master's own app, which
 /// isn't looked for here.
 pub fn is_running(_exe: &str) -> bool {

@@ -188,6 +188,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Cmd: String;
+  Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -195,6 +196,8 @@ begin
     if RegQueryStringValue(HKCU, RunKey, RunValue, Cmd)
       and (Pos(Lowercase(ExpandConstant('{app}\MisterHUB.exe')), Lowercase(Cmd)) > 0) then
       RegDeleteValue(HKCU, RunKey, RunValue);
+    { Claude Code would go on looking for this copy. }
+    Exec(ExpandConstant('{app}\MisterHUB.exe'), '--claude-disconnect', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
   begin

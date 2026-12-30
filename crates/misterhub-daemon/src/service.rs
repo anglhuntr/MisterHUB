@@ -21,13 +21,15 @@ use misterhub_proto::{Family, Model};
 
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
+use crate::claude::{ClaudeDo, Sessions, State, Which};
 use crate::config::{
     Action, Color, Config, FaderNo, FaderSets, Follow, Gauge, ImageFit, KeyDisplay, KeyStyle,
-    KnobPos, LedEffect, LedModule, Level, Light, LightSwitch, LightingOver, Live, LookNow, MenuDo,
-    Orientation, Profile, SaverShow, Screen, Screensaver, Turn, WheelSide, When,
+    KnobPos, LabelPosition, LedEffect, LedModule, Level, Light, LightSwitch, LightingOver, Live,
+    LookNow, MenuDo, Orientation, Profile, SaverShow, Screen, Screensaver, Turn, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
+use crate::icons::IconName;
 use crate::keystyle::{Art, Skin};
 use crate::live::Sampler;
 use crate::log;
@@ -597,6 +599,10 @@ pub struct Service {
     marks: [Option<Instant>; 15],
     /// Keys that ask to be pressed once more, until when.
     asking: [Option<Instant>; 15],
+    /// Keys showing what Claude asks, waiting for the press that allows it.
+    allowing: [Option<Allowing>; 15],
+    /// Claude Code's sessions, as its hooks told of them.
+    claude: Sessions,
     live: Sampler,
     /// The program last seen in front, for live app volume.
     front: Option<String>,
@@ -664,6 +670,20 @@ pub struct Service {
     /// The status light that applies now to each kind of LED module, as `LedModule` counts them.
     status_looks: [Option<StatusLook>; 3],
 }
+
+/// What Claude asks, as a key shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Allowing {
+    /// The question, by its number: a press allows this one, whatever is asked since.
+    id: u64,
+    what: String,
+    since: Instant,
+}
+
+/// How long it's shown: long enough to read it.
+const ALLOWING: Duration = Duration::from_secs(15);
+/// A second press sooner than this is a slip: nobody has read it yet.
+const UNREAD: Duration = Duration::from_millis(700);
 
 /// How long a key that asks to be pressed again waits for it.
 const ASKED: Duration = Duration::from_secs(4);
@@ -765,6 +785,8 @@ impl Service {
             trouble: None,
             marks: [None; 15],
             asking: [None; 15],
+            allowing: Default::default(),
+            claude: Sessions::default(),
             live: Sampler::start(),
             front: None,
             messages: Default::default(),
@@ -947,6 +969,7 @@ impl Service {
             if last_call_check.elapsed() >= Duration::from_secs(1) {
                 last_call_check = Instant::now();
                 self.check_calls();
+                self.tidy_claude();
             }
             if last_window_check.elapsed() >= Duration::from_millis(250) {
                 last_window_check = Instant::now();
@@ -1015,6 +1038,10 @@ impl Service {
                 let _ = done.send(());
             }
             Command::Wake => self.wake(),
+            // What Claude does while the hub is dark is known once it's lit.
+            Command::Api(call @ (Call::Claude(_) | Call::ClaudeAnswer(_)), reply) => {
+                let _ = reply.send(self.answer(call));
+            }
             // While asleep, nothing else is done until waking.
             _ if self.asleep => {}
             Command::SwitchProfile(name) => {
@@ -1147,6 +1174,7 @@ impl Service {
     fn start_keys_over(&mut self) {
         self.let_go();
         self.asking = [None; 15];
+        self.allowing = Default::default();
         self.marks = [None; 15];
         self.asked.clear();
         for (by, _) in &mut self.steps {
@@ -1860,6 +1888,14 @@ impl Service {
             level_of(level, caption, false, Art::Load(was))
         };
         match kind {
+            Live::Claude => {
+                let which = key.and_then(|k| p.key(k)).and_then(|k| k.session.as_ref());
+                let (state, name) = match self.claude.pick(which) {
+                    Some(s) => (s.state(), s.label().to_owned()),
+                    None => (State::None, session_name(which)),
+                };
+                claude_view(state, name)
+            }
             Live::Clock if zone_of(p, key).is_some() => {
                 let zone = zone_of(p, key).unwrap_or_default();
                 let named = key
@@ -1992,6 +2028,13 @@ impl Service {
         }
         a.anims.retain(|x| x.at != AnimAt::Key(key));
         let p = self.profile();
+        // Before anything a program put there: it mustn't cover what's being allowed.
+        if let Some(asked) = &self.allowing[key as usize]
+            && let Some(face) = self.renderer.asked_face(a.key_size(), &asked.what)
+        {
+            a.shown[key as usize] = None;
+            return self.send_key(a, key, &DynamicImage::ImageRgb8(face));
+        }
         if let Some(m) = &self.messages[key as usize] {
             let face =
                 self.renderer
@@ -2222,8 +2265,11 @@ impl Service {
 
     /// Start, stop or move the local API to match the config.
     fn sync_api(&mut self, commands: &Sender<Command>) {
-        let want = self.cfg.api.listen();
-        if self.api.as_ref().map(|s| s.port) == want || (want.is_some() && self.api_failed == want)
+        let want = self.cfg.api_port();
+        let open = self.cfg.api.enabled;
+        let has = self.api.as_ref().filter(|s| s.open == open);
+        if (has.map(|s| s.port) == want && (want.is_some() || self.api.is_none()))
+            || (want.is_some() && self.api_failed == want)
         {
             return;
         }
@@ -2233,9 +2279,10 @@ impl Service {
         let Some(port) = want else {
             return;
         };
-        match api::start(port, &self.config_path, commands.clone()) {
+        match api::start(port, open, &self.config_path, commands.clone()) {
             Ok(server) => {
-                log!("local API on 127.0.0.1:{port}");
+                let whom = if open { "" } else { ", for Claude Code only" };
+                log!("local API on 127.0.0.1:{port}{whom}");
                 self.api = Some(server);
                 self.api_failed = None;
             }
@@ -2276,6 +2323,7 @@ impl Service {
                 "serial": a.module.serial,
             })).collect::<Vec<_>>(),
             "messages": messages,
+            "claude": self.cfg.claude.enabled.then(|| self.claude.json()),
             "config_error": self.config_error,
         })
     }
@@ -2283,6 +2331,22 @@ impl Service {
     /// Do what the local API asked.
     fn answer(&mut self, call: Call) -> Answer {
         match call {
+            Call::Claude(_) | Call::ClaudeAnswer(_) if !self.cfg.claude.enabled => {
+                Err("Claude Code isn't connected in MisterHUB's Settings".into())
+            }
+            Call::Claude(news) => {
+                let answers = self.cfg.answers_claude();
+                let wait = self.claude.take(*news, answers, Instant::now());
+                if !self.asleep {
+                    self.refresh_live(false);
+                }
+                Ok(json!({ "wait": wait }))
+            }
+            Call::ClaudeAnswer(id) => Ok(match self.claude.answer_for(id, Instant::now()) {
+                Ok(None) => json!({ "waiting": true }),
+                Ok(allow) => json!({ "allow": allow }),
+                Err(()) => json!({ "waiting": false }),
+            }),
             Call::Status => Ok(self.status_json()),
             Call::Profile(name) => {
                 if self.cfg.index_of(&name).is_none() {
@@ -2308,6 +2372,10 @@ impl Service {
                     How::Double => b.double,
                 }
                 .cloned();
+                // A program can't say yes to Claude, which could be the one asking.
+                if action == Some(Action::Claude(ClaudeDo::Allow)) {
+                    return Err("only a press on the hub allows what Claude asks".into());
+                }
                 let place = match control {
                     Pressable::Key(k) => Place::Key(k),
                     Pressable::Dial => Place::Dial,
@@ -2898,6 +2966,9 @@ impl Service {
             When::DiscordDeafened => crate::discord::deafened(),
             When::DiscordInVoice => crate::discord::in_voice(),
             When::Pinned => self.pinned,
+            When::ClaudeNeedsYou => self.claude.any(State::NeedsYou),
+            When::ClaudeWorking => self.claude.any(State::Working),
+            When::ClaudeDone => self.claude.any(State::Done),
             When::App(rule) => rule.matches(&self.window.0, &self.window.1),
             When::Time(hours) => hours.has(crate::live::minute()),
             When::CpuOver(n) => crate::live::over(&self.live.get().cpu_was, *n),
@@ -3364,6 +3435,9 @@ impl Service {
             for at in [&mut self.marks[i], &mut self.asking[i]] {
                 due |= at.take_if(|t| now >= *t).is_some();
             }
+            let claude = &self.claude;
+            let over = |a: &mut Allowing| now >= a.since + ALLOWING || !claude.asks(a.id, now);
+            due |= self.allowing[i].take_if(over).is_some();
             if due {
                 self.redraw_key(key);
             }
@@ -3390,7 +3464,97 @@ impl Service {
     /// message, a question or a mark.
     fn is_covered(&self, key: u8) -> bool {
         let i = usize::from(key);
-        self.messages[i].is_some() || self.asking[i].is_some() || self.marks[i].is_some()
+        self.messages[i].is_some()
+            || self.asking[i].is_some()
+            || self.allowing[i].is_some()
+            || self.marks[i].is_some()
+    }
+
+    /// Forget sessions whose Claude Code has gone.
+    fn tidy_claude(&mut self) {
+        if !self.claude.is_empty() {
+            self.claude.tidy(Instant::now(), |p| {
+                foreground::exe_name(p.pid).is_some_and(|e| e.eq_ignore_ascii_case(&p.exe))
+            });
+        }
+    }
+
+    /// Open a Claude Code session's window, or answer what it asks.
+    fn claude(&mut self, what: ClaudeDo) -> anyhow::Result<()> {
+        if !self.cfg.claude.enabled {
+            anyhow::bail!("Claude Code isn't connected: see Connections in Settings");
+        }
+        let now = Instant::now();
+        let key = match self.acting {
+            Some(Pressable::Key(k)) => Some(k),
+            _ => None,
+        };
+        let which = key
+            .and_then(|k| self.profile().key(k))
+            .and_then(|k| k.session.clone());
+        let which = which.as_ref();
+        if what == ClaudeDo::Open {
+            return self.open_claude(which);
+        }
+        if !self.cfg.claude.answer {
+            anyhow::bail!("Answering Claude on the hub is turned off: see Connections in Settings");
+        }
+        if what == ClaudeDo::Allow
+            && let Some(k) = key
+            && let Some(asked) = &self.allowing[usize::from(k)]
+        {
+            if now < asked.since + UNREAD {
+                return Ok(());
+            }
+            let id = asked.id;
+            self.allowing[usize::from(k)] = None;
+            let allowed = self.claude.answer(id, true, now);
+            self.redraw_key(k);
+            self.refresh_live(false);
+            anyhow::ensure!(allowed, "Claude doesn't wait for that answer any more");
+            return Ok(());
+        }
+        let Some(q) = self.claude.question(which, now) else {
+            // It asks something else, or in a way only its own window can answer.
+            if self.claude.pick(which).map(|s| s.state()) == Some(State::NeedsYou) {
+                return self.open_claude(which);
+            }
+            anyhow::bail!("Claude isn't asking for anything");
+        };
+        if what == ClaudeDo::Deny {
+            self.claude.answer(q.id, false, now);
+            self.refresh_live(false);
+            return Ok(());
+        }
+        let fits = q
+            .what
+            .filter(|w| self.renderer.asked_face(imaging::KEY, w).is_some());
+        match (key, fits) {
+            (Some(k), Some(what)) => {
+                self.allowing[usize::from(k)] = Some(Allowing {
+                    id: q.id,
+                    what,
+                    since: now,
+                });
+                self.redraw_key(k);
+                Ok(())
+            }
+            // More than a key can show: it's to be read in its window.
+            _ => self.open_claude(Some(&Which::Number(q.session))),
+        }
+    }
+
+    fn open_claude(&mut self, which: Option<&Which>) -> anyhow::Result<()> {
+        let s = self
+            .claude
+            .pick(which)
+            .context("there's no such Claude Code session open")?;
+        let number = s.number;
+        let shown = foreground::bring_forward(s.window, &s.under, s.name());
+        anyhow::ensure!(shown, "the window of that Claude Code session wasn't found");
+        self.claude.seen(number);
+        self.refresh_live(false);
+        Ok(())
     }
 
     fn try_act(&mut self, action: &Action) -> anyhow::Result<()> {
@@ -3430,6 +3594,9 @@ impl Service {
             }
             self.refresh_live(false);
             return Ok(());
+        }
+        if let Action::Claude(what) = action {
+            return self.claude(*what);
         }
         if let Action::Menu(what) = action {
             return self.menu(*what);
@@ -3726,6 +3893,86 @@ fn skin(p: &Profile, now: &LookNow) -> Skin {
     }
 }
 
+/// What a Claude Code session is doing, for a key or the dial.
+pub(crate) fn claude_view(state: State, name: String) -> View {
+    View::Reading {
+        value: crate::i18n::tr(state.word()).into_owned(),
+        caption: name,
+        level: None,
+        dim: state == State::None,
+        art: Art::Claude(state),
+    }
+}
+
+/// What a key for `which` session says while there's none.
+fn session_name(which: Option<&Which>) -> String {
+    match which {
+        Some(Which::Folder(f)) => {
+            let f = f.trim().trim_end_matches(['/', '\\']);
+            f.rsplit(['/', '\\']).next().unwrap_or(f).to_owned()
+        }
+        Some(Which::Number(n)) => format!("Claude {n}"),
+        None => "Claude".into(),
+    }
+}
+
+/// The colour and icon a session's key has while it's in `state`, and whether it stands out.
+fn claude_look(state: State) -> (Option<Color>, &'static str) {
+    match state {
+        State::NeedsYou => (Some(Color([0xFF, 0xB0, 0x20])), "help"),
+        State::Failed => (Some(Color([0xD3, 0x2F, 0x2F])), "warning"),
+        State::Done => (Some(Color([0x2E, 0x9E, 0x4F])), "check"),
+        State::Working => (Some(Color([0x1E, 0x6F, 0xD9])), "robot"),
+        State::Idle | State::None => (None, "robot"),
+    }
+}
+
+/// A key for a Claude Code session: its colour says what it's doing from across the desk.
+fn claude_face(
+    r: &Renderer,
+    p: &Profile,
+    key: u8,
+    size: (u32, u32),
+    state: State,
+    name: &str,
+) -> RgbImage {
+    let b = p.key(key);
+    let mut skin = skin(p, &b.map(|b| b.look_now(false, None)).unwrap_or_default());
+    let (color, icon) = claude_look(state);
+    if let Some(c) = color {
+        skin.color = Some(c);
+        skin.text = None;
+        skin.icon = None;
+    }
+    let bg = skin.color.unwrap_or(DEFAULT_KEY_BG);
+    let grey = Color([0x8A, 0x8D, 0x96]);
+    let ink = match (state, skin.style) {
+        (State::None, _) => grey,
+        (_, KeyStyle::Classic) if color.is_some() => crate::keystyle::ink_on(bg),
+        _ => skin.fg(),
+    };
+    let icon_color = match (state, skin.style) {
+        (State::None, _) => grey,
+        (_, KeyStyle::Classic) => ink,
+        _ => skin.icon(),
+    };
+    let named = IconName::parse(icon).ok();
+    let name = r.shorten(name, size.0 as f32 * 5.0 / 6.0, 13.0 * size.0 as f32 / 72.0);
+    r.face(
+        size,
+        &Face {
+            icon: named.as_ref().and_then(|i| r.icons.art(i, skin.style)),
+            icon_color,
+            label: Some(&name),
+            position: Some(LabelPosition::Bottom),
+            size: Some(13),
+            scale: size.0 as f32 / 72.0,
+            skin: Some(skin),
+            ..Face::plain(bg, ink)
+        },
+    )
+}
+
 /// `key` under profile `p`, showing `view`.
 pub(crate) fn live_key_face(
     r: &Renderer,
@@ -3734,6 +3981,14 @@ pub(crate) fn live_key_face(
     size: (u32, u32),
     view: &View,
 ) -> RgbImage {
+    if let View::Reading {
+        caption,
+        art: Art::Claude(state),
+        ..
+    } = view
+    {
+        return claude_face(r, p, key, size, *state, caption);
+    }
     let b = p.key(key);
     let skin = skin(p, &b.map(|b| b.look_now(false, None)).unwrap_or_default());
     let gauge = b.and_then(|b| b.gauge);
@@ -4003,6 +4258,9 @@ const SAMPLE_LOAD: [u8; 40] = [
 
 /// Made-up readings, for `--preview` and for pictures of keys that aren't on the hub.
 pub(crate) fn sample_view(kind: Live, dial: bool) -> View {
+    if kind == Live::Claude {
+        return claude_view(State::Working, "My project".into());
+    }
     let art = match kind {
         Live::Cpu | Live::Ram | Live::Gpu | Live::Disk => Art::Load(SAMPLE_LOAD.to_vec()),
         Live::CpuTemp | Live::GpuTemp => Art::Temperature,
@@ -4028,6 +4286,8 @@ pub(crate) fn sample_view(kind: Live, dial: bool) -> View {
         Live::Mic => reading(&pct(80), "MIC", Some(80)),
         Live::Timer => reading("25:00", "TIMER", Some(100)),
         Live::Stopwatch => reading("1:23", "STOPWATCH", None),
+        // Above.
+        Live::Claude => reading("", "", None),
         Live::Disk => reading(&pct(12), "DISK", Some(12)),
         Live::Battery => reading(&pct(82), "BATTERY", Some(82)),
         Live::NetDown => net_view(Some(12_400_000), true),
@@ -4966,6 +5226,124 @@ mod tests {
         // Another profile forgets the question.
         b.s.switch_profile("Second");
         assert_eq!(b.s.asking, [None; 15]);
+    }
+
+    #[cfg(windows)]
+    const CLAUDE: &str = r##"
+        [claude]
+        enabled = true
+        answer = true
+        [[profiles]]
+        name = "First"
+        [[profiles.keys]]
+        key = 0
+        show = "claude"
+        action = { claude = "open" }
+        [[profiles.keys]]
+        key = 1
+        label = "Allow"
+        action = { claude = "allow" }
+        [[profiles.keys]]
+        key = 2
+        label = "Deny"
+        action = { claude = "deny" }
+        [[profiles.keys]]
+        key = 3
+        show = "claude"
+        session = "other"
+        [[profiles]]
+        name = "Second"
+    "##;
+
+    #[cfg(windows)]
+    #[test]
+    fn what_claude_asks_is_allowed_by_a_second_press_that_was_meant() {
+        use crate::claude::News;
+        const ASKS: [u8; 3] = [0xFF, 0xB0, 0x20];
+        let mut b = bench("claude", CLAUDE);
+        let tell = |b: &mut Bench, event: &str, what: Option<&str>| {
+            let news = News {
+                event: event.into(),
+                session: "s".into(),
+                folder: "C:/Code/app".into(),
+                call: Some("c".into()),
+                what: what.map(str::to_owned),
+                waits: true,
+                ..News::default()
+            };
+            b.s.answer(Call::Claude(Box::new(news))).unwrap()["wait"].as_u64()
+        };
+        let press = |b: &mut Bench, k| {
+            b.press(k, true);
+            b.press(k, false);
+            b.read();
+        };
+        let read = |b: &mut Bench| {
+            let a = b.s.allowing[1].as_mut().unwrap();
+            a.since = a.since.checked_sub(UNREAD).unwrap();
+        };
+        let heard = |b: &mut Bench, id| b.s.answer(Call::ClaudeAnswer(id)).unwrap();
+        tell(&mut b, "UserPromptSubmit", None);
+        let working = b.shown(0).unwrap();
+        // Another project's key stays as it is.
+        let other = b.shown(3).unwrap();
+        let id = tell(&mut b, "PermissionRequest", Some("cargo test")).unwrap();
+        assert!(!has(&working, ASKS) && has(&b.shown(0).unwrap(), ASKS));
+        assert_eq!(b.shown(3).unwrap(), other);
+
+        // The first press shows it, and so does a slip right after; a program can't press it.
+        press(&mut b, 1);
+        press(&mut b, 1);
+        assert!(has(&b.shown(1).unwrap(), ASKS));
+        assert_eq!(heard(&mut b, id), json!({ "waiting": true }));
+        for how in [How::Press, How::Hold] {
+            let control = Pressable::Key(1);
+            assert!(b.s.answer(Call::Press { control, how }).is_err());
+        }
+        let allow = Action::Claude(ClaudeDo::Allow);
+        assert!(b.s.answer(Call::Run(allow)).is_err());
+        // Nor cover it with a message.
+        let message = api::Message {
+            key: 1,
+            text: Some("ls".into()),
+            seconds: 10,
+            color: None,
+        };
+        b.s.answer(Call::Message(message)).unwrap();
+        assert!(has(&b.shown(1).unwrap(), ASKS));
+        b.s.messages[1] = None;
+        read(&mut b);
+        press(&mut b, 1);
+        assert_eq!(heard(&mut b, id), json!({ "allow": true }));
+        assert!(!has(&b.shown(1).unwrap(), ASKS) && !has(&b.shown(0).unwrap(), ASKS));
+
+        // Answered in Claude Code meanwhile: the key lets go of it.
+        tell(&mut b, "PermissionRequest", Some("cargo test")).unwrap();
+        press(&mut b, 1);
+        tell(&mut b, "PostToolUse", None);
+        b.s.expire_marks();
+        assert_eq!(b.s.allowing[1], None);
+
+        // What doesn't fit on the key isn't allowed from it, however often it's pressed.
+        for what in [None, Some("x".repeat(150))] {
+            let id = tell(&mut b, "PermissionRequest", what.as_deref()).unwrap();
+            press(&mut b, 1);
+            press(&mut b, 1);
+            assert_eq!(b.s.allowing[1], None);
+            assert_eq!(heard(&mut b, id), json!({ "waiting": true }));
+            press(&mut b, 2);
+            assert_eq!(heard(&mut b, id), json!({ "allow": false }));
+        }
+
+        // Another profile forgets what was shown.
+        let id = tell(&mut b, "PermissionRequest", Some("ls")).unwrap();
+        press(&mut b, 1);
+        b.s.switch_profile("Second");
+        assert_eq!(b.s.allowing[1], None);
+        assert_eq!(heard(&mut b, id), json!({ "waiting": true }));
+
+        b.s.cfg.claude.enabled = false;
+        assert!(b.s.answer(Call::ClaudeAnswer(id)).is_err());
     }
 
     #[cfg(windows)]

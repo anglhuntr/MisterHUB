@@ -31,7 +31,8 @@ impl Package {
         Self::from_bytes(bytes, 0)
     }
 
-    fn from_bytes(bytes: Vec<u8>, depth: u8) -> anyhow::Result<Self> {
+    /// `depth`: 0 for a plugin file as it comes.
+    pub fn from_bytes(bytes: Vec<u8>, depth: u8) -> anyhow::Result<Self> {
         let mut zip = zip::ZipArchive::new(Cursor::new(&bytes))
             .context("this isn't a Stream Deck plugin file (not a zip)")?;
         let mut folder = None;
@@ -71,6 +72,11 @@ impl Package {
             folder,
             manifest,
         })
+    }
+
+    /// The file itself.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     /// Unpack into `plugins_dir`, replacing an older copy. The plugin must not be running.

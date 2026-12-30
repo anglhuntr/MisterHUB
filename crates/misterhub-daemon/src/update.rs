@@ -187,7 +187,7 @@ fn numbers(v: &str) -> Option<Vec<u64>> {
 }
 
 /// Whether version `a` is newer than `b`.
-fn newer(a: &str, b: &str) -> bool {
+pub fn newer(a: &str, b: &str) -> bool {
     match (numbers(a), numbers(b)) {
         (Some(mut x), Some(mut y)) => {
             let n = x.len().max(y.len());
