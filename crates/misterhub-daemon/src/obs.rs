@@ -3,17 +3,17 @@
 //! ask for and follows whether OBS is recording or streaming, for keys that look different
 //! then. The server's password is kept in [`crate::secrets`].
 
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, WebSocket};
+use tungstenite::{HandshakeError, Message, WebSocket};
 
 use crate::config::{ObsDo, ObsVerb};
 use crate::{log, secrets};
@@ -190,8 +190,9 @@ fn run(rx: Receiver<Cmd>) {
             }
         }
         let Some(c) = conn.as_mut() else { continue };
+        let mut sent = Ok(());
         for cmd in queued.drain(..) {
-            let sent = match cmd {
+            sent = match cmd {
                 Cmd::Do(what) => {
                     let (req, data) = request_for(&what);
                     c.request(req, data, None)
@@ -200,11 +201,11 @@ fn run(rx: Receiver<Cmd>) {
                 Cmd::Ask(req, data, tx) => c.request(&req, data, Some(tx)),
                 Cmd::Address(_) => Ok(()),
             };
-            if let Err(e) = sent {
-                log!("OBS: {e:#}");
+            if sent.is_err() {
+                break;
             }
         }
-        if let Err(e) = c.pump() {
+        if let Err(e) = sent.and_then(|()| c.pump()) {
             log!("OBS: connection closed ({e:#})");
             for (_, tx) in c.waiting.drain(..) {
                 if let Some(tx) = tx {
@@ -278,23 +279,106 @@ fn read_json(ws: &mut Socket) -> anyhow::Result<Option<Json>> {
     }
 }
 
-fn connect(address: &str) -> anyhow::Result<Conn> {
-    let (mut ws, _) = tungstenite::connect(address).map_err(|e| match e {
-        tungstenite::Error::Io(_) => {
-            anyhow!("OBS isn't answering at {address}: is it open, with its WebSocket server on?")
-        }
-        e => anyhow!("connecting to {address}: {e}"),
-    })?;
-    // wss:// (OBS behind a TLS proxy) is encrypted with the system's own TLS.
+/// How long a read waits for OBS once connected.
+const READ_WAIT: Duration = Duration::from_millis(20);
+
+/// Let a read on `ws` wait this long, whether it's plain or encrypted: wss:// (OBS behind a TLS
+/// proxy) goes through the system's own TLS, over the same kind of socket.
+fn set_read_wait(ws: &Socket, wait: Duration) -> std::io::Result<()> {
     let tcp = match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => Some(s),
-        MaybeTlsStream::NativeTls(s) => Some(s.get_ref()),
-        _ => None,
+        MaybeTlsStream::Plain(s) => s,
+        MaybeTlsStream::NativeTls(s) => s.get_ref(),
+        _ => return Ok(()),
     };
-    if let Some(s) = tcp {
-        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    tcp.set_read_timeout(Some(wait))
+}
+
+/// How long OBS's computer gets to answer at all, then how long OBS gets to say hello and let
+/// MisterHUB in. Without a limit, something at that address that takes the connection and then
+/// says nothing would hold this thread for good, a new address in Settings included.
+const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+
+/// Closes a connection that isn't set up in time, whatever step it's stuck at (TLS included),
+/// so that the step fails. Dropping it calls it off.
+struct Limit {
+    hit: Arc<AtomicBool>,
+    _call_off: Sender<()>,
+}
+
+impl Limit {
+    fn on(socket: &TcpStream, within: Duration) -> std::io::Result<Self> {
+        let socket = socket.try_clone()?;
+        let hit = Arc::new(AtomicBool::new(false));
+        let (_call_off, called_off) = channel::<()>();
+        let told = hit.clone();
+        std::thread::Builder::new()
+            .name("obs limit".into())
+            .spawn(move || {
+                if called_off.recv_timeout(within) == Err(RecvTimeoutError::Timeout) {
+                    told.store(true, Ordering::SeqCst);
+                    let _ = socket.shutdown(Shutdown::Both);
+                }
+            })?;
+        Ok(Self { hit, _call_off })
     }
-    let hello = read_json(&mut ws)?.context("OBS didn't say hello")?;
+
+    fn hit(&self) -> bool {
+        self.hit.load(Ordering::SeqCst)
+    }
+}
+
+/// A TCP connection to `address` (ws:// or wss://), given up on after `within`.
+fn dial(address: &str, within: Duration) -> anyhow::Result<TcpStream> {
+    let uri: tungstenite::http::Uri = address.parse().context("that isn't an address")?;
+    let port = match uri.scheme_str() {
+        Some("ws") => 80,
+        Some("wss") => 443,
+        _ => bail!("give OBS's address with ws:// or wss://"),
+    };
+    let host = uri.host().context("the address names no computer")?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let mut last = None;
+    for a in (host, uri.port_u16().unwrap_or(port)).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&a, within) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.map_or_else(|| anyhow!("no computer has that name"), Into::into))
+}
+
+fn connect(address: &str) -> anyhow::Result<Conn> {
+    connect_within(address, CONNECT_LIMIT)
+}
+
+fn connect_within(address: &str, within: Duration) -> anyhow::Result<Conn> {
+    let silent =
+        || anyhow!("OBS isn't answering at {address}: is it open, with its WebSocket server on?");
+    let tcp = dial(address, within).map_err(|e| {
+        if e.is::<std::io::Error>() {
+            silent()
+        } else {
+            e.context(format!("connecting to {address}"))
+        }
+    })?;
+    tcp.set_nodelay(true)?;
+    // A frozen OBS stops reading: don't wait on it for good when sending, either.
+    tcp.set_write_timeout(Some(within))?;
+    // On Windows closing a socket doesn't wake a read that's already waiting, so reads end by
+    // themselves too. Elsewhere it does, and a read ending early would trip up TLS's handshake.
+    #[cfg(windows)]
+    tcp.set_read_timeout(Some(within))?;
+    let limit = Limit::on(&tcp, within)?;
+    let (mut ws, _) = tungstenite::client_tls(address, tcp).map_err(|e| match e {
+        _ if limit.hit() => silent(),
+        HandshakeError::Failure(tungstenite::Error::Io(_)) => silent(),
+        HandshakeError::Failure(e) => anyhow!("connecting to {address}: {e}"),
+        HandshakeError::Interrupted(_) => silent(),
+    })?;
+    let hello = match read_json(&mut ws) {
+        _ if limit.hit() => return Err(silent()),
+        hello => hello?.context("OBS didn't say hello")?,
+    };
     if hello["op"] != 0 {
         bail!("that isn't an OBS WebSocket server (version 5)");
     }
@@ -311,17 +395,18 @@ fn connect(address: &str) -> anyhow::Result<Conn> {
     let identified = loop {
         match read_json(&mut ws) {
             Ok(Some(m)) => break m,
+            _ if limit.hit() => bail!("OBS said hello, then stopped answering"),
             Ok(None) => continue,
             // OBS closes the connection on a wrong password.
             Err(_) => bail!("OBS turned the password down"),
         }
     };
+    drop(limit);
     if identified["op"] != 2 {
         bail!("OBS didn't accept MisterHUB");
     }
-    if let MaybeTlsStream::Plain(s) = ws.get_ref() {
-        s.set_read_timeout(Some(Duration::from_millis(20)))?;
-    }
+    // Short from here on: what keys ask for waits while a read does.
+    set_read_wait(&ws, READ_WAIT)?;
     let mut c = Conn {
         ws,
         next_id: 0,
@@ -423,6 +508,95 @@ mod tests {
             .expect("not OBS")
             .to_string();
         assert!(!e.contains("TLS") && !e.contains("isn't answering"), "{e}");
+    }
+
+    /// Needs the internet: a quiet wss:// connection doesn't hold up what keys ask for.
+    #[test]
+    #[ignore]
+    fn reads_over_wss_wait_only_briefly() {
+        let (mut ws, _) = tungstenite::connect("wss://echo.websocket.org").unwrap();
+        // The server may greet first; let that go by.
+        set_read_wait(&ws, Duration::from_secs(2)).unwrap();
+        while ws.read().is_ok() {}
+        set_read_wait(&ws, READ_WAIT).unwrap();
+        let asked = Instant::now();
+        assert!(read_json(&mut ws).unwrap().is_none());
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
+
+    /// A server that takes one connection and hands it to `then`, and its address.
+    fn server(then: impl FnOnce(TcpStream) + Send + 'static) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || then(l.accept().unwrap().0));
+        format!("127.0.0.1:{port}")
+    }
+
+    /// Why connecting to `address` failed, which mustn't take long.
+    fn gives_up(address: &str) -> String {
+        let asked = Instant::now();
+        let e = connect_within(address, Duration::from_millis(300))
+            .err()
+            .expect("no OBS there")
+            .to_string();
+        assert!(asked.elapsed() < Duration::from_secs(5), "{e}");
+        e
+    }
+
+    #[test]
+    fn a_silent_server_is_given_up_on() {
+        let hold = |s: TcpStream| {
+            std::thread::sleep(Duration::from_secs(10));
+            drop(s);
+        };
+        // Before the WebSocket handshake, and before TLS's.
+        for scheme in ["ws", "wss"] {
+            let e = gives_up(&format!("{scheme}://{}", server(hold)));
+            assert!(e.contains("isn't answering"), "{e}");
+        }
+        // Before the hello.
+        let at = server(move |s| {
+            hold(
+                tungstenite::accept(s)
+                    .unwrap()
+                    .get_ref()
+                    .try_clone()
+                    .unwrap(),
+            )
+        });
+        let e = gives_up(&format!("ws://{at}"));
+        assert!(e.contains("isn't answering"), "{e}");
+        // After it.
+        let at = server(|s| {
+            let mut ws = tungstenite::accept(s).unwrap();
+            ws.send(Message::text(json!({ "op": 0, "d": {} }).to_string()))
+                .unwrap();
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        let e = gives_up(&format!("ws://{at}"));
+        assert!(e.contains("stopped answering"), "{e}");
+    }
+
+    #[test]
+    fn a_connection_outlives_the_time_it_had_to_connect() {
+        let at = server(|s| {
+            let mut ws = tungstenite::accept(s).unwrap();
+            for m in [json!({ "op": 0, "d": {} }), json!({ "op": 2, "d": {} })] {
+                ws.send(Message::text(m.to_string())).unwrap();
+            }
+            while ws.read().is_ok() {}
+        });
+        let mut c = connect_within(&format!("ws://{at}"), Duration::from_millis(300)).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        c.pump().unwrap();
+        c.request("ToggleRecord", Json::Null, None).unwrap();
+        c.pump().unwrap();
+    }
+
+    #[test]
+    fn addresses_need_a_scheme() {
+        assert!(dial("127.0.0.1:4455", CONNECT_LIMIT).is_err());
+        assert!(dial("http://127.0.0.1:4455", CONNECT_LIMIT).is_err());
     }
 
     #[test]
