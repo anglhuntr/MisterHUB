@@ -8,8 +8,9 @@ use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont, point};
 use anyhow::{Context, bail};
 use image::{DynamicImage, Rgb, RgbImage, RgbaImage, imageops};
 
-use crate::config::{Color, ImageFit, LabelPosition};
-use crate::icons::Icons;
+use crate::config::{Color, ImageFit, KeyStyle, LabelPosition};
+use crate::icons::{Icons, Solid};
+use crate::keystyle::{self, Art, Skin};
 
 /// System fonts tried, in order, when the config names none.
 #[cfg(windows)]
@@ -103,6 +104,8 @@ pub struct Face<'a> {
     pub dot: Option<Dot>,
     /// How many times larger than a key of the hub it's drawn: its text grows with it.
     pub scale: f32,
+    /// The profile's style, which paints the background in place of `bg`.
+    pub skin: Option<Skin>,
 }
 
 /// The side of a key on the hub, in pixels, which sizes on keys are given for.
@@ -113,6 +116,8 @@ const KEY_PX: f32 = 72.0;
 pub enum IconArt<'a> {
     /// A character of an icon font, drawn in the icon colour.
     Glyph(&'a FontVec, char),
+    /// One of MisterHUB's own solid icons, in the icon colour.
+    Solid(&'static Solid),
     /// An installed app's own icon, drawn as it is.
     Picture(&'a RgbaImage),
 }
@@ -137,6 +142,7 @@ impl Face<'_> {
             size: None,
             dot: None,
             scale: 1.0,
+            skin: None,
         }
     }
 }
@@ -151,6 +157,8 @@ pub enum View {
         caption: String,
         level: Option<u8>,
         dim: bool,
+        /// What it's a reading of, for the key styles.
+        art: Art,
     },
     /// What's playing: its cover, or the title when there is none.
     Playing {
@@ -171,8 +179,9 @@ impl View {
                 caption,
                 level,
                 dim,
+                art,
             } => format!(
-                "r|{value}|{caption}|{level:?}|{dim}|{}",
+                "r|{value}|{caption}|{level:?}|{dim}|{art:?}|{}",
                 crate::i18n::changes()
             ),
             View::Playing {
@@ -313,6 +322,10 @@ impl Renderer {
     /// A key face: background, picture, icon and label, laid out as `f` says.
     pub fn face(&self, (w, h): (u32, u32), f: &Face) -> RgbImage {
         let mut img = RgbImage::from_pixel(w, h, Rgb(f.bg.0));
+        let styled = f.skin.filter(|s| s.style != KeyStyle::Classic);
+        if let Some(skin) = &styled {
+            skin.paint(&mut img);
+        }
         if let Some(src) = f.image {
             place_image(&mut img, src, f.fit);
         }
@@ -359,16 +372,25 @@ impl Renderer {
             let (y0, y1) = icon_area;
             let full = label.is_none() || middle_label.is_some() || over_label.is_some();
             // On its own (or under a label laid over it) the icon fills the key, leaving a thin
-            // edge; beside a label's band it shrinks to fit what the band leaves.
-            let target = if full {
-                wf.min(hf) * 0.86
-            } else {
-                (wf - 2.0 * pad).min(y1 - y0 - pad) * 0.9
+            // edge; beside a label's band it shrinks to fit what the band leaves. In a style it
+            // has more room round it.
+            let target = match (full, styled.is_some()) {
+                (true, false) => wf.min(hf) * 0.86,
+                (true, true) => wf.min(hf) * 0.6,
+                (false, false) => (wf - 2.0 * pad).min(y1 - y0 - pad) * 0.9,
+                (false, true) => (wf - 2.0 * pad).min(y1 - y0 - pad) * 0.8,
             };
             // Faint behind a label in the middle, so the text reads.
             let alpha = if middle_label.is_some() { 0.35 } else { 1.0 };
-            let centre = (wf / 2.0, (y0 + y1) / 2.0);
+            let mut centre = (wf / 2.0, (y0 + y1) / 2.0);
+            if styled.is_some() && !full {
+                // Toward the label, as the key's edge is the wider gap.
+                centre.1 += if y0 > 0.0 { -pad / 4.0 } else { pad / 4.0 };
+            }
             match art {
+                IconArt::Solid(icon) => {
+                    keystyle::draw_solid(&mut img, icon, centre, target, f.icon_color, alpha);
+                }
                 IconArt::Glyph(font, ch) => {
                     draw_icon(&mut img, font, ch, centre, target, f.icon_color, alpha);
                 }
@@ -414,9 +436,15 @@ impl Renderer {
 
     /// What one CSS pixel of font size is at `scale` in our text drawing, which sizes text by
     /// the font's whole height (ascent to descent) where CSS sizes it by the em.
-    fn css_px(&self, scale: f32) -> f32 {
+    pub(crate) fn css_px(&self, scale: f32) -> f32 {
         let per_em = self.font.units_per_em().unwrap_or(1000.0);
         scale * self.font.height_unscaled() / per_em
+    }
+
+    /// How far a line's baseline is below its middle, at `px` pixels.
+    pub(crate) fn above_middle(&self, px: f32) -> f32 {
+        let f = self.font.as_scaled(PxScale::from(px));
+        (f.ascent() + f.descent()) / 2.0
     }
 
     /// The dial's volume screen, as Settings shows it: an arc open at the bottom, filled
@@ -429,6 +457,7 @@ impl Renderer {
                 caption: if muted { "muted" } else { "volume" }.into(),
                 level: Some(level),
                 dim: muted,
+                art: Art::Plain,
             },
         )
     }
@@ -446,6 +475,7 @@ impl Renderer {
                 caption,
                 level,
                 dim,
+                ..
             } => {
                 let fg = if *dim { GREY } else { Color([255, 255, 255]) };
                 if let Some(level) = level {
@@ -558,8 +588,13 @@ impl Renderer {
         lines: &[(&str, Option<IconArt>)],
         at: usize,
         pressed: bool,
+        style: KeyStyle,
     ) -> RgbImage {
         let mut img = RgbImage::from_pixel(w, h, Rgb([5, 5, 6]));
+        let (here, down) = match style {
+            KeyStyle::Classic => (ARC_FILL, ARC_FILL),
+            _ => (Rgb([255, 255, 255]), Rgb([58, 58, 68])),
+        };
         let n = lines.len();
         let Some((label, art)) = lines.get(at) else {
             return img;
@@ -569,13 +604,13 @@ impl Renderer {
         let s = w.min(h) as f32 / 240.0;
         let white = Color([255, 255, 255]);
         if pressed {
-            disc(&mut img, (cx, cy), 98.0 * s, ARC_FILL);
+            disc(&mut img, (cx, cy), 98.0 * s, down);
         }
         for i in 0..n {
             let turn = std::f32::consts::TAU * i as f32 / n as f32;
             let to = (cx + 110.0 * s * turn.sin(), cy - 110.0 * s * turn.cos());
             if i == at {
-                disc(&mut img, to, 6.0 * s, ARC_FILL);
+                disc(&mut img, to, 6.0 * s, here);
             } else {
                 disc(&mut img, to, 3.0 * s, ARC_TRACK);
             }
@@ -589,6 +624,9 @@ impl Renderer {
             match art {
                 IconArt::Glyph(font, ch) => {
                     draw_icon(&mut img, font, *ch, centre, 64.0 * s, white, 1.0);
+                }
+                IconArt::Solid(icon) => {
+                    keystyle::draw_solid(&mut img, icon, centre, 60.0 * s, white, 1.0);
                 }
                 IconArt::Picture(pic) => draw_picture(&mut img, pic, centre, 64.0 * s, 1.0),
             }
@@ -623,6 +661,7 @@ impl Renderer {
                 caption,
                 level,
                 dim,
+                ..
             } => {
                 let vfg = if *dim { dimmed(fg) } else { fg };
                 let bar_h = if level.is_some() { 5.0 * k } else { 0.0 };
@@ -1004,7 +1043,7 @@ fn ring(img: &mut RgbImage, level: u8, fill: Rgb<u8>) {
     }
 }
 
-fn blend(under: Rgb<u8>, over: Rgb<u8>, alpha: f32) -> Rgb<u8> {
+pub(crate) fn blend(under: Rgb<u8>, over: Rgb<u8>, alpha: f32) -> Rgb<u8> {
     let a = alpha.clamp(0.0, 1.0);
     Rgb([0, 1, 2].map(|i| (under.0[i] as f32 * (1.0 - a) + over.0[i] as f32 * a).round() as u8))
 }
@@ -1204,6 +1243,7 @@ mod tests {
             caption: "CPU".into(),
             level: Some(42),
             dim: false,
+            art: Art::Plain,
         };
         let key = r.live_key((72, 72), Color([0, 0, 0]), Color([255, 255, 255]), &reading);
         // The level bar is blue up to 42 % of its width, and not beyond.
@@ -1217,6 +1257,7 @@ mod tests {
                 caption: "Tue 16".into(),
                 level: None,
                 dim: false,
+                art: Art::Plain,
             };
             r.live_key((72, 72), Color([0, 0, 0]), Color([255, 255, 255]), &view)
         };
@@ -1256,15 +1297,15 @@ mod tests {
             ("Games", None),
             ("", None),
         ];
-        let at = |i, pressed| r.menu_screen((240, 240), &lines, i, pressed);
+        let at = |i, pressed| r.menu_screen((240, 240), &lines, i, pressed, KeyStyle::Classic);
         // The dot for the first line is at the top, for the second at the right.
         assert_eq!(at(0, false).get_pixel(120, 10).0, ARC_FILL.0);
         assert_eq!(at(1, false).get_pixel(229, 120).0, ARC_FILL.0);
         assert_ne!(at(0, false), at(1, false));
         assert_ne!(at(0, false), at(0, true));
         // Gone past the end, or empty: nothing to draw, and no trouble.
-        r.menu_screen((240, 240), &lines, 9, false);
-        r.menu_screen((240, 240), &[], 0, false);
+        r.menu_screen((240, 240), &lines, 9, false, KeyStyle::Classic);
+        r.menu_screen((240, 240), &[], 0, false, KeyStyle::Glow);
         if let Ok(dir) = std::env::var("MISTERHUB_PICTURES") {
             at(1, false).save(format!("{dir}/menu.png")).unwrap();
             at(1, true).save(format!("{dir}/menu-pressed.png")).unwrap();

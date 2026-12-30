@@ -14,6 +14,7 @@ pub(crate) mod doc;
 mod gallery;
 pub(crate) mod live;
 pub(crate) mod page;
+mod pictures;
 pub(crate) mod place;
 mod plugins;
 mod services;
@@ -327,6 +328,18 @@ impl State {
             });
             return false;
         }
+        if cmd == "pictures" {
+            // Many at once when a profile comes on show: the window doesn't wait for them.
+            let (proxy, dir, args) = (self.proxy.clone(), self.config_dir(), args.clone());
+            std::thread::spawn(move || {
+                let (ok, value) = match pictures::draw(&args, &dir) {
+                    Ok(v) => (true, v),
+                    Err(e) => (false, Json::String(format!("{e:#}"))),
+                };
+                let _ = proxy.send_event(UserEvent::Reply(id, ok, value));
+            });
+            return false;
+        }
         if cmd == "getNode" {
             // A download: answered from another thread when it's done.
             let proxy = self.proxy.clone();
@@ -475,10 +488,11 @@ impl State {
                 .as_str()
                 .filter(|p| !p.trim().is_empty())
                 .and_then(|p| crate::weather::now(p, args["fahrenheit"].as_bool() == Some(true)))
-                .map_or(
-                    Json::Null,
-                    |n| json!({ "temp": n.temp.round(), "sky": n.sky() }),
-                )),
+                .map_or(Json::Null, |n| {
+                    json!({
+                        "temp": n.temp.round(), "sky": n.sky(), "code": n.code, "night": n.night,
+                    })
+                })),
             "temps" => {
                 let t = crate::temps::now();
                 Ok(json!({ "cpu": t.cpu.map(f32::round), "gpu": t.gpu.map(f32::round) }))
@@ -887,7 +901,13 @@ fn icon_list(config_dir: &Path) -> Json {
     json!({
         "common": COMMON
             .iter()
-            .map(|c| json!({ "name": c.name, "windows": format!("{:X}", c.windows), "tabler": c.tabler }))
+            .map(|c| {
+                let solid = icons::Solid::named(c.name);
+                json!({
+                    "name": c.name, "windows": format!("{:X}", c.windows), "tabler": c.tabler,
+                    "solid": solid.map(|s| [&s.fill, &s.stroke, &s.cut, &s.slash]),
+                })
+            })
             .collect::<Vec<_>>(),
         "installed": installed,
         "version": icons::TABLER_VERSION,

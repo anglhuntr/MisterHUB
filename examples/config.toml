@@ -238,6 +238,8 @@ name = "media"
 
 [profiles.keypad]
 backlight = 80
+# How the keys are drawn: "gradient", "solid" or "glow", with solid icons, or "classic".
+style = "gradient"
 # One picture spread over all 15 keys, behind their icons and labels (a GIF plays):
 # scene = "pictures/aurora.gif"
 key_color = "#202124"
@@ -363,6 +365,7 @@ icon = "edit"
 
 [profiles.keypad]
 backlight = 80
+style = "gradient"
 key_color = "#263238"
 
 # Purple LEDs while editing, so the active profile shows at a glance.

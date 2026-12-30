@@ -1,12 +1,12 @@
 /* The hub on a screen: dark, as the hub is, whatever the phone's own theme. */
 :root {
   color-scheme: dark;
-  --back: #0d0f12;
-  --panel: #181b20;
-  --line: #2c3138;
-  --text: #eef0f3;
-  --soft: #a9b0ba;
-  --accent: #4aa3f0;
+  --back: #121215;
+  --panel: #1e1e22;
+  --line: #34343b;
+  --text: #ececf1;
+  --soft: #b0b0ba;
+  --mark: #fff;
   --bar: 48px;
   --big: 1; /* how much larger the dial, knobs, wheels and faders are drawn: app.js */
 }
@@ -17,7 +17,7 @@ html, body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
-  background: var(--back);
+  background: radial-gradient(120% 90% at 50% 20%, #2a2930, #1b1b1f 55%, var(--back)) fixed var(--back);
   color: var(--text);
   font: 16px/1.35 system-ui, "Segoe UI", sans-serif;
   -webkit-user-select: none;
@@ -31,7 +31,7 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }
 svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 #bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: var(--bar); padding: 0 10px; }
@@ -42,22 +42,45 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 #pages button { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; color: var(--text); }
 #pages button:disabled { opacity: .3; cursor: default; }
 
-#hub { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 4px 12px 12px; overflow-y: auto; scrollbar-width: none; }
+#hub { isolation: isolate; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px 12px 12px; overflow-y: auto; scrollbar-width: none; mask-image: linear-gradient(#0000, #000 16px); }
 #hub.off { filter: brightness(.25); }
 
+/* Lights: a layer in the LEDs' colour (--L) at their level (--lvl), moving as the effect does; its
+   ::after is the glow round it. As in Settings (settings/ui/app.css). */
+.lit { position: absolute; inset: 0; border-radius: inherit; isolation: isolate; pointer-events: none; opacity: var(--lvl, 1); background: var(--L); }
+.lit::after { content: ""; position: absolute; inset: -3px; z-index: -1; border-radius: inherit; background: inherit; filter: blur(12px); }
+.lit.fx-off { background: none; opacity: 0; }
+.lit.fx-breathing { animation: fx-breathe 3s ease-in-out infinite; }
+.lit.fx-strobe { animation: fx-strobe .8s steps(1) infinite; }
+.lit.fx-spring { background: linear-gradient(90deg, color-mix(in srgb, var(--L) 25%, #000), var(--L) 35%, color-mix(in srgb, var(--L) 45%, #fff) 50%, var(--L) 65%, color-mix(in srgb, var(--L) 25%, #000)) 0 0 / 200% 100%; animation: fx-slide 2.6s linear infinite; }
+.lit.fx-cycling { background: #ff2d3d; animation: fx-hue 9s linear infinite; }
+.lit.fx-random { background: linear-gradient(90deg, #ff9a3b 0 16.6%, #3bb6ff 0 33.3%, #ff3b7a 0 50%, #3bf58a 0 66.6%, #a43bff 0 83.3%, #f5e13b 0) 0 0 / 200% 100%; animation: fx-slide 7.2s steps(12) infinite; }
+.lit.fx-wave, .lit.fx-rainbow { background: linear-gradient(90deg, #ff3b5c, #ff9a3b, #f5e13b, #3bf58a, #3bb6ff, #a43bff, #ff3b5c) 0 0 / 200% 100%; animation: fx-slide 4s linear infinite; }
+.lit.fx-rainbow { animation-duration: 9s; }
+.lit.fx-water { background: linear-gradient(90deg, #1238d6, #22b8ff, #7ff3ff, #22b8ff, #1238d6) 0 0 / 200% 100%; animation: fx-slide 5s linear infinite; }
+@keyframes fx-breathe { 50% { opacity: calc(var(--lvl, 1) * .15); } }
+@keyframes fx-strobe { 50% { opacity: calc(var(--lvl, 1) * .06); } }
+@keyframes fx-slide { to { background-position: -200% 0; } }
+@keyframes fx-hue { to { filter: hue-rotate(360deg); } }
+
 /* Its size is worked out in app.js, from the room there is. */
-#pad { position: relative; flex: none; display: grid; grid-template: repeat(3, 1fr) / repeat(5, 1fr); gap: var(--gap); padding: var(--gap); background: #000; border-radius: 14px; overflow: hidden; }
+#pad { position: relative; flex: none; display: grid; grid-template: repeat(3, 1fr) / repeat(5, 1fr); gap: var(--gap); padding: var(--gap); background: linear-gradient(165deg, #2b2b2f, #1b1b1e); border-radius: 16px; }
 #pad.tall { grid-template: repeat(5, 1fr) / repeat(3, 1fr); }
-#behind { position: absolute; inset: 0; width: 100%; height: 100%; }
-.key { position: relative; min-width: 0; min-height: 0; border-radius: 12%; overflow: hidden; box-shadow: 0 0 0 1px #ffffff1c; touch-action: none; transition: transform .08s; }
+/* The base's light, all round the edge and on what's behind it. */
+#glow { position: absolute; inset: -4px; z-index: -1; border-radius: 20px; }
+#glow .lit::after { inset: -8px; filter: blur(22px); opacity: .7; }
+#behind { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; }
+/* A clear cap in a black frame, which is drawn in what's between the keys. */
+.key { --frame: calc(var(--gap) * .36); position: relative; min-width: 0; min-height: 0; border-radius: 12%; overflow: hidden; background: #08080a; box-shadow: 0 0 0 var(--frame) #08080a, 0 1px 0 calc(var(--frame) + .5px) #ffffff2e; touch-action: none; transition: transform .08s; }
+.key::after { content: ""; position: absolute; inset: 0; background: linear-gradient(168deg, #ffffff1a, transparent 36%); pointer-events: none; }
 .key canvas { display: block; width: 100%; height: 100%; }
 .key:disabled { cursor: default; }
-.key.down { transform: scale(.93); box-shadow: 0 0 0 2px var(--accent); }
+.key.down { transform: scale(.95); box-shadow: 0 0 0 var(--frame) var(--mark); }
 
 #controls { flex: none; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; max-width: 460px; }
 #controls:not(:has(> :not([hidden]))) { display: none; }
 /* On its side, the keys and the rest stand next to each other, and the rest scrolls by itself. */
-.wide #hub { flex-direction: row; justify-content: center; overflow: hidden; }
+.wide #hub { flex-direction: row; justify-content: center; overflow: visible; padding-top: 4px; mask-image: none; }
 .wide #controls { width: 264px; max-height: 100%; overflow-y: auto; scrollbar-width: none; padding: 3px 0; }
 
 #dial, #knobs { display: flex; justify-content: center; gap: 12px 18px; flex-wrap: wrap; }
@@ -66,27 +89,42 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 .turner { display: flex; align-items: center; gap: 2px; }
 .step { display: grid; place-items: center; width: calc(30px * var(--big)); height: calc(44px * var(--big)); border-radius: 10px; color: var(--soft); touch-action: none; }
 .step:active { color: var(--text); background: var(--panel); }
-.round { position: relative; width: calc(56px * var(--big)); height: calc(56px * var(--big)); border-radius: 50%; background: radial-gradient(circle at 50% 30%, #343a43, #1b1f25); box-shadow: 0 0 0 1px #000, 0 0 0 2px var(--line); touch-action: none; }
-.round.down { box-shadow: 0 0 0 1px #000, 0 0 0 3px var(--accent); }
-.round .mark { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; }
-.round .mark::before { content: ""; position: absolute; left: 50%; top: 5px; width: 4px; height: 12px; margin-left: -2px; border-radius: 2px; background: var(--accent); }
+.round { position: relative; width: calc(56px * var(--big)); height: calc(56px * var(--big)); border-radius: 50%; background: radial-gradient(circle closest-side, #3f3f45 86%, #29292d); box-shadow: 0 0 0 1px #000, 0 6px 12px #0009; touch-action: none; }
+.round.down { box-shadow: 0 0 0 1px #000, 0 0 0 3px var(--mark); }
+/* The knurled side of a knob, which goes round with it, and its turned metal top. */
+.round .mark { position: absolute; inset: 12%; border-radius: 50%; pointer-events: none; background: repeating-conic-gradient(#0a0a0c 0 3deg, #55555c 5deg 7deg, #0a0a0c 9deg); box-shadow: 0 3px 7px #000b; }
+.round::after { content: ""; position: absolute; inset: 20%; border-radius: 50%; pointer-events: none; background: conic-gradient(from 20deg, #8f8f96, #3a3a3f 12%, #77777d 22%, #2f2f33 34%, #6a6a70 45%, #a9a9b0 52%, #3c3c41 63%, #7d7d83 73%, #303034 85%, #8f8f96); box-shadow: 0 0 0 2px #0c0c0e; }
 #dial .round { width: min(60vw, 170px * var(--big)); height: min(60vw, 170px * var(--big)); }
 .wide #dial .round { width: clamp(90px, 32vh, 170px); height: clamp(90px, 32vh, 170px); }
 .wide #dial, .wide #knobs { gap: 10px 8px; }
-#dial .round canvas { position: absolute; inset: 14%; width: 72%; height: 72%; border-radius: 50%; background: #050506; }
-#dial .round .mark::before { top: 3%; width: 6px; height: 8%; margin-left: -3px; }
-.wheel { width: calc(34px * var(--big)); height: calc(56px * var(--big)); border-radius: 9px; background: repeating-linear-gradient(#343a43 0 3px, #14171b 3px 7px); background-position-y: var(--roll, 0); box-shadow: 0 0 0 1px #000, 0 0 0 2px var(--line); touch-action: none; }
+/* The dial: a ribbed rim round black glass, with the screen in it. */
+#dial .round { background: radial-gradient(circle closest-side, #050506 0 83%, #3d3d43 84%, #0a0a0c 86%, #1d1d20 86.5%); }
+#dial .round canvas { position: absolute; inset: 12%; width: 76%; height: 76%; border-radius: 50%; background: #050506; }
+#dial .round .mark, #dial .round::after { inset: 0; box-shadow: none; -webkit-mask: radial-gradient(circle closest-side, transparent 86%, #000 87%); mask: radial-gradient(circle closest-side, transparent 86%, #000 87%); }
+#dial .round .mark { background: repeating-conic-gradient(#47474d 0 4deg, #2a2a2e 6deg, #0e0e10 6.6deg 8.4deg, #47474d 9deg); }
+#dial .round::after { background: conic-gradient(from 300deg, #ffffff57, transparent 22%, #0007 45%, transparent 62%, #ffffff1f 72%, transparent 84%, #ffffff57); }
+.wheel { width: calc(34px * var(--big)); height: calc(56px * var(--big)); position: relative; border-radius: 7px; background: repeating-linear-gradient(#55555c 0, #2a2a2e 3px, #08080a 3px 7px); background-position-y: var(--roll, 0); box-shadow: 0 0 0 3px #070708, 0 0 0 4px var(--line); touch-action: none; }
+.wheel::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(#000d, #0000 38% 62%, #000d); }
 .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--soft); }
 
 #faders { display: grid; gap: 8px; width: 100%; }
 .fader { display: grid; grid-template-columns: minmax(0, 5.5em) 1fr 2.4em; align-items: center; gap: 10px; min-height: calc(44px * var(--big)); font-size: 14px; }
-.fader span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.fader .name { font-size: 14px; }
 .fader output { text-align: right; font-variant-numeric: tabular-nums; }
-.fader input { width: 100%; height: 44px; margin: 0; accent-color: var(--accent); touch-action: none; }
+/* A slot, lit up to its cap. */
+.slot { position: relative; height: 44px; border-radius: 4px; }
+.slot::before, .slot .lit { content: ""; position: absolute; inset: auto; left: 0; top: 18px; height: 8px; border-radius: 4px; }
+.slot::before { width: 100%; background: #050506; box-shadow: inset 0 1px 3px #000, 0 0 0 1px #ffffff14; }
+.slot .lit { top: 20px; height: 4px; width: calc(var(--v, 0) * 1%); }
+.fader input { position: relative; display: block; width: 100%; height: 44px; margin: 0; appearance: none; background: none; touch-action: none; }
+.fader input::-webkit-slider-runnable-track { background: none; }
+.fader input::-moz-range-track { background: none; }
+.fader input::-webkit-slider-thumb { appearance: none; width: 30px; height: 36px; border: 0; border-radius: 9px 13px 13px 9px; background: linear-gradient(90deg, transparent 52%, #0008 53%, transparent 60%), linear-gradient(270deg, #6e6e75, #3b3b40 26%, #202023 48%, transparent 49%), repeating-linear-gradient(#17171a 0 2.5px, #3a3a3f 2.5px 5px); box-shadow: 0 0 0 1px #000, 0 5px 9px #000b; }
+.fader input::-moz-range-thumb { width: 30px; height: 36px; border: 0; border-radius: 9px 13px 13px 9px; background: linear-gradient(270deg, #6e6e75, #202023); box-shadow: 0 0 0 1px #000, 0 5px 9px #000b; }
 
 #profiles { position: fixed; inset: calc(var(--bar) + env(safe-area-inset-top)) 10px auto; z-index: 2; max-width: 340px; max-height: 70vh; overflow-y: auto; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 40px #000a; }
 #profiles button { display: block; width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 9px; text-align: left; overflow-wrap: anywhere; }
-#profiles button[aria-current="true"] { background: #4aa3f02e; font-weight: 600; }
+#profiles button[aria-current="true"] { background: #ffffff1f; font-weight: 600; }
 @media (hover: hover) {
   #profile:hover, #pages button:not(:disabled):hover, .step:hover, #profiles button:hover { background: #ffffff14; }
 }
@@ -95,4 +133,4 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 #note { position: fixed; z-index: 3; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: min(92vw, 420px); padding: 12px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; text-align: center; }
 body:has(#hub[hidden]) #note { bottom: auto; top: 40%; }
 
-@media (prefers-reduced-motion: reduce) { .key { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .key { transition: none; } .lit { animation: none; } }

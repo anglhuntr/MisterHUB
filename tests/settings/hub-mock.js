@@ -11,6 +11,11 @@
     knobs: { left: { name: 'Volume', turn: true, press: false }, middle: null, right: { name: '', turn: false, press: true } },
     wheels: { left: null, right: { name: 'Scroll' } },
     faders: [{ n: 1, name: 'Spotify', level: 40 }, { n: 3, name: '', level: null }],
+    lights: {
+      base: { effect: 'static', color: '#a855f7', level: 100 },
+      'knob:left': { effect: 'static', color: '#a855f7', level: 100 }, 'knob:middle': { effect: 'off', color: null, level: 0 }, 'knob:right': { effect: 'wave', color: null, level: 60 },
+      faders: { 1: { effect: 'static', color: '#22b8ff', level: 100 }, 3: { effect: 'rainbow', color: null, level: 100 } },
+    },
   };
   window.__state = (change = {}) => { Object.assign(state, change); window.__ws.say(state); };
   window.WebSocket = class {

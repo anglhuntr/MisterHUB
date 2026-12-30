@@ -305,7 +305,7 @@ function keepFocus(root, draw) {
 function focusBack() {
   const el = document.activeElement;
   if (!el || el === document.body) return () => {};
-  const root = el.closest('#profiles, #stage, #panel, #library');
+  const root = el.closest('#profiles, #stage, #side-tabs, #panel, #library');
   const id = root && controlId(el);
   return () => {
     const to = el.isConnected ? el : root && (reachable(root).find((x) => controlId(x) === id) || root);
@@ -385,6 +385,7 @@ const S = {
   version: '',
   p: 0,                    // profile being edited
   sel: { t: 'none' },      // what the panel shows
+  side: 'list',            // beside the hub: 'edit' (the selected control's settings) or 'list' (the actions)
   lib: { q: '', shut: new Set(), tab: 'actions', edit: false }, // the action list: its tab, what's searched for, which groups are folded, whether it's being edited
   dragAction: null,        // the action being dragged from the list
   moreOpen: false,         // "More options" is open in the panel
@@ -395,6 +396,7 @@ const S = {
   lightScope: 'all', lightModule: 'all',
   recording: null,
   live: null,              // the latest readings, from the settings window (null until read)
+  turned: {},              // how far 'dial', 'knob:left'… were turned since the window opened, in degrees
   held: new Set(),         // keys held down on the hub now
   down: new Set(),         // 'dial', 'knob:left'… pushed down on the hub now
   clip: null,              // a key copied here (without its place), to paste on another
@@ -468,7 +470,7 @@ function commit(fn, { panel = false, tag = null } = {}) {
   fn(S.doc);
   ownPluginIds();
   renderStage();
-  if (panel) renderPanel();
+  if (panel) renderPanel(); else document.querySelectorAll('#panel img.pic').forEach(showPic);
   autosave();
   renderTop();
 }
@@ -619,9 +621,23 @@ const LIVE = [
   ['mic', 'Microphone', '80%', 'MIC'], ['timer', 'Timer', '25:00', 'TIMER'], ['weather', 'Weather', '12\u00b0', 'Cloudy'],
   ['cpu_temp', 'CPU temperature', '54\u00b0', 'CPU TEMP'], ['gpu_temp', 'GPU temperature', '48\u00b0', 'GPU TEMP'],
 ];
+/** Readings with a history, which a key can show as a line. */
+const LOADS = ['cpu', 'ram', 'gpu'];
+/** A made-up history, for pictures of keys that aren't on the hub. */
+const MADE_UP = [8, 10, 9, 14, 22, 19, 30, 41, 36, 48, 55, 47, 38, 41, 30, 24, 28, 19, 15, 12, 14, 9];
 const liveOf = (name) => LIVE.find(([n]) => typeof name === 'string' && n === name.trim().toLowerCase());
 /** Readings that fill a ring on the dial. */
 const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu', 'mic', 'timer', 'cpu_temp', 'gpu_temp']);
+
+/** What a live reading might show, for a picture of a key that isn't on the hub. */
+function madeUp(name, dial) {
+  const [, , value, caption] = liveOf(name);
+  const level = /[%\u00b0]$/.test(value) && name !== 'weather' ? parseInt(value, 10) : null;
+  return {
+    value: dial && value.endsWith('%') ? String(level) : value, caption: dial && name === 'volume' ? 'VOLUME' : caption, level, dim: false,
+    ...(LOADS.includes(name) ? { was: MADE_UP } : {}), ...(name === 'weather' ? { code: 2 } : {}), ...(name === 'now_playing' ? { playing: true } : {}),
+  };
+}
 
 /**
  * What a live reading shows now, on a key or (`dial`) the round screen: { value, caption,
@@ -641,31 +657,27 @@ function liveNow(name, dial, zone, label) {
   if (S.extra && name === 'weather') {
     const w = S.extra.weather;
     if (!S.doc?.weather?.place) return { value: '\u2013', caption: 'No place set', level: null, dim: true };
-    return w ? { value: `${w.temp}\u00b0`, caption: w.sky, level: null, dim: false } : { value: '\u2013', caption: 'WEATHER', level: null, dim: true };
+    return w ? { value: `${w.temp}\u00b0`, caption: w.sky, level: null, dim: false, code: w.code, night: w.night } : { value: '\u2013', caption: 'WEATHER', level: null, dim: true };
   }
   const L = S.live;
-  if (!L) {
-    const [, , value, caption] = liveOf(name);
-    const level = value.endsWith('%') ? parseInt(value, 10) : null;
-    return { value: dial && level !== null ? String(level) : value, caption: dial && name === 'volume' ? 'volume' : caption, level, dim: false };
-  }
+  if (!L) return madeUp(name, dial);
   const none = (caption) => ({ value: '–', caption, level: null, dim: true });
   const pct = (v, caption) => (v == null ? none(caption) : { value: dial ? String(v) : `${v}%`, caption, level: v, dim: false });
-  const vol = (r, caption) => (r ? { ...pct(r.level, r.muted ? (dial ? 'muted' : 'MUTED') : caption), dim: r.muted } : none(caption));
+  const vol = (r, caption) => (r ? { ...pct(r.level, r.muted ? 'MUTED' : caption), dim: r.muted } : none(caption));
   switch (name) {
     case 'clock': return { value: L.clock.time, caption: dial ? L.clock.dial : L.clock.key, level: null, dim: false };
-    case 'volume': return vol(L.volume, dial ? 'volume' : 'VOL');
+    case 'volume': return vol(L.volume, dial ? 'VOLUME' : 'VOL');
     case 'app_volume': return vol(L.app_volume.reading, L.app_volume.app || 'App');
     case 'mic': return L.mic ? { ...pct(L.mic.level, L.mic.muted ? 'MIC OFF' : 'MIC'), dim: L.mic.muted } : none('MIC');
     case 'now_playing': {
       const m = L.now_playing;
       if (!m) return none('Nothing playing');
       return {
-        value: m.playing ? '▶' : '❚❚', caption: m.title || m.artist || 'Playing', level: null, dim: !m.playing,
+        value: m.playing ? '▶' : '❚❚', caption: m.title || m.artist || 'Playing', level: null, dim: !m.playing, playing: !!m.playing,
         cover: m.cover != null ? `/cover?t=${m.cover}` : null,
       };
     }
-    default: return pct(L[name], name.toUpperCase());
+    default: return { ...pct(L[name], name.toUpperCase()), was: L.was?.[name] };
   }
 }
 
@@ -719,7 +731,147 @@ function refreshLive() {
     el.replaceChildren(...liveKeyKids(live, zone, label));
   });
   document.querySelectorAll('[data-live-dial]').forEach((el) => el.replaceChildren(...liveDialKids(el.dataset.liveDial, el.dataset.zone).filter(Boolean)));
+  document.querySelectorAll('img.pic').forEach(showPic);
 }
+
+/* ------------------------------------------------------------------ the hub's own pictures */
+
+/*
+ * Keys and the dial look here as they do on the hub because MisterHUB draws both (pictures.rs).
+ * The page asks for the pictures it shows many at a time, and keeps them by what it asked. A
+ * picture lies over the page's own drawing of the same key, which is what's seen until the first
+ * one comes and where there can't be one: a colour half typed, a file that's gone.
+ */
+const PICS = { kept: new Map(), want: new Map(), slots: new Map(), busy: false, most: 900 };
+const STILL = window.matchMedia('(prefers-reduced-motion: reduce)');
+/** What of a key says how it looks. */
+const DRAWN = ['label', 'color', 'text_color', 'icon_color', 'icon', 'app_icon', 'image', 'image_fit', 'display', 'label_position', 'label_size', 'show', 'zone', 'gauge'];
+const only = (o, fields) => Object.fromEntries(fields.filter((f) => o?.[f] != null && o[f] !== '').map((f) => [f, o[f]]));
+
+/** How many times its size on the hub (`hub` pixels) a picture is asked for, to be `css` wide here. */
+function picScale(css, hub) {
+  const need = (css * (window.devicePixelRatio || 1)) / hub;
+  return [0.5, 1, 1.5, 2].find((s) => s >= need * 0.95) || 3;
+}
+
+/** `v`, from liveNow() or madeUp(), as pictures.rs takes it. */
+function reading(name, v, gauge) {
+  return {
+    kind: name, value: String(v.value), caption: String(v.caption ?? ''), level: v.level == null ? null : Math.round(v.level), dim: !!v.dim,
+    ...(gauge === 'graph' && v.was ? { was: v.was } : {}),
+    ...(v.code == null ? {} : { code: v.code, night: !!v.night }),
+    ...(v.playing === undefined ? {} : { playing: v.playing, cover: !!v.cover }),
+  };
+}
+
+/**
+ * What to ask for a picture of key `k` on keypad `pad`: with the readings of now, or made-up
+ * ones (`sample`); at place `at` with its part of the key scene behind it.
+ */
+function keyAsk(k, pad, { css, at, sample = false }) {
+  const ask = { keypad: only(pad, ['style', 'key_color', 'text_color']), key: only(k, DRAWN), scale: picScale(css, 72) };
+  const live = liveOf(k?.show)?.[0];
+  if (live) {
+    const v = sample ? madeUp(live, false) : liveNow(live, false, k.zone, k.label);
+    return [{ ...ask, live: reading(live, v, k.gauge) }, v.cover];
+  }
+  if (at !== undefined && pad?.scene && !k?.image && !k?.color) {
+    ask.keypad.scene = pad.scene;
+    ask.scene_at = at;
+    if (orientation() === 'vertical') ask.vertical = true;
+  }
+  return [ask];
+}
+
+/** The same for the dial: its menu, or a live reading. Null for a picture file or a plugin. */
+function dialAsk(dial, pad, css) {
+  const ask = { keypad: only(pad, ['style']), scale: picScale(css, 240) };
+  if (dial.menu?.length) return [{ ...ask, menu: dial.menu.slice(0, MENU_MAX).map((m) => only(m, ['label', 'icon'])) }];
+  const live = liveOf(dial.screen)?.[0];
+  if (!live) return null;
+  const v = liveNow(live, true, dial.zone);
+  return [{ ...ask, live: reading(live, v) }, v.cover];
+}
+
+/**
+ * The picture `make` asks for, as an image to lay over what it shows. The one in a `slot` (a
+ * place on the board) is the same image each time the board is drawn, so it never blinks.
+ */
+function pic(slot, make) {
+  const el = (slot && PICS.slots.get(slot)) || h('img', { class: 'pic', alt: '', draggable: 'false', decoding: 'sync', hidden: true });
+  if (slot) PICS.slots.set(slot, el);
+  el.make = make;
+  // Those on the board wait for its size, the first time.
+  if (!slot || S.boardScale) showPic(el);
+  return el;
+}
+
+/** Have `el` show what it should by now, asking for it where it isn't kept. */
+function showPic(el) {
+  const made = el.make();
+  if (!made) { el.sig = ''; putPic(el, null); return; }
+  const sig = JSON.stringify([...made, T.lang, S.doc?.font, S.icons?.installed]);
+  if (sig === el.sig) {
+    // Moving pictures stop while they aren't on the page.
+    if (el.frames?.length > 1 && !el.timer) putPic(el, el.frames);
+    return;
+  }
+  el.sig = sig;
+  const got = PICS.kept.get(sig);
+  if (got !== undefined) {
+    PICS.kept.delete(sig);
+    PICS.kept.set(sig, got);
+    putPic(el, got);
+    return;
+  }
+  const w = PICS.want.get(sig);
+  if (w) w.els.push(el); else PICS.want.set(sig, { ask: made[0], els: [el] });
+  askPics();
+}
+
+function putPic(el, frames) {
+  clearTimeout(el.timer);
+  el.timer = 0;
+  el.frames = frames;
+  el.hidden = !frames;
+  if (!frames) { el.removeAttribute('src'); return; }
+  const show = (i) => {
+    el.src = frames[i][0];
+    el.timer = frames.length > 1 && !STILL.matches ? setTimeout(() => {
+      el.timer = 0;
+      if (el.isConnected) show((i + 1) % frames.length);
+    }, Math.max(20, frames[i][1])) : 0;
+  };
+  show(0);
+}
+
+/** Ask for what's wanted, one lot after another: while a colour is dragged, only for the latest. */
+async function askPics() {
+  if (PICS.busy) return;
+  PICS.busy = true;
+  await null; // so the rest of what's being drawn is in the first lot
+  while (PICS.want.size) {
+    for (const [sig, w] of PICS.want) if (!w.els.some((el) => el.sig === sig)) PICS.want.delete(sig);
+    const lot = [...PICS.want].slice(0, 200);
+    if (!lot.length) break;
+    const got = await MH.call('pictures', { language: T.lang, font: S.doc?.font || null, ask: lot.map(([, w]) => w.ask) }).catch(() => null);
+    lot.forEach(([sig, w], i) => {
+      PICS.want.delete(sig);
+      const frames = got?.[i] || null;
+      if (got) PICS.kept.set(sig, frames);
+      for (const el of w.els) if (el.sig === sig) putPic(el, frames);
+    });
+    for (const sig of PICS.kept.keys()) { if (PICS.kept.size <= PICS.most) break; PICS.kept.delete(sig); }
+  }
+  PICS.busy = false;
+}
+
+/** Ask again for the pictures made from files: one may have been changed in another program. */
+window.addEventListener('focus', () => {
+  const fromFile = (sig) => /"(image|scene|app_icon)":/.test(sig);
+  for (const sig of [...PICS.kept.keys()]) if (fromFile(sig)) PICS.kept.delete(sig);
+  document.querySelectorAll('img.pic').forEach((el) => { if (el.sig && fromFile(el.sig)) { el.sig = ''; showPic(el); } });
+});
 
 /**
  * Readings MisterHUB doesn't send twice a second (clocks elsewhere, temperatures, the
@@ -751,6 +903,9 @@ async function closeWithHub() {
   if (dirty() && !problems().length) await save(false, true).catch(() => {});
   MH.send('close');
 }
+
+/** How far a knob or the dial goes round at a time, in degrees. */
+const NOTCH = 15;
 
 function showInput(e) {
   if (e.t === 'quit') { closeWithHub(); return; }
@@ -818,7 +973,12 @@ function showInput(e) {
     if (e.down) S.down.add(id); else S.down.delete(id);
     el?.classList.toggle('pressed', e.down);
   }
-  if (e.turn) flash(el);
+  if (e.turn) {
+    // The knurling goes round with the real one.
+    S.turned[id] = (S.turned[id] || 0) + (e.turn === 'right' ? NOTCH : e.turn === 'left' ? -NOTCH : 0);
+    el?.style.setProperty('--turn', `${S.turned[id]}deg`);
+    flash(el);
+  }
 }
 
 /* ------------------------------------------------------------------ Stream Deck plugins */
@@ -1020,24 +1180,25 @@ function lightFor(p, m) {
   return { effect: a.effect ?? b.effect, color: a.color ?? b.color, brightness: a.brightness ?? b.brightness };
 }
 
-/** CSS for an LED: a class for the effect and the colour variables. */
+/** How LEDs set to `l` look now: their effect, colour (null: the effect's own) and level, 0 to 1. */
 function ledLook(l, override) {
   const color = override || l.color;
-  let effect = l.effect ?? (color ? 'static' : null);
-  const own = !effect && l.brightness === undefined;
-  if (!effect) effect = 'rainbow'; // the modules' own effect, out of the box
+  // Left alone, the modules run a rainbow of their own.
+  let effect = l.effect ?? (color ? 'static' : 'rainbow');
   // The lights switch, over every profile.
   if (S.lights === 'off') effect = 'off';
-  const c = color || '#FFFFFF';
   const level = S.lights === 'dim' ? Math.max(1, Math.round((l.brightness ?? 100) * 0.25)) : l.brightness ?? 100;
-  const style = { '--led': c, '--led-solid': c, '--led-glow': `${c}99`, opacity: effect === 'off' ? 1 : 0.4 + 0.6 * (level / 100) };
-  let cls = '';
-  if (effect === 'off') { style['--led'] = '#2a2a2f'; style['--led-glow'] = 'transparent'; }
-  else if (effect === 'breathing') cls = 'fx-breathing';
-  else if (effect === 'strobe') cls = 'fx-strobe';
-  else if (effect === 'spring') cls = 'fx-moving';
-  else if (!COLOR_EFFECTS.includes(effect)) { cls = 'fx-rainbow'; style['--led-glow'] = 'rgba(176,92,240,0.5)'; }
-  return { cls, style, effect, own };
+  return { effect, color: COLOR_EFFECTS.includes(effect) ? color || '#FFFFFF' : null, level: effect === 'off' ? 0 : level / 100 };
+}
+
+/** What `look` lights: a layer over a part of the picture, moving as the effect does (app.css).
+ * They're all in step, and stay so when the picture is drawn again. */
+function lit(look, cls = '') {
+  return h('i', {
+    class: `lit fx-${look.effect}${cls ? ` ${cls}` : ''}`, 'aria-hidden': 'true',
+    // Low levels look brighter than they measure.
+    style: { '--L': look.color, '--lvl': look.level ? (0.25 + 0.75 * look.level).toFixed(2) : '0', '--since': `${-(performance.now() / 1000).toFixed(2)}s` },
+  });
 }
 
 /* Profiles built on another (`base`): whatever a profile leaves out comes from its base, the
@@ -1392,7 +1553,7 @@ const LIBRARY = [
     { name: 'Skip back', icon: 'back', label: '−10 s', action: { seek: -10 } },
   ]],
   ['Sound', [
-    { name: 'Volume', icon: 'volume', turn: { volume: 2 }, press: { media: 'mute' } },
+    { name: 'Volume', icon: 'mixer', turn: { volume: 2 }, press: { media: 'mute' } },
     { name: 'Volume up', icon: 'volume', label: 'Vol +', action: { volume: 5 } },
     { name: 'Volume down', icon: 'volume-low', label: 'Vol −', action: { volume: -5 } },
     { name: 'Mute', icon: 'mute', action: { media: 'mute' }, looks: [{ when: 'muted', color: '#C62828' }] },
@@ -1798,7 +1959,7 @@ function addIdea(idea, fresh = false) {
   let stuck = false;
   commit((d) => {
     if (fresh) {
-      d.profiles.push({ name: uniqueName(tr(idea.name)) });
+      d.profiles.push({ name: uniqueName(tr(idea.name)), ...sameStyle() });
       S.p = d.profiles.length - 1;
       page = 0;
       room = free(0);
@@ -1845,12 +2006,13 @@ function addIdea(idea, fresh = false) {
 /** Pick an idea; `fresh` makes a new profile for it. */
 async function browseIdeas(fresh = false) {
   await iconList();
+  const pad = partOf(P(), 'keypad') || {};
   const suits = (i) => (!i.os || i.os === S.os) && (i.dial !== 'profiles' || S.doc.profiles.length > 1) && !(fresh && i.dial);
   const card = (i, done) => h('button', { class: 'gallery-card', onclick: () => done(i) },
     h('div', { class: 'card-title' }, h('span', { class: 'card-icon gallery-icon' }, iconEl(i.icon)), h('strong', null, i.name)),
     h('p', null, i.about),
     i.dial ? h('p', { class: 'hint' }, 'Takes the place of what the dial does now.')
-      : h('div', { class: 'mini-keys idea-keys', 'aria-hidden': 'true' }, ideaItems(i.keys).slice(0, 8).map((a) => miniKey(keyFrom(a, 0)))));
+      : h('div', { class: 'mini-keys idea-keys', 'aria-hidden': 'true' }, ideaItems(i.keys).slice(0, 8).map((a) => miniKey(keyFrom(a, 0), pad))));
   const picked = await modal({
     title: fresh ? 'New profile from an idea' : 'Ideas',
     text: fresh ? 'Pick a set of keys: it becomes a profile of its own.' : 'Pick a set: its keys go on this page’s empty keys, or on a new page when they don’t fit.',
@@ -1887,6 +2049,13 @@ function keyFrom(a, i) {
 /** Action `a` from the list as a line of a dial menu. */
 const menuLine = (a) => ({ label: (a.label || a.name).replace(/\s+/g, ' '), ...(a.icon ? { icon: a.icon } : {}), action: freshPlugins(clone(a.action)) });
 
+/** Whether action `a` from the list does nothing until something is filled in. */
+function unfinished(a) {
+  if (a.saved || a.show || a.plugin) return !!a.plugin;
+  const empty = (o) => o === '' || o === 'https://' || (o && typeof o === 'object' && Object.values(o).some(empty));
+  return empty(a.action) || empty(a.turn) || empty(a.press);
+}
+
 /** Put action `a` from the list on control `sel`, in place of what it did. */
 function applyAction(a, sel) {
   const menu = sel.t === 'dial' ? partOf(P(), 'dial')?.menu || [] : [];
@@ -1922,7 +2091,8 @@ function applyAction(a, sel) {
     const press = a.press || (a.turn ? null : a.action);
     if (press && sel.t !== 'wheel') o.press = clone(press);
   }, { panel: true });
-  select(sel);
+  // The list stays, for the next one, unless this one wants something filled in.
+  select(sel, S.side === 'list' && !unfinished(a) ? 'list' : 'edit');
 }
 
 /** The list of actions on the right, to drag onto the hub or click. */
@@ -1935,11 +2105,15 @@ function renderLibrary() {
       oninput: (e) => { S.lib.q = e.target.value; renderLibrary(); },
     });
     lib.replaceChildren(
-      h('div', { class: 'lib-head' }, h('div', { class: 'lib-tabs', role: 'tablist' }),
+      h('div', { class: 'lib-head' },
         h('div', { class: 'lib-row' }, h('div', { class: 'lib-find' }, icon('search'), search),
           h('button', { class: 'lib-edit', onclick: () => { S.lib.edit = !S.lib.edit; renderLibrary(); } }, icon('pencil')))),
       h('div', { class: 'lib-list' }),
       h('div', { class: 'lib-foot' }));
+  }
+  if (!$('#side').dataset.clears) {
+    $('#side').dataset.clears = 'yes';
+    const lib = $('#side');
     // A key dragged here is cleared.
     lib.addEventListener('dragover', (e) => {
       if (S.drag === null) return;
@@ -1960,14 +2134,7 @@ function renderLibrary() {
   const t = ['key', 'dial', 'knob', 'wheel'].includes(S.sel.t) ? S.sel.t : null;
   const q = S.lib.q.trim().toLowerCase();
   const appsTab = S.lib.tab === 'apps';
-  const tabBtn = (id, label) => h('button', {
-    role: 'tab', class: S.lib.tab === id || (id === 'actions' && !appsTab) ? 'on' : '', 'aria-selected': String(S.lib.tab === id),
-    onclick: () => { S.lib.tab = id; if (id === 'apps') loadApps(); renderLibrary(); },
-  }, label);
   const editing = S.lib.edit;
-  const tabs = lib.querySelector('.lib-tabs');
-  keepFocus(tabs, () => tabs.replaceChildren(tabBtn('actions', 'Actions'), tabBtn('apps', 'Apps')));
-  oneStop(tabs);
   const edit = lib.querySelector('.lib-edit');
   edit.classList.toggle('on', editing);
   edit.setAttribute('aria-pressed', String(editing));
@@ -2042,7 +2209,7 @@ function renderLibrary() {
       : 'The eye hides an action from this list. Your own actions are saved from a key, knob, wheel or the dial: select it, then Save selected as action, or right-click a key.')
     : t
     ? `Click an action to put it on the selected ${t === 'key' ? 'key' : t}, or drag it anywhere on the hub. Dimmed ones don’t fit ${ON_WHAT[t]}.`
-    : 'Drag an action onto a key, knob, wheel or the dial. Drag a key here to clear it.');
+    : 'Drag an action onto a key, knob, wheel or the dial, or click one on the hub to change it. Drag a key onto another to swap them, or here to clear it.');
 }
 
 /* ------------------------------------------------------------------ top bar */
@@ -2309,7 +2476,7 @@ function card(kind, name, box, body, foot = []) {
     const [uw, uh] = uprightBody(kind);
     const s = box.rot % 180 ? Math.min(box.width / uh, (box.height - FOOT) / uw, 1) : 1;
     inner = h('div', {
-      class: 'card-turn',
+      class: `card-turn${box.rot % 180 ? ' sideways' : ''}`,
       style: { width: `${uw}px`, height: `${uh}px`, transform: `translate(-50%, -50%) rotate(${box.rot}deg) scale(${s})`, '--unturn': `${-box.rot}deg` },
     }, body);
   }
@@ -2327,7 +2494,7 @@ function card(kind, name, box, body, foot = []) {
 function footButton(name, title, sel) {
   const on = S.sel.t === sel.t && (sel.m === undefined || S.sel.m === sel.m);
   // Named, not just an icon, so it's seen as the way into the module's own settings.
-  return h('button', { class: `foot-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': sel.m || sel.t, onclick: () => pick(sel) },
+  return h('button', { class: `foot-btn${on ? ' on' : ''}`, title, 'aria-label': title, 'data-foot': name === 'light' ? `light-${sel.m}` : sel.t, onclick: () => pick(sel) },
     icon(name), h('span', null, name === 'light' ? 'Lighting' : 'Settings'));
 }
 
@@ -2349,9 +2516,10 @@ function renderStage() {
     const scene = pad.scene && face && !k?.image && !k?.color
       ? { backgroundImage: cssUrl(pad.scene), backgroundSize: '500% 300%', backgroundPosition: `${(i % 5) * 25}% ${Math.floor(i / 5) * 50}%` }
       : {};
+    const bare = !keyHas(k);
     const name = `Key ${i + 1}: ${k?.plugin ? describeAction(k) : !k?.action && liveOf(k?.show) ? `Shows ${liveOf(k.show)[1].toLowerCase()}` : describeAction(k?.action)}${keyHas(k) && inheritedFrom(k) ? ` (from “${inheritedFrom(k)}”)` : ''}`;
     keys.push(h('button', {
-      class: `key${face ? face.cls : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}${keyHas(k) && inheritedFrom(k) ? ' inherited' : ''}`,
+      class: `key${face ? face.cls : ''}${bare ? ' bare' : ''}${isSel('key', 'i', i) ? ' sel-ring' : ''}${S.held.has(i) ? ' pressed' : ''}${keyHas(k) && inheritedFrom(k) ? ' inherited' : ''}`,
       'data-key': i,
       'data-from': keyHas(k) ? inheritedFrom(k) || null : null,
       style: { backgroundColor: bg, color: fg, backgroundImage: k?.image ? cssUrl(k.image) : null, ...(face?.style || {}), ...scene },
@@ -2366,7 +2534,7 @@ function renderStage() {
       ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from !== null && from !== i) swapKeys(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
       ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, k.label).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': k.label || null }, liveKeyKids(liveOf(k.show)[0], k.zone, k.label))
-      : face.kids));
+      : face.kids, k?.plugin ? null : pic(`key:${i}`, () => keyAsk(k, pad, { css: KEY_PX * (S.boardScale || 1), at: i }))));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders
     || Object.keys(p.faders || {}).length > 0;
@@ -2402,11 +2570,12 @@ function renderStage() {
   const dialCard = at.dial && card('dial', 'Dial', at.dial,
     h('div', {
       class: `dial-ring${isSel('dial') ? ' sel-ring' : ''}${S.down.has('dial') ? ' pressed' : ''}`, 'data-ctl': 'dial',
+      style: { '--turn': `${S.turned.dial || 0}deg` },
       ...asButton('Dial', isSel('dial')), onclick: () => pick({ t: 'dial' }),
     }, h('div', {
       class: 'dial-screen',
       style: { backgroundImage: dial.screen && !dialLive && !dialMenu && !dial.plugin ? cssUrl(dial.screen) : null },
-    }, dialFace)),
+    }, dialFace, dialMenu || dialLive ? pic('dial', () => dialAsk(dial, pad, DIAL_PX * (S.boardScale || 1))) : null)),
     footButton('gear', 'Dial', { t: 'dial' }));
 
   const knobLight = lightFor(p, 'knobs');
@@ -2418,11 +2587,11 @@ function renderStage() {
     const look = ledLook(knobLight, p.knobs?.[pos]?.color);
     return [
       h('div', {
-        class: `knob ${look.cls}${isSel('knob', 'pos', pos) ? ' sel-ring' : ''}${S.down.has(`knob:${pos}`) ? ' pressed' : ''}`,
+        class: `knob${isSel('knob', 'pos', pos) ? ' sel-ring' : ''}${S.down.has(`knob:${pos}`) ? ' pressed' : ''}`,
         'data-ctl': `knob:${pos}`,
-        style: { left: `${x}px`, top: `${y}px`, background: 'var(--led)', ...look.style },
+        style: { left: `${x}px`, top: `${y}px`, '--turn': `${S.turned[`knob:${pos}`] || 0}deg` },
         ...asButton(KNOBS[pos], isSel('knob', 'pos', pos)), onclick: () => pick({ t: 'knob', pos }),
-      }),
+      }, lit(look, 'round')),
       h('div', { class: 'knob-name', title: KNOBS[pos], style: { left: `${x + 39 + nameAt[0]}px`, top: `${y + 39 + nameAt[1]}px` } },
         turnLabel(p.knobs?.[pos]) || pos[0].toUpperCase() + pos.slice(1)),
     ];
@@ -2439,23 +2608,16 @@ function renderStage() {
 
   const plate = L.plate;
   const baseLook = ledLook(lightFor(p, 'base'), null);
-  const sockets = [];
-  for (let j = 0; j < plate.rows; j++) {
-    for (let i = 0; i < plate.cols; i++) {
-      if (L.covered(i, j)) continue;
-      sockets.push(h('div', {
-        class: 'socket',
-        style: { left: `${GRID.pad + i * GRID.pitch}px`, top: `${GRID.pad + j * GRID.pitch}px`, width: `${GRID.pitch - GRID.gap}px`, height: `${GRID.pitch - GRID.gap}px` },
-      }));
-    }
-  }
+  // The connectors no module covers, with their gold contacts.
+  const sockets = Object.values(SLOTS).map(([sx, sy]) => turnPoint([sx, sy], GRID.w, GRID.h, L.turn))
+    .filter(([x, y]) => !L.covered(Math.floor(x), Math.floor(y)))
+    .map(([x, y]) => h('i', { class: 'socket', style: { left: `${GRID.pad + x * GRID.pitch - GRID.gap / 2}px`, top: `${GRID.pad + y * GRID.pitch - GRID.gap / 2}px` } }));
   const baseCard = card('base', 'Base', plate,
-    [sockets, h('div', {
-      class: `strip base-strip hit ${baseLook.cls}${isSel('lighting', 'm', 'base') ? ' sel-ring' : ''}`,
-      'data-strip': 'base', style: baseLook.style, ...asButton('Base lighting', isSel('lighting', 'm', 'base')), onclick: () => pick({ t: 'lighting', m: 'base' }),
-    })],
-    footButton('light', 'Base lighting', { t: 'lighting', m: 'base' }));
+    sockets, [footButton('gear', 'Base settings', { t: 'base' }), footButton('light', 'Base lighting', { t: 'lighting', m: 'base' })]);
   baseCard.classList.add('plate');
+  baseCard.classList.toggle('sel-ring', isSel('base'));
+  // Its light runs all round the edge, and falls on what the hub stands on.
+  baseCard.prepend(lit(baseLook, 'edge'));
   let slidersCard = null;
   if (at.sliders) {
     const light = lightFor(p, 'sliders');
@@ -2469,7 +2631,7 @@ function renderStage() {
           style: { left: `${sw / 2 - 40 + (i - 2) * 88}px` },
           ...asButton(faderTitle(n), isSel('fader', 'n', n)), onclick: () => pick({ t: 'fader', n }),
         },
-        h('div', { class: `track ${look.cls}`, style: { ...look.style, '--down': faderDown(i) } }),
+        h('div', { class: 'track', style: { '--down': faderDown(i) } }, lit(look), h('b')),
         h('div', { class: 'fader-name' }, faderLabel(p.faders?.[n]) || String(n)));
       }),
       footButton('light', 'Fader lighting', { t: 'lighting', m: 'sliders' }));
@@ -2480,17 +2642,8 @@ function renderStage() {
   const board = h('div', {
     class: 'board',
     style: { width: `${L.width}px`, height: `${L.height}px`, '--upright': `${(360 - L.turn) % 360}deg` },
-  }, baseCard, parts);
+  }, h('div', { class: 'pool', style: { left: `${plate.left}px`, top: `${plate.top}px`, width: `${plate.width}px`, height: `${plate.height}px` } }, lit(baseLook)), baseCard, parts);
   const off = Object.values(at).some((b) => !b.onBase);
-  const pickTurn = (turn) => {
-    if (orientation() === turn) return;
-    commit((d) => { if (turn === 'vertical') d.orientation = 'vertical'; else delete d.orientation; });
-  };
-  const turnButton = h('div', { class: 'board-turn', role: 'group', title: 'How your hub sits. The pictures on its keys and dial turn to match.' },
-    [['horizontal', 'Horizontal', 'Lying flat'], ['vertical', 'Vertical', 'Standing up']].map(([turn, label, tip]) => h('button', {
-      class: orientation() === turn ? 'on' : null, title: tip, 'aria-pressed': String(orientation() === turn),
-      onclick: () => pickTurn(turn),
-    }, label)));
   const awayToggle = away.length && S.devices.some((d) => MODULES[d.kind]) ? h('button', {
     class: 'link-btn', onclick: () => { setShowAway(hideAway); renderStage(); },
   }, hideAway ? (away.length === 1 ? 'Show the module that isn’t connected' : `Show ${away.length} modules that aren’t connected`)
@@ -2500,8 +2653,16 @@ function renderStage() {
     h('b', null, 'Your hub isn’t connected.'),
     'Check its USB cable at both ends, and plug it straight into the PC rather than into a USB hub or a monitor. You can set everything up here meanwhile.')) : null;
   // How to use it is said under the hub and under the list, so here only what's special.
-  keepFocus(stage, () => stage.replaceChildren(board, turnButton, pageTabs(), ...(none ? [none] : off || awayToggle ? [h('div', { class: 'stage-hint' },
-    off ? 'Modules below the base aren’t plugged into it. Drag an action onto a key, knob, wheel or the dial, or click one to change it.' : null,
+  if (S.sel.t === 'lighting') {
+    // Beside the Lighting page it only shows the lights, and which of them are being set.
+    [keypad, dialCard, rollerCard].forEach((c) => { if (c) c.inert = true; });
+    keepFocus(stage, () => stage.replaceChildren(board));
+    fitBoard();
+    fitLabels(stage);
+    return;
+  }
+  keepFocus(stage, () => stage.replaceChildren(board, pageTabs(), ...(none ? [none] : off || awayToggle ? [h('div', { class: 'stage-hint' },
+    off ? 'Modules below the base aren’t plugged into it.' : null,
     off && awayToggle ? ' ' : null, awayToggle)] : [])));
   fitBoard();
   fitLabels(stage);
@@ -2700,6 +2861,10 @@ function markTargets(a) {
   });
 }
 
+/** How large a key and the dial's screen are on the board, before it's scaled (app.css). */
+const KEY_PX = 72;
+const DIAL_PX = 148;
+
 function fitBoard() {
   const stage = $('#stage');
   const board = stage.querySelector('.board');
@@ -2707,7 +2872,7 @@ function fitBoard() {
   const bw = parseFloat(board.style.width) || 820;
   const bh = parseFloat(board.style.height) || 608;
   // Between the buttons along the top and the hint along the bottom, clear of both.
-  const top = Math.max(0, ...[...stage.querySelectorAll('.board-turn, .page-tabs')].map((el) => el.offsetTop + el.offsetHeight)) + 12;
+  const top = Math.max(0, ...[...stage.querySelectorAll('.page-tabs')].map((el) => el.offsetTop + el.offsetHeight)) + 12;
   const tip = stage.querySelector('.stage-hint');
   const bottom = (tip ? stage.clientHeight - tip.offsetTop : 0) + 10;
   const room = Math.max(stage.clientHeight - top - bottom, 1);
@@ -2716,6 +2881,11 @@ function fitBoard() {
   board.style.transform = `translate(-50%, -50%) scale(${Math.max(s, 0.15)})`;
   // Names and buttons on it grow as it shrinks, to stay readable (app.css).
   board.style.setProperty('--s', Math.max(s, 0.15).toFixed(3));
+  // The pictures follow once it stops changing.
+  const settled = S.boardScale ? 150 : 0;
+  S.boardScale = Math.max(s, 0.15);
+  clearTimeout(fitBoard.later);
+  fitBoard.later = setTimeout(() => stage.querySelectorAll('img.pic').forEach(showPic), settled);
   // Where a module’s name and its button don’t both fit, the button is only its icon.
   board.querySelectorAll('.card-foot').forEach((foot) => {
     foot.classList.remove('tight');
@@ -2729,12 +2899,21 @@ new ResizeObserver(() => fitBoard()).observe($('#stage'));
 
 /** Select a control on the hub; clicked again, it lets go. */
 function pick(sel) {
+  if (S.sel.t === 'lighting') {
+    // On the Lighting page a click on the hub says which lights are being set.
+    const m = sel.m || { base: 'base', knob: 'knobs', fader: 'sliders' }[sel.t];
+    if (m) select({ t: 'lighting', m });
+    return;
+  }
   const same = Object.keys({ ...S.sel, ...sel }).every((k) => S.sel[k] === sel[k]);
-  select(same ? { t: 'none' } : sel);
+  // An empty key wants an action first.
+  select(same ? { t: 'none' } : sel, !same && sel.t === 'key' && !keyHas(keyOf(P(), sel.i)) ? 'list' : 'edit');
 }
 
-function select(sel) {
+/** Select `sel`, with its settings beside the hub or (`side` 'list') the actions. */
+function select(sel, side = 'edit') {
   if (sel.t === 'lighting' && sel.m) S.lightModule = sel.m;
+  S.side = sel.t === 'none' ? 'list' : side;
   const was = S.sel;
   const inPanel = $('#panel').contains(document.activeElement);
   if (isSheet(sel) && !isSheet(was)) S.sheetFrom = focusBack();
@@ -2746,7 +2925,7 @@ function select(sel) {
   // Into Settings and back out, the keyboard comes along.
   if (isSheet(sel) && !isSheet(was)) $('#panel .sheet-tabs .on').focus({ preventScroll: true });
   else if (sel.t === 'none' && isSheet(was)) { S.sheetFrom?.(); S.sheetFrom = null; }
-  else if (sel.t === 'none' && inPanel) $(`#stage [data-${was.t === 'key' ? `key="${was.i}"` : was.t === 'fader' ? `fader="${was.n}"` : was.t === 'keypad' ? 'foot="keypad"' : `ctl="${was.t}${was.pos || was.side ? `:${was.pos || was.side}` : ''}"`}]`)?.focus({ preventScroll: true });
+  else if (sel.t === 'none' && inPanel) $(`#stage [data-${was.t === 'key' ? `key="${was.i}"` : was.t === 'fader' ? `fader="${was.n}"` : ['keypad', 'base'].includes(was.t) ? `foot="${was.t}"` : `ctl="${was.t}${was.pos || was.side ? `:${was.pos || was.side}` : ''}"`}]`)?.focus({ preventScroll: true });
 }
 
 /* ------------------------------------------------------------------ panel widgets */
@@ -2758,6 +2937,10 @@ function nameChoices(el, name) {
 }
 function section(title, ...kids) { return nameChoices(h('div', { class: 'section' }, h('h3', null, title), kids), title); }
 function field(label, ...kids) { return nameChoices(h('div', { class: 'field' }, label ? h('label', null, label) : null, kids), label); }
+/** `label`, on or off. */
+function toggle(label, on, set) {
+  return h('button', { class: 'switch', role: 'switch', 'aria-checked': String(!!on), onclick: () => set(!on) }, h('span', null, label), h('i', { 'aria-hidden': 'true' }));
+}
 function hint(text, bad = false) { return h('div', { class: `hint${bad ? ' bad' : ''}` }, text); }
 
 function seg(options, value, onpick) {
@@ -3595,6 +3778,7 @@ function renderPanel(reset = false) {
   switch (sel.t) {
     case 'key': kids = keyPanel(sel.i); break;
     case 'keypad': kids = keypadPanel(); break;
+    case 'base': kids = basePanel(); break;
     case 'dial': kids = dialPanel(); break;
     case 'knob': kids = knobPanel(sel.pos); break;
     case 'wheel': kids = wheelPanel(sel.side); break;
@@ -3607,16 +3791,20 @@ function renderPanel(reset = false) {
     case 'advanced': kids = advancedPanel(); break;
     case 'about': kids = aboutPanel(); break;
     case 'profile': kids = profilePanel(); break;
-    default: kids = emptyPanel();
+    default: kids = [];
   }
   const sheet = isSheet(sel);
-  // With nothing selected the panel only says how to start, and the hub gets the room.
-  const idle = sel.t === 'none';
   const cls = document.body.classList;
-  const resized = cls.contains('sheet') !== sheet || cls.contains('idle') !== idle;
+  // The picture of the hub goes to the Lighting page and back.
+  const lights = sel.t === 'lighting';
+  const resized = cls.contains('sheet') !== sheet || cls.contains('lights') !== lights;
   cls.toggle('sheet', sheet);
-  cls.toggle('idle', idle);
+  cls.toggle('lights', lights);
+  if (!lights && STAGE.parentElement !== $('.main')) $('.main').prepend(STAGE);
+  renderSide();
   if (sheet) {
+    const [head, ...rest] = [kids].flat(Infinity).filter(Boolean);
+    if (!lights) kids = [h('div', { class: 'sheet-body' }, head, h('div', { class: 'sheet-cols' }, rest))];
     kids = [oneStop(h('div', { class: 'sheet-tabs', role: 'tablist' },
       SHEETS.map(([t, label]) => h('button', {
         role: 'tab', 'aria-selected': String(t === sel.t), class: t === sel.t ? 'on' : '',
@@ -3629,10 +3817,43 @@ function renderPanel(reset = false) {
   if (resized) fitBoard();
 }
 
-function emptyPanel() {
-  return h('div', { class: 'empty-panel' },
-    h('div', { class: 'big' }, 'Drag an action from the list on the right onto a key, knob, wheel or the dial.'),
-    h('div', null, 'Or click one on the hub to change it. Drag a key onto another to swap them, or onto the list to clear it.'));
+const STAGE = $('#stage');
+
+/** What the selected control is called, for its tab. */
+function selName(s) {
+  return { key: () => `Key ${s.i + 1}`, keypad: () => 'Keypad', base: () => 'Base', dial: () => 'Dial', knob: () => KNOBS[s.pos], wheel: () => WHEELS[s.side], fader: () => faderTitle(s.n) }[s.t]?.();
+}
+
+/** Beside the hub: the selected control's settings, or the list of actions or apps. */
+function renderSide() {
+  const name = isSheet(S.sel) ? null : selName(S.sel);
+  const list = !name || S.side === 'list';
+  document.body.classList.toggle('listing', list);
+  const now = list ? S.lib.tab : 'edit';
+  const tab = (id, label) => h('button', {
+    role: 'tab', class: id === now ? 'on' : '', 'aria-selected': String(id === now),
+    onclick: () => {
+      S.side = id === 'edit' ? 'edit' : 'list';
+      if (id !== 'edit') S.lib.tab = id;
+      if (id === 'apps') loadApps();
+      renderSide();
+      renderLibrary();
+    },
+  }, label);
+  const tabs = $('#side-tabs');
+  keepFocus(tabs, () => tabs.replaceChildren(...[name ? tab('edit', name) : null, tab('actions', 'Actions'), tab('apps', 'Apps')].filter(Boolean)));
+  oneStop(tabs);
+}
+
+/** The base: how it stands, and the way to its lights. */
+function basePanel() {
+  return [
+    panelHead('Base', 'What the modules plug into'),
+    section('How it sits',
+      field(null, seg([['horizontal', 'Lying flat'], ['vertical', 'Standing up']], orientation(), (v) => commit((d) => setOrDel(d, 'orientation', v === 'vertical' ? v : undefined), { panel: true }))),
+      hint('The pictures on its keys and dial turn to match.')),
+    section('Light', h('button', { class: 'btn small', onclick: () => select({ t: 'lighting', m: 'base' }) }, icon('light'), ' Base lighting')),
+  ];
 }
 
 /** Settings most people never need, folded away. */
@@ -3675,6 +3896,7 @@ function keyPanel(i) {
     k.plugin ? h('div', { class: 'key key-preview' }, pluginKeyFace(k.plugin)) : preview,
     h('div', { class: 't' }, h('h2', { class: 'p-title' }, `Key ${i + 1}`), h('div', { class: 'p-sub' }, what)),
     keyHas(k) ? h('button', { class: 'btn small', title: 'Clear this key', onclick: () => clearKey(i) }, 'Clear') : null);
+  if (!k.plugin) preview.append(pic(null, () => keyAsk(keyOf(P(), i), partOf(P(), 'keypad') || {}, { css: 72 })));
   const note = from
     ? h('div', { class: 'from-base' }, icon('link'),
       h('span', null, `From “${from}”. Change anything here and this key becomes this profile’s own.`),
@@ -3690,8 +3912,9 @@ function keyPanel(i) {
   }));
   const look = k.plugin ? null : live
     ? section('Live tile',
-      liveField(live[0], (v) => edit((kk) => { kk.show = v; if (v !== 'clock') delete kk.zone; }),
+      liveField(live[0], (v) => edit((kk) => { kk.show = v; if (v !== 'clock') delete kk.zone; if (!LEVELS.has(v) || (kk.gauge === 'graph' && !LOADS.includes(v))) delete kk.gauge; }),
         k.zone, (z) => edit((kk) => setOrDel(kk, 'zone', z))),
+      gaugeField(live[0], k.gauge, pad, (v) => edit((kk) => setOrDel(kk, 'gauge', v))),
       k.zone ? field('Place name', h('input', {
         type: 'text', value: k.label || '', placeholder: k.zone.replace(/ Standard Time$/, ''), 'aria-label': 'Place name',
         oninput: (e) => edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`),
@@ -3706,7 +3929,7 @@ function keyPanel(i) {
         rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Title',
         oninput: (e) => {
           edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`);
-          preview.replaceChildren(...faceParts({ ...k, label: e.target.value }).kids.filter(Boolean));
+          preview.replaceChildren(...faceParts({ ...k, label: e.target.value }).kids.filter(Boolean), preview.querySelector('img.pic'));
         },
       })),
       appIconField(k, edit),
@@ -3753,6 +3976,16 @@ function keyPanel(i) {
       k.plugin ? null : plugin,
     ]),
   ];
+}
+
+/** What a level is drawn as on its key. A style draws rings unless told otherwise. */
+function gaugeField(name, value, pad, set) {
+  if (!LEVELS.has(name)) return null;
+  const styled = (pad.style || 'classic') !== 'classic';
+  const ways = [styled ? null : ['', 'Number'], ['ring', 'Ring'], LOADS.includes(name) ? ['graph', 'Graph'] : null].filter(Boolean);
+  if (ways.length < 2) return null;
+  return field('Drawn as', seg(ways, value || (styled ? 'ring' : ''), (v) => set(v === (styled ? 'ring' : '') ? undefined : v)),
+    value === 'graph' ? hint('The line is the last 40 seconds.') : null);
 }
 
 /** Hold and press-twice editors for something that can be pressed. */
@@ -3886,7 +4119,27 @@ function iconGlyph(name) {
   return c ? { font: SYSTEM_ICONS, ch: String.fromCodePoint(parseInt(c.windows, 16)) } : null;
 }
 
+/** Whether the profile being edited draws its keys in a style, with the solid icons. */
+const styled = () => !!S.doc && (partOf(P(), 'keypad')?.style || 'classic') !== 'classic';
+
+/** One of the solid icons a style draws, from its paths (icons.rs, Solid). */
+function solidIcon([fill, stroke, cut, slash], color) {
+  const id = `cut${solidIcon.n = (solidIcon.n || 0) + 1}`;
+  const line = (d, w, c = 'currentColor') => (d ? `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}"/>` : '');
+  const holes = line(cut, 3, '#000') + line(slash, 8.5, '#000');
+  const t = document.createElement('template');
+  t.innerHTML = `<svg class="icon-glyph solid" viewBox="0 0 32 32" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${
+    holes ? `<mask id="${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32"><path d="M0 0h32v32H0z" fill="#fff"/>${holes}</mask><g mask="url(#${id})">` : '<g>'}${
+    fill ? `<path d="${fill}" fill="currentColor" fill-rule="evenodd"/>` : ''}${line(stroke, 3.2)}</g>${line(slash, 3.2)}</svg>`;
+  const el = t.content.firstChild;
+  if (color) el.style.color = color;
+  return el;
+}
+
+/** Icon `name` as the keys of the profile being edited show it. */
 function iconEl(name, color) {
+  const solid = styled() && S.icons?.common.find((x) => x.name === name)?.solid;
+  if (solid) return solidIcon(solid, color);
   const g = iconGlyph(name);
   return g ? h('span', { class: 'icon-glyph', 'aria-hidden': 'true', style: { fontFamily: g.font, color: color || null } }, g.ch) : null;
 }
@@ -3916,17 +4169,16 @@ function markFields(k, edit) {
   const does = Object.keys(FOLLOWED).map((s) => k.action?.[s]).find((v) => v !== undefined);
   if (does !== undefined && !k.running) {
     if (AT_ONCE.includes(twitchKind(does)) || k.looks?.length || k.toggle) return null;
-    return field('Dot while it’s on', seg([['yes', 'Yes'], ['no', 'No']], k.dot === false ? 'no' : 'yes', (v) => edit((kk) => setOrDel(kk, 'dot', v === 'no' ? false : undefined))),
+    return h('div', { class: 'field' }, toggle('Dot while it’s on', k.dot !== false, (on) => edit((kk) => setOrDel(kk, 'dot', on ? undefined : false))),
       hint('In the corner of the key, on the hub: red for what’s on air, recording or muted, green for the rest.'));
   }
   const name = k.app_icon ? appName(k.app_icon) : k.running;
   if (!name) return null;
   const closes = k.hold?.close !== undefined;
-  const yes = [['yes', 'Yes'], ['no', 'No']];
   return [
-    field('Dot while it’s open', seg(yes, k.running ? 'yes' : 'no', (v) => edit((kk) => setOrDel(kk, 'running', v === 'yes' ? name : undefined))),
+    h('div', { class: 'field' }, toggle('Dot while it’s open', k.running, (on) => edit((kk) => setOrDel(kk, 'running', on ? name : undefined))),
       hint('A green dot in the corner of the key, on the hub.')),
-    k.hold && !closes ? null : field('Hold to close it', seg(yes, closes ? 'yes' : 'no', (v) => edit((kk) => setOrDel(kk, 'hold', v === 'yes' ? { close: name } : undefined)))),
+    k.hold && !closes ? null : toggle('Hold to close it', closes, (on) => edit((kk) => setOrDel(kk, 'hold', on ? { close: name } : undefined))),
   ];
 }
 
@@ -4016,6 +4268,7 @@ async function pickIcon(current) {
         b.textContent = tr('Downloading…');
         try {
           S.icons = await MH.call('getIconPack');
+          PICS.kept.clear();
           iconFonts();
           await document.fonts?.load("24px 'mh-tabler'").catch(() => {});
           draw();
@@ -4197,12 +4450,58 @@ function zoneField(zone, set) {
   zone ? hint('The key\u2019s label, if it has one, names the place under the time.') : null];
 }
 
+/** How a profile's keys are drawn: the config's `style`, its name and what it is. */
+const STYLES = [
+  ['gradient', 'Soft gradient', 'Shaded colours and solid icons.'],
+  ['solid', 'Solid', 'Flat colours and solid icons.'],
+  ['glow', 'Glow', 'Black keys, with icons that shine in the key’s colour.'],
+  ['classic', 'Classic', 'Thin icons, as keys were before there were styles.'],
+];
+/** `style` on profile `p`: classic is no style, unless the profile it's built on has one. */
+function putStyle(p, style) {
+  p.keypad ||= {};
+  delete p.keypad.style;
+  if ((partOf(p, 'keypad')?.style || 'classic') !== style) p.keypad.style = style;
+  if (!Object.keys(p.keypad).length) delete p.keypad;
+}
+/** A new profile's keypad, in the style of the profile on show. */
+function sameStyle() {
+  const style = partOf(P(), 'keypad')?.style || 'classic';
+  return style === 'classic' ? {} : { keypad: { style } };
+}
+
+/** The style of the profile's keys, each shown on three of its own. */
+function styleSection(pad) {
+  const now = pad.style || 'classic';
+  const own = view(P()).keys.filter((k) => (k.icon || k.show) && !k.plugin && !k.image && !k.app_icon);
+  const some = [...own.filter((k) => k.icon && k.color), ...own.filter((k) => liveOf(k.show)), ...own.filter((k) => k.icon && !k.color)];
+  const three = [...new Set([some.find((k) => k.icon), some.find((k) => k.show), ...some].filter(Boolean))].slice(0, 3);
+  const stand = [{ label: 'Play', icon: 'play', color: '#1E88E5' }, { show: 'cpu' }, { label: 'Mic', icon: 'mic', color: '#C62828' }];
+  while (three.length < 3) three.push(stand[three.length]);
+  const others = S.doc.profiles.filter((p) => (partOf(p, 'keypad')?.style || 'classic') !== now);
+  return section('Key style',
+    oneStop(h('div', { class: 'styles', role: 'radiogroup', 'aria-label': 'Key style' }, STYLES.map(([v, name, what]) => h('button', {
+      class: `style-tile${v === now ? ' on' : ''}`, role: 'radio', 'aria-checked': String(v === now), title: what,
+      onclick: () => { if (v !== now) commit(() => putStyle(P(), v), { panel: true }); renderLibrary(); },
+    }, h('span', { class: 'mini-keys', 'aria-hidden': 'true' }, three.map((k) => miniKey(k, { ...pad, style: v }))), h('b', null, name))))),
+    hint(STYLES.find(([v]) => v === now)?.[2] || ''),
+    others.length ? h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', {
+      class: 'btn small',
+      onclick: () => {
+        // Those built on another take it from there.
+        commit((d) => { for (const p of [...d.profiles].sort((a, b) => chainOf(a).length - chainOf(b).length)) putStyle(p, now); }, { panel: true });
+        toast('Every profile’s keys have this style now. Undo (Ctrl+Z) takes it back.');
+      },
+    }, 'Use in every profile')) : null);
+}
+
 function keypadPanel() {
   const pad = partOf(P(), 'keypad') || {};
   const edit = (fn, structural = true, tag = null) => commit(() => { const p = P(); p.keypad ||= {}; fn(p.keypad); }, { panel: structural, tag });
   return [
     panelHead('Keypad', `15 keys on one screen · profile ${P().name}`),
     baseNote(),
+    styleSection(pad),
     section('Screen',
       levelField({ label: 'Brightness', value: pad.backlight, def: 'unchanged', tag: 'pad:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) }),
       imageField({ label: 'Background picture', value: pad.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }),
@@ -4486,26 +4785,24 @@ function lightingPanel() {
   const inherited = below(mods[0]);
   const effEffect = here.effect ?? inherited.effect ?? ((here.color ?? inherited.color) ? 'static' : null);
 
-  const effects = h('div', { class: 'effects' },
+  const effects = h('div', { class: 'effects', style: { '--L': here.color ?? inherited.color ?? '#A855F7' } },
     h('button', {
       class: here.effect === undefined ? 'on' : '', 'aria-pressed': String(here.effect === undefined), title: 'Leave it to the level below',
       onclick: () => edit((o) => delete o.effect),
-    }, h('span', { class: 'sw', style: { background: 'repeating-linear-gradient(90deg,#555 0 4px,transparent 4px 7px)' } }), 'Default'),
-    EFFECTS.map(([v, label]) => {
-      const look = ledLook({ effect: v, color: here.color ?? inherited.color ?? '#B05CF0' }, null);
-      return h('button', {
-        class: `${here.effect === v ? 'on' : ''}${here.effect === undefined && effEffect === v ? ' inherit' : ''}`,
-        'aria-pressed': String(here.effect === v), onclick: () => edit((o) => { o.effect = v; }),
-      }, h('span', { class: `sw ${look.cls}`, style: look.style }), label);
-    }));
+    }, effectPicture('default'), 'Default'),
+    EFFECTS.map(([v, label]) => h('button', {
+      class: `${here.effect === v ? 'on' : ''}${here.effect === undefined && effEffect === v ? ' inherit' : ''}`,
+      'aria-pressed': String(here.effect === v), onclick: () => edit((o) => { o.effect = v; }),
+    }, effectPicture(v), label)));
 
-  const summary = mods.map((mod) => {
+  const shown = mods.filter((mod) => mods.length === 1 || mod === 'base' || present(mod) || lightAt(S.doc.lighting, mod).effect);
+  const summary = shown.map((mod) => {
     const l = lightFor(p, mod);
     const eff = l.effect ?? (l.color ? 'static' : null);
     const text = eff
       ? `${EFFECTS.find((e) => e[0] === eff)[1]}${COLOR_EFFECTS.includes(eff) && l.color ? ` ${l.color}` : ''}, brightness ${l.brightness ?? 100}`
       : (l.brightness !== undefined ? `its own effect, brightness ${l.brightness}` : 'its own effect (rainbow out of the box)');
-    return h('div', null, h('b', null, LED_MODULES.find(([v]) => v === mod)[1]), ': ', text);
+    return h('div', null, h('span', { class: 'led-dot' }, lit(ledLook(l, null), 'round')), h('b', null, LED_MODULES.find(([v]) => v === mod)[1]), ': ', text);
   });
 
   const any = !!S.doc.lighting || S.doc.profiles.some((pp) => pp.lighting);
@@ -4513,22 +4810,32 @@ function lightingPanel() {
   const own = (q) => { const l = q?.lighting; return !!l && ['effect', 'color', 'brightness', 'base', 'knobs', 'sliders'].some((k) => l[k] !== undefined); };
   const holderOf = own(p) ? p : baseOf(p) && own(baseOf(p)) ? baseOf(p) : null;
   const overridden = scope === 'all' && holderOf;
-  return [
-    panelHead('Lighting', 'Base, knob and fader LEDs'),
-    section('Lights',
-      field(null, seg(LIGHT_SWITCH, S.lights || 'on', (v) => {
-        S.lights = v;
-        MH.call('setLights', { mode: v }).catch((e) => toast(`Couldn’t set the lights: ${e.message || e}`));
-        renderStage(); renderPanel();
-      })),
-      hint(S.lights === 'off'
-        ? 'Off for every profile, status lights too. Profiles keep their lighting for when you turn the lights back on.'
-        : S.lights === 'dim'
-          ? 'Every profile’s lighting at a quarter of its brightness. Profiles keep their own settings.'
-          : 'A switch over every profile: Dim or Off never changes a profile’s colours or effects. The tray menu and a key (Lights, in the list) can flip it too.')),
+  const master = seg(LIGHT_SWITCH, S.lights || 'on', (v) => {
+    S.lights = v;
+    MH.call('setLights', { mode: v }).catch((e) => toast(`Couldn’t set the lights: ${e.message || e}`));
+    renderStage(); renderPanel();
+  });
+  master.setAttribute('aria-label', tr('Lights'));
+  master.title = tr('A switch over every profile: Dim or Off never changes a profile’s colours or effects. The tray menu and a key (Lights, in the list) can flip it too.');
+  const bright = section('Brightness',
+    levelField({
+      label: null, value: here.brightness, def: inherited.brightness ?? 100, tag: `light:${scope}:${m}:bright`,
+      set: (v, s, t) => edit((o) => setOrDel(o, 'brightness', v), s, t),
+    }));
+  bright.classList.add('bright');
+  bright.style.setProperty('--L', here.color ?? inherited.color ?? '#FFFFFF');
+  return h('div', { class: 'light-page' },
+    h('div', { class: 'light-stage' }, STAGE,
+      h('div', { class: 'light-now' }, h('div', { class: 'light-title' }, `In “${p.name}” the LEDs show`), summary)),
+    h('div', { class: 'light-side' },
+    h('div', { class: 'light-head' }, h('h2', { class: 'p-title' }, 'Lighting'), master),
+    S.lights === 'off' || S.lights === 'dim' ? hint(S.lights === 'off'
+      ? 'Off for every profile, status lights too. Profiles keep their lighting for when you turn the lights back on.'
+      : 'Every profile’s lighting at a quarter of its brightness. Profiles keep their own settings.') : null,
     section('Applies to',
-      field(null, seg([['all', 'Every profile'], ['profile', `Only “${p.name}”`]], scope, (v) => { S.lightScope = v; renderPanel(); })),
-      field(null, seg(LED_MODULES, m, (v) => { S.lightModule = v; S.sel = { t: 'lighting', m: v === 'all' ? undefined : v }; renderStage(); renderPanel(); })),
+      h('div', { class: 'light-to' },
+        seg([['all', 'Every profile'], ['profile', `Only “${p.name}”`]], scope, (v) => { S.lightScope = v; renderPanel(); }),
+        seg(LED_MODULES.map(([v, label]) => [v, v === 'all' ? 'All' : label]), m, (v) => { S.lightModule = v; S.sel = { t: 'lighting', m: v === 'all' ? undefined : v }; renderStage(); renderPanel(); })),
       hint(scope === 'all'
         ? (m === 'all' ? 'Shared by every LED module in every profile.' : `Only the ${m}, in every profile.`)
         : `Only while “${p.name}” is active; overrides the every-profile settings.${p.base ? ` What’s left at Default comes from “${p.base}”.` : ''}`),
@@ -4551,21 +4858,39 @@ function lightingPanel() {
         set: (v, s, t) => edit((o) => setOrDel(o, 'color', v), s, t),
       }),
       effEffect && !COLOR_EFFECTS.includes(effEffect) ? hint(`${EFFECTS.find((e) => e[0] === effEffect)[1]} makes its own colours; the colour shows with static, breathing, strobe and spring.`) : null),
-    section('Brightness',
-      levelField({
-        label: null, value: here.brightness, def: inherited.brightness ?? 100, tag: `light:${scope}:${m}:bright`,
-        set: (v, s, t) => edit((o) => setOrDel(o, 'brightness', v), s, t),
-      })),
-    section(`In “${p.name}” the LEDs show`, h('div', { class: 'layers' }, summary)),
-    h('div', { class: 'row' },
+    bright,
+    h('div', { class: 'row light-foot' },
       Object.keys(here).filter((k) => !['base', 'knobs', 'sliders'].includes(k)).length
         ? h('button', { class: 'btn small', onclick: () => edit((o) => { delete o.effect; delete o.color; delete o.brightness; }) }, 'Clear these settings') : null,
       any ? h('button', {
         class: 'btn small danger', title: 'Remove every lighting setting so the modules run their own effect',
         onclick: () => commit((d) => { delete d.lighting; for (const pp of d.profiles) delete pp.lighting; }, { panel: true }),
       }, 'Use the modules’ own effect') : null),
-    statusSection(),
-  ];
+    statusSection()));
+}
+
+/** A small picture of an effect, which moves while it's pointed at or picked (app.css). */
+function effectPicture(v) {
+  const bar = (x, w, c, o = 1, y = 22, cls = '') => `<rect x="${x}" y="${y}" width="${w}" height="6" rx="3" fill="${c}" opacity="${o}"${cls && ` class="${cls}"`}/>`;
+  const own = 'var(--L)';
+  const many = ['#ff3b5c', '#ff9a3b', '#f5e13b', '#3bf58a', '#3bb6ff', '#a43bff'];
+  const blend = (id) => `<linearGradient id="${id}">${[...many, many[0]].map((c, i) => `<stop offset="${i / 6}" stop-color="${c}"/>`).join('')}</linearGradient>`;
+  const draw = {
+    default: () => '<rect x="10.5" y="22" width="79" height="6" rx="3" fill="none" stroke="#8e8e99" stroke-width="1.5" stroke-dasharray="4 3"/>',
+    off: () => bar(10, 80, '#3a3a42'),
+    static: () => bar(10, 80, own),
+    breathing: () => bar(10, 80, own, 0.2, 12) + bar(10, 80, own, 0.5) + bar(10, 80, own, 1, 32, 'mv breathe'),
+    strobe: () => [0, 1, 2, 3, 4].map((i) => bar(10 + i * 16, 13.5, own, i % 2 ? 0.15 : 1, 22, 'mv flash')).join(''),
+    spring: () => `${bar(10, 80, own, 0.25)}<g class="mv sway">${bar(34, 34, own)}${bar(43, 16, '#fff', 0.85)}</g>`,
+    cycling: () => `<g class="mv hue">${bar(10, 80, many[0], 1, 10)}${bar(10, 80, many[3])}${bar(10, 80, many[4], 1, 34)}</g>`,
+    random: () => `<g class="mv hop">${[4, 1, 5, 3, 0, 2].map((c, i) => bar(10 + i * 13.4, 11, many[c])).join('')}</g>`,
+    wave: () => `${blend('fx-wave')}<path class="mv hue" d="M8 25C18 8 28 8 37 25S56 42 65 25 83 8 92 25" fill="none" stroke="url(#fx-wave)" stroke-width="5" stroke-linecap="round"/>`,
+    water: () => [[22, '#2563ff', 0.6], [15, '#22b8ff', 0.8], [8, '#7ff3ff', 1]].map(([r, c, o]) => `<ellipse class="mv ripple" cx="50" cy="25" rx="${r * 1.6}" ry="${r * 0.7}" fill="none" stroke="${c}" stroke-width="3.5" opacity="${o}"/>`).join(''),
+    rainbow: () => `${blend('fx-bow')}${bar(10, 80, 'url(#fx-bow)', 1, 22, 'mv hue')}`,
+  };
+  const t = document.createElement('template');
+  t.innerHTML = `<svg viewBox="0 0 100 50" aria-hidden="true">${draw[v]()}</svg>`;
+  return t.content.firstChild;
 }
 
 function profilePanel() {
@@ -4697,9 +5022,8 @@ function updatesSection() {
   } else if (u && u.error) status = hint(`Couldn’t check: ${u.error}`, true);
   else if (u) status = hint('You have the newest version.');
   return section('Updates',
-    field('Look for a newer MisterHUB once a day', seg(
-      [['on', 'On'], ['off', 'Off']], S.doc.update_check === false ? 'off' : 'on',
-      (v) => commit((d) => setOrDel(d, 'update_check', v === 'off' ? false : undefined), { panel: true }))),
+    toggle('Look for a newer MisterHUB once a day', S.doc.update_check !== false,
+      (on) => commit((d) => setOrDel(d, 'update_check', on ? undefined : false), { panel: true })),
     hint('MisterHUB asks GitHub for its newest release. Nothing about you or this PC is sent.'),
     h('div', { class: 'row' },
       h('button', { class: 'btn small', disabled: u === 'checking', onclick: () => checkUpdate() }, 'Check now'),
@@ -4762,8 +5086,7 @@ function generalPanel() {
       'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
     }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, raw(p.name))))),
-    S.autostart === undefined ? null : field(S.os === 'windows' ? 'Start with Windows' : 'Start at sign-in', seg(
-      [['on', 'On'], ['off', 'Off']], S.autostart ? 'on' : 'off', (v) => autostart(v === 'on'))),
+    S.autostart === undefined ? null : toggle(S.os === 'windows' ? 'Start with Windows' : 'Start at sign-in', S.autostart, (on) => autostart(on)),
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
     updatesSection(),
     section('Appearance', field('This window', seg(
@@ -4797,9 +5120,8 @@ function generalPanel() {
           },
         })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms')));
     }), hint('For keys, knobs and the dial with something set for a hold or a double press. Empty means the usual time.')),
-    section('Hub', field('Warn when the base keeps the PC awake', seg(
-      [['on', 'On'], ['off', 'Off']], S.doc.tilt_warning === false ? 'off' : 'on',
-      (v) => commit((d) => setOrDel(d, 'tilt_warning', v === 'off' ? false : undefined), { panel: true }))),
+    section('Hub', toggle('Warn when the base keeps the PC awake', S.doc.tilt_warning !== false,
+      (on) => commit((d) => setOrDel(d, 'tilt_warning', on ? undefined : false), { panel: true })),
     hint('Standing at an angle, the base sends tilt reports that Windows counts as you using the PC, so it never sleeps. Lying flat, it stops. Turn this off if your hub stays on a stand.')),
     section('Weather',
       field('Place', h('input', {
@@ -4824,7 +5146,7 @@ function generalPanel() {
 function signInSection(service, onOff, { idLabel, idName, placeholder, page, pageLabel, steps }) {
   const name = FOLLOWED[service];
   const at = S.doc[service];
-  const kids = [field(`Use ${name}`, onOff(service, () => ({ client_id: '' })))];
+  const kids = [onOff(`Use ${name}`, service, () => ({ client_id: '' }))];
   if (at) {
     loadWho(service);
     const who = S.who?.[service];
@@ -4976,8 +5298,8 @@ async function tryConnection(command, args, what) {
 function connectionsPanel() {
   loadSecrets();
   loadMidiOutputs();
-  const onOff = (key, fresh) => seg([['on', 'On'], ['off', 'Off']], S.doc[key] ? 'on' : 'off',
-    (v) => commit((d) => { if (v === 'on') d[key] = fresh(); else delete d[key]; }, { panel: true }));
+  const onOff = (label, key, fresh) => toggle(label, S.doc[key],
+    (on) => commit((d) => { if (on) d[key] = fresh(); else delete d[key]; }, { panel: true }));
 
   // An address beyond the home network, reached without encryption (http:// or ws://).
   const plainRemote = (url, scheme) => (url || '').startsWith(`${scheme}://`)
@@ -4985,7 +5307,7 @@ function connectionsPanel() {
 
   const obs = S.doc.obs;
   const [obsPassword] = secretField('Password', 'obs', 'From OBS’s connect info');
-  const obsKids = [field('Use OBS Studio', onOff('obs', () => ({})))];
+  const obsKids = [onOff('Use OBS Studio', 'obs', () => ({}))];
   if (obs) {
     obsKids.push(field('Address', h('input', {
       type: 'text', class: 'mono', value: obs.address || '', placeholder: 'ws://127.0.0.1:4455', spellcheck: 'false', 'aria-label': 'OBS address',
@@ -5001,7 +5323,7 @@ function connectionsPanel() {
 
   const ha = S.doc.home_assistant;
   const [haToken, haInput] = secretField('Access token', 'home_assistant', 'A long-lived access token');
-  const haKids = [field('Use Home Assistant', onOff('home_assistant', () => ({ url: 'http://homeassistant.local:8123' })))];
+  const haKids = [onOff('Use Home Assistant', 'home_assistant', () => ({ url: 'http://homeassistant.local:8123' }))];
   if (ha) {
     haKids.push(field('Address', h('input', {
       type: 'text', class: 'mono', value: ha.url || '', placeholder: 'http://homeassistant.local:8123', spellcheck: 'false', 'aria-label': 'Home Assistant address',
@@ -5028,7 +5350,7 @@ function connectionsPanel() {
     panelHead('Connections', 'OBS, Streamlabs, Twitch, Discord, Home Assistant and MIDI'),
     section('OBS Studio', ...obsKids),
     section('Streamlabs Desktop',
-      field('Use Streamlabs Desktop', onOff('streamlabs', () => ({}))),
+      onOff('Use Streamlabs Desktop', 'streamlabs', () => ({})),
       S.doc.streamlabs ? h('div', { class: 'row' }, h('button', { class: 'btn small', 'aria-label': 'Fetch scenes from Streamlabs Desktop', onclick: () => loadSlLists(true) }, 'Fetch scenes')) : null,
       hint('Nothing to set up: with Streamlabs Desktop open on this computer, keys can stream, record, save a replay, switch scenes, show sources and mute them, and have a dot while what they do is on.')),
     signInSection('twitch', onOff, {
@@ -5077,11 +5399,11 @@ async function invitePhone(address) {
 /** The hub in a window on this computer, and on phones. */
 function screensPanel() {
   const on = !!S.doc.on_screen?.phones;
-  const kids = [field('Phones and tablets', seg([['on', 'On'], ['off', 'Off']], on ? 'on' : 'off', (v) => commit((d) => {
+  const kids = [toggle('Phones and tablets', on, (now) => commit((d) => {
     d.on_screen ||= {};
-    setOrDel(d.on_screen, 'phones', v === 'on' || undefined);
+    setOrDel(d.on_screen, 'phones', now || undefined);
     if (!Object.keys(d.on_screen).length) delete d.on_screen;
-  }, { panel: true })))];
+  }, { panel: true }))];
   if (on) {
     watchPhones();
     const { phones, addresses, listening, problem } = S.phones || { phones: [], addresses: [] };
@@ -5319,8 +5641,8 @@ function apiSection() {
   const api = S.doc.api || {};
   const on = api.enabled === true;
   const setApi = (fn) => commit((d) => { d.api ||= {}; fn(d.api); if (!Object.keys(d.api).length) delete d.api; }, { panel: true });
-  const kids = [field('Let scripts and AI assistants control MisterHUB', seg([['on', 'On'], ['off', 'Off']], on ? 'on' : 'off',
-    (k) => setApi((a) => { if (k === 'on') a.enabled = true; else delete a.enabled; })))];
+  const kids = [toggle('Let scripts and AI assistants control MisterHUB', on,
+    (now) => setApi((a) => { if (now) a.enabled = true; else delete a.enabled; }))];
   if (!on) {
     kids.push(hint('Turn on to connect Claude or another AI assistant, or your own scripts. They can then switch profiles, press keys, run actions, show messages on keys and change these settings, as this window can.'));
     return section('Scripts and AI assistants', ...kids);
@@ -5475,7 +5797,7 @@ async function newProfile(copy) {
   if (problem) { toast(problem); return; }
   commit((d) => {
     // A copy doesn't take the apps: each app can follow only one profile.
-    const made = copy ? { ...clone(d.profiles[S.p]), name: v } : { name: v };
+    const made = copy ? { ...clone(d.profiles[S.p]), name: v } : { name: v, ...sameStyle() };
     delete made.apps;
     d.profiles.push(made);
     S.p = d.profiles.length - 1;
@@ -5485,13 +5807,14 @@ async function newProfile(copy) {
 }
 const duplicateProfile = () => newProfile(true);
 
-/** A key as a small picture. */
+/** A key as a small picture, with made-up readings. */
 function miniKey(k, pad = {}) {
   const f = k && !k.show ? faceParts(k) : null;
+  const shown = k?.plugin ? null : pic(null, () => keyAsk(k, pad, { css: 44, sample: true }));
   return h('div', {
     class: `key mini${f ? f.cls : ''}`,
     style: { backgroundColor: k?.color || pad.key_color || '#202124', color: k?.text_color || pad.text_color || '#fff' },
-  }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null);
+  }, f ? f.kids : k?.show ? h('span', { class: 'label live' }, SHOW_SHORT[k.show] || k.show) : null, shown);
 }
 
 /** The first page of a profile's keys as small pictures; keys it leaves empty come from `base`. */
@@ -5913,6 +6236,7 @@ window.addEventListener('keydown', (e) => {
   // Find goes to the search there is: a dialog's, or the list's.
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && !$('.tour')) {
     e.preventDefault();
+    if ($('#modal').hidden && !isSheet(S.sel) && S.side !== 'list') { S.side = 'list'; renderSide(); renderLibrary(); }
     const find = ($('#modal').hidden ? $('#library') : $('#modal')).querySelector('input[type=search]');
     if (find?.offsetParent) { find.focus(); find.select(); }
     return;
@@ -6052,6 +6376,7 @@ function renderFatal(message) {
       h('button', { class: 'btn', onclick: () => MH.call('openConfig') }, 'Open in Notepad'),
       h('button', { class: 'btn primary', onclick: () => load() }, 'Try again'))));
   $('#panel').replaceChildren();
+  $('#side-tabs').replaceChildren();
   $('#library').replaceChildren();
 }
 
@@ -6132,9 +6457,9 @@ async function pollDevices() {
 const TOUR = [
   { title: 'Welcome to MisterHUB', text: 'A quick look round, in seven steps. Skip it if you like: it’s under Settings › General whenever you want it again.' },
   { at: () => $('#stage'), title: 'Your hub', text: 'This is your MasterHUB, as it’s set up now. Click a key, a knob, a scroll wheel or the dial to change what it does.' },
-  { at: () => $('#library'), title: 'Actions and apps', text: 'Drag an action or an app onto a key, a knob or the dial. Search finds them by name; the pencil hides the ones you don’t use.' },
-  { at: () => $('#panel'), title: 'The selected control', text: 'What the selected key, knob or dial does, and how a key looks, is set here. Drag the bar above it to make it taller.' },
-  { at: () => $('[data-foot="keypad"]') || $('[data-foot="dial"]'), title: 'Module settings', text: 'Each module has its own gear: the keypad’s holds its screen picture and key colours, the dial’s its screen. The bulbs set the lighting.' },
+  { at: () => $('#side'), title: 'Actions and apps', text: 'Drag an action or an app onto a key, a knob or the dial. Search finds them by name; the pencil hides the ones you don’t use.' },
+  { at: () => $('#side'), title: 'The selected control', text: 'Click a key, a knob or the dial and its settings open here, with the actions one tab away. Drag the edge to make this wider.' },
+  { at: () => $('[data-foot="keypad"]') || $('[data-foot="dial"]'), title: 'Module settings', text: 'Each module has its own gear: the keypad’s holds the style of its keys, the dial’s its screen, the base’s how it sits. The bulbs set the lighting.' },
   { at: () => $('#profiles'), title: 'Profiles', text: 'A profile is a whole set of keys. One can take over by itself while its app is in front. Add brings in profiles from the gallery, for apps and for games.' },
   { at: () => $('#prefs'), title: 'Settings', text: 'Start-up, language, the screensaver, connections to other apps and more. Changes save themselves as you go; Ctrl+Z undoes them.' },
 ];
@@ -6221,36 +6546,25 @@ $('#redo').append(icon('redo'));
 $('#prefs').append(icon('gear'));
 $('#prefs').addEventListener('click', () => select({ t: S.sel.t === 'general' ? 'none' : 'general' }));
 {
-  // The panel is as wide beside the hub, and as tall under it, as it was last dragged to.
-  const body = document.body;
-  const wide = window.matchMedia('(min-width: 1180px)');
-  const BESIDE = { store: 'mh.side', prop: '--panel-w', size: 'offsetWidth', at: 'clientX', more: 'ArrowLeft', less: 'ArrowRight', min: 330, room: () => $('.work').offsetWidth - 380 };
-  const UNDER = { store: 'mh.panel', prop: '--panel-h', size: 'offsetHeight', at: 'clientY', more: 'ArrowUp', less: 'ArrowDown', min: 150, room: () => window.innerHeight - 250 };
-  const way = () => (wide.matches ? BESIDE : UNDER);
-  for (const w of [BESIDE, UNDER]) {
-    try { const saved = Number(localStorage.getItem(w.store)); if (saved) body.style.setProperty(w.prop, `${saved}px`); } catch { /* no storage */ }
-  }
-  const turned = () => $('#grip').setAttribute('aria-orientation', wide.matches ? 'vertical' : 'horizontal');
-  wide.addEventListener('change', turned);
-  turned();
+  // What's beside the hub is as wide as it was last dragged to.
+  const side = $('#side');
   const setSize = (px) => {
-    const w = way();
-    body.style.setProperty(w.prop, `${Math.max(w.min, Math.min(w.room(), px))}px`);
+    document.body.style.setProperty('--side-w', `${Math.max(320, Math.min(window.innerWidth - 460, px))}px`);
     fitBoard();
   };
-  const keep = () => { const w = way(); try { localStorage.setItem(w.store, String($('#panel')[w.size])); } catch { /* no storage */ } };
+  try { const saved = Number(localStorage.getItem('mh.side')); if (saved) setSize(saved); } catch { /* no storage */ }
+  const keep = () => { try { localStorage.setItem('mh.side', String(side.offsetWidth)); } catch { /* no storage */ } };
   $('#grip').addEventListener('keydown', (e) => {
-    const by = { [way().more]: 24, [way().less]: -24 }[e.key];
+    const by = { ArrowLeft: 24, ArrowRight: -24 }[e.key];
     if (!by) return;
     e.preventDefault();
-    setSize($('#panel')[way().size] + by);
+    setSize(side.offsetWidth + by);
     keep();
   });
   $('#grip').addEventListener('mousedown', (e) => {
     e.preventDefault();
-    const { at, size } = way();
-    const from = e[at] + $('#panel')[size];
-    const move = (ev) => setSize(from - ev[at]);
+    const from = e.clientX + side.offsetWidth;
+    const move = (ev) => setSize(from - ev.clientX);
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);

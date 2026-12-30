@@ -12,13 +12,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use ab_glyph::{Font, FontVec};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
+use crate::config::KeyStyle;
 use crate::log;
+use crate::render::IconArt;
 
 /// A common icon: its name in configs, its code in Segoe Fluent Icons, and its Tabler name.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +56,7 @@ pub const COMMON: &[Common] = &[
     c("mic", 0xE720, "microphone"),
     c("mic-off", 0xEC54, "microphone-off"),
     c("headphones", 0xE7F6, "headphones"),
+    c("mixer", 0xE9E9, "adjustments"),
     c("speaker", 0xE7F5, "device-speaker"),
     c("music", 0xEC4F, "music"),
     c("video", 0xE714, "video"),
@@ -132,6 +136,47 @@ pub const COMMON: &[Common] = &[
     c("car", 0xE804, "car"),
     c("train", 0xE7C0, "train"),
 ];
+
+/// A common icon as MisterHUB draws it itself, solid, for keys in a style: SVG paths on a square
+/// of 32. Settings draws them too.
+#[derive(Debug, Default, PartialEq)]
+pub struct Solid {
+    /// Filled, by the even-odd rule.
+    pub fill: Option<String>,
+    /// A line 3.2 wide.
+    pub stroke: Option<String>,
+    /// A line cut out of the rest.
+    pub cut: Option<String>,
+    /// A line through it all, with room round it.
+    pub slash: Option<String>,
+}
+
+/// Every [`Solid`] icon: `{ name: [fill, stroke, cut, slash] }`, an empty one for none.
+pub const SOLID_JSON: &str = include_str!("icons/solid.json");
+
+impl Solid {
+    pub fn named(name: &str) -> Option<&'static Solid> {
+        static ALL: OnceLock<HashMap<String, Solid>> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let all: HashMap<String, Vec<String>> =
+                serde_json::from_str(SOLID_JSON).unwrap_or_default();
+            all.into_iter()
+                .map(|(name, paths)| {
+                    let mut paths = paths.into_iter().map(|p| Some(p).filter(|p| !p.is_empty()));
+                    let mut next = || paths.next().flatten();
+                    let icon = Solid {
+                        fill: next(),
+                        stroke: next(),
+                        cut: next(),
+                        slash: next(),
+                    };
+                    (name, icon)
+                })
+                .collect()
+        })
+        .get(name)
+    }
+}
 
 /// An icon a config names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,6 +413,18 @@ impl Icons {
                 "tabler-icons-filled.min.css",
             ),
         }
+    }
+
+    /// What draws `icon` on a key in `style`: a common one is solid in every style but the
+    /// classic one.
+    pub fn art(&self, icon: &IconName, style: KeyStyle) -> Option<IconArt<'_>> {
+        if let IconName::Common(c) = icon
+            && style != KeyStyle::Classic
+            && let Some(solid) = Solid::named(c.name)
+        {
+            return Some(IconArt::Solid(solid));
+        }
+        self.glyph(icon).map(IconArt::from)
     }
 
     /// The font and character that draw `icon` here, if any does.

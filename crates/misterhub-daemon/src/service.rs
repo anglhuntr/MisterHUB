@@ -22,12 +22,13 @@ use misterhub_proto::{Family, Model};
 use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
-    Action, Color, Config, FaderNo, FaderSets, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect,
-    LedModule, Level, Light, LightSwitch, LightingOver, Live, MenuDo, Orientation, Profile,
-    SaverShow, Screen, Screensaver, Turn, WheelSide, When,
+    Action, Color, Config, FaderNo, FaderSets, Follow, Gauge, ImageFit, KeyDisplay, KeyStyle,
+    KnobPos, LedEffect, LedModule, Level, Light, LightSwitch, LightingOver, Live, LookNow, MenuDo,
+    Orientation, Profile, SaverShow, Screen, Screensaver, Turn, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
+use crate::keystyle::{Art, Skin};
 use crate::live::Sampler;
 use crate::log;
 use crate::on_screen::port::Port;
@@ -608,6 +609,8 @@ pub struct Service {
     on_screen: Hub,
     /// The volume and the mic level, for a page's sliders that set them.
     page_levels: [Option<u8>; 2],
+    /// The status light that applies now to each kind of LED module, as `LedModule` counts them.
+    status_looks: [Option<StatusLook>; 3],
 }
 
 /// How long a menu line stays lit after a press.
@@ -680,6 +683,7 @@ impl Service {
             mods: Vec::new(),
             on_screen: Hub::new(),
             page_levels: [None; 2],
+            status_looks: [None; 3],
         })
     }
 
@@ -1054,6 +1058,17 @@ impl Service {
             },
             _ => None,
         };
+        let knob = |at| self.light_now(LedModule::Knobs, p.knobs.get(&at).and_then(|k| k.color));
+        let lights = json!({
+            "base": self.light_now(LedModule::Base, None),
+            "knob:left": knob(KnobPos::Left),
+            "knob:middle": knob(KnobPos::Middle),
+            "knob:right": knob(KnobPos::Right),
+            "faders": p.faders.iter().map(|(no, f)| {
+                let light = self.light_now(LedModule::Sliders, f.color);
+                ((no.index() + 1).to_string(), light)
+            }).collect::<serde_json::Map<_, _>>(),
+        });
         json!({
             "t": "state",
             "language": crate::i18n::current(),
@@ -1069,6 +1084,7 @@ impl Service {
             "knobs": knobs,
             "wheels": wheels,
             "faders": faders,
+            "lights": lights,
         })
     }
 
@@ -1435,6 +1451,37 @@ impl Service {
         self.lighting.get(module).map_or(own, |l| l.or(own))
     }
 
+    /// What a light of `module` shows now, for the hub on a screen: `own` is the knob's or
+    /// slider's own colour. As `setup_lights` and the status lights have it.
+    fn light_now(&self, module: LedModule, own: Option<Color>) -> Json {
+        let set = self.light(module);
+        let by_key = self
+            .lighting
+            .get(module)
+            .is_some_and(|l| l.effect.is_some());
+        let color = own.filter(|_| !by_key).or(set.color);
+        // Left alone, the modules run a rainbow of their own.
+        let unset = color.map_or(LedEffect::Rainbow, |_| LedEffect::Static);
+        let look = self.status_looks[module as usize].unwrap_or(StatusLook {
+            effect: set.effect.unwrap_or(unset),
+            color,
+            brightness: self.lights.scale(set.brightness.unwrap_or(100)),
+        });
+        if self.lights == LightSwitch::Off || look.effect == LedEffect::Off {
+            return json!({ "effect": "off", "color": null, "level": 0 });
+        }
+        let one = matches!(
+            look.effect,
+            LedEffect::Static | LedEffect::Breathing | LedEffect::Strobe | LedEffect::Spring
+        );
+        let [r, g, b] = look.color.map_or([255; 3], |c| c.0);
+        json!({
+            "effect": format!("{:?}", look.effect).to_lowercase(),
+            "color": one.then(|| format!("#{r:02x}{g:02x}{b:02x}")),
+            "level": look.brightness,
+        })
+    }
+
     fn current_volume(&self) -> Option<(u8, bool)> {
         self.runner.volume().and_then(|v| v.get().ok())
     }
@@ -1478,27 +1525,40 @@ impl Service {
                 caption: caption.into(),
                 level: Some(t.round().clamp(0.0, 100.0) as u8),
                 dim: false,
+                art: Art::Temperature,
             },
             None => View::Reading {
                 value: "\u{2013}".into(),
                 caption: caption.into(),
                 level: None,
                 dim: true,
+                art: Art::Temperature,
             },
         };
-        let reading = |level: Option<u8>, caption: &str, dim: bool| match level {
+        let level_of = |level: Option<u8>, caption: &str, dim: bool, art: Art| match level {
             Some(v) => View::Reading {
                 value: if dial { v.to_string() } else { format!("{v}%") },
                 caption: caption.into(),
                 level: Some(v),
                 dim,
+                art: art.clone(),
             },
             None => View::Reading {
                 value: "–".into(),
                 caption: caption.into(),
                 level: None,
                 dim: true,
+                art: art.clone(),
             },
+        };
+        let reading = |level, caption: &str, dim| level_of(level, caption, dim, Art::Plain);
+        // How a load went, only for a key that shows it: it's drawn again each second then.
+        let graphed = key
+            .and_then(|k| p.key(k))
+            .is_some_and(|k| k.gauge == Some(Gauge::Graph));
+        let load = |level, caption: &str, was: &[u8]| {
+            let was = if graphed { was.to_vec() } else { Vec::new() };
+            level_of(level, caption, false, Art::Load(was))
         };
         match kind {
             Live::Clock if zone_of(p, key).is_some() => {
@@ -1520,12 +1580,14 @@ impl Service {
                         }),
                         level: None,
                         dim: false,
+                        art: Art::Plain,
                     },
                     None => View::Reading {
                         value: "?".into(),
                         caption: "Unknown zone".into(),
                         level: None,
                         dim: true,
+                        art: Art::Plain,
                     },
                 }
             }
@@ -1539,6 +1601,7 @@ impl Service {
                             caption: now.sky().into(),
                             level: None,
                             dim: false,
+                            art: Art::Weather(now.code, now.night),
                         },
                         None => degrees(None, "WEATHER"),
                     }
@@ -1556,10 +1619,11 @@ impl Service {
                 },
                 level: None,
                 dim: false,
+                art: Art::Plain,
             },
-            Live::Cpu => reading(snap.cpu, "CPU", false),
-            Live::Ram => reading(snap.ram, "RAM", false),
-            Live::Gpu => reading(snap.gpu, "GPU", false),
+            Live::Cpu => load(snap.cpu, "CPU", &snap.cpu_was),
+            Live::Ram => load(snap.ram, "RAM", &snap.ram_was),
+            Live::Gpu => load(snap.gpu, "GPU", &snap.gpu_was),
             Live::Volume => {
                 let state = self.current_volume();
                 let muted = state.is_some_and(|(_, m)| m);
@@ -1601,6 +1665,7 @@ impl Service {
                     caption: "Nothing playing".into(),
                     level: None,
                     dim: true,
+                    art: Art::Plain,
                 },
             },
         }
@@ -1678,18 +1743,10 @@ impl Service {
         if self.saver.is_some() {
             return Ok(());
         }
-        let menu = &self.profile().dial.menu;
-        let lines: Vec<(&str, Option<IconArt>)> = menu
-            .iter()
-            .map(|m| {
-                let art = m.icon.as_ref().and_then(|i| self.renderer.icons.glyph(i));
-                (m.label.as_deref().unwrap_or(""), art.map(IconArt::from))
-            })
-            .collect();
-        let at = self.menu_at.min(lines.len().saturating_sub(1));
-        let img = self
-            .renderer
-            .menu_screen(a.dial_size(), &lines, at, self.menu_pressed.is_some());
+        let p = self.profile();
+        let at = self.menu_at.min(p.dial.menu.len().saturating_sub(1));
+        let pressed = self.menu_pressed.is_some();
+        let img = menu_at(&self.renderer, p, a.dial_size(), at, pressed);
         self.send_dial(a, &DynamicImage::ImageRgb8(img))
     }
 
@@ -1969,16 +2026,16 @@ impl Service {
     }
 
     fn draw_live_key(&self, a: &mut Attached, key: u8, view: &View) -> anyhow::Result<()> {
-        let (bg, fg) = key_colors(self.profile(), key);
-        let img = DynamicImage::ImageRgb8(self.renderer.live_key(a.key_size(), bg, fg, view));
+        let img = live_key_face(&self.renderer, self.profile(), key, a.key_size(), view);
+        let img = DynamicImage::ImageRgb8(img);
         self.send_key(a, key, &img)?;
         a.shown[key as usize] = Some(view.signature());
         Ok(())
     }
 
     fn draw_dial(&self, a: &mut Attached, view: &View) -> anyhow::Result<()> {
-        let img = DynamicImage::ImageRgb8(self.renderer.live_screen(a.dial_size(), view));
-        self.send_dial(a, &img)?;
+        let img = live_dial_face(&self.renderer, self.profile(), a.dial_size(), view);
+        self.send_dial(a, &DynamicImage::ImageRgb8(img))?;
         a.shown_dial = Some(view.signature());
         Ok(())
     }
@@ -2191,6 +2248,7 @@ impl Service {
                         caption: format!("{}, {}", snap.weekday, snap.month_day),
                         level: None,
                         dim: false,
+                        art: Art::Plain,
                     };
                     let img = self.renderer.live_screen(imaging::DIAL_SCREEN, &view);
                     self.send_dial(a, &DynamicImage::ImageRgb8(img))?;
@@ -2254,13 +2312,7 @@ impl Service {
         let img = img.resize_to_fill(w, h, FilterType::Triangle);
         (0..15u8)
             .map(|key| {
-                let (col, row) = (u32::from(key % 5), u32::from(key / 5));
-                // Standing up, the hub is a quarter turn anticlockwise: the right-hand column
-                // is on top, and a key's row becomes its column.
-                let (x, y) = match self.cfg.orientation {
-                    Orientation::Horizontal => (col, row),
-                    Orientation::Vertical => (row, 4 - col),
-                };
+                let (x, y) = scene_place(self.cfg.orientation, key);
                 img.crop_imm(x * k, y * k, k, k)
             })
             .collect()
@@ -2616,17 +2668,23 @@ impl Service {
             // The screensaver has the lights dimmed or out.
             return;
         }
+        self.status_looks = [None; 3];
         if self.cfg.status_lights.is_empty() && self.mods.iter().all(|a| a.status.is_none()) {
             return;
         }
         let mut holds =
             |w: When, this: &Self| -> bool { *facts.entry(w).or_insert_with(|| this.fact(w)) };
-        let mut wanted: Vec<(usize, Option<StatusLook>)> = Vec::new();
-        for (i, a) in self.mods.iter().enumerate() {
-            if !matches!(a.module.model, Model::Base | Model::Knob3 | Model::Slider5) {
+        let lights = |a: &Attached| {
+            matches!(a.module.model, Model::Base | Model::Knob3 | Model::Slider5)
+                .then(|| led_module(a.module.model))
+        };
+        // The hub on a screen has every light, whatever is plugged in.
+        let paged = self.mods.iter().any(|a| a.module.is_page());
+        let mut looks = [None; 3];
+        for module in LedModule::ALL {
+            if !paged && !self.mods.iter().any(|a| lights(a) == Some(module)) {
                 continue;
             }
-            let module = led_module(a.module.model);
             let look = self
                 .cfg
                 .status_lights
@@ -2650,14 +2708,15 @@ impl Service {
                         None => self.light(module).brightness.unwrap_or(100),
                     },
                 });
-            let look = look.map(|l| StatusLook {
+            looks[module as usize] = look.map(|l| StatusLook {
                 brightness: self.lights.scale(l.brightness),
                 ..l
             });
-            if look != a.status {
-                wanted.push((i, look));
-            }
         }
+        self.status_looks = looks;
+        let wanted: Vec<(usize, Option<StatusLook>)> = (self.mods.iter().enumerate())
+            .filter_map(|(i, a)| Some((i, looks[lights(a)? as usize])).filter(|w| w.1 != a.status))
+            .collect();
         let mut mods = std::mem::take(&mut self.mods);
         for (i, look) in wanted {
             let a = &mut mods[i];
@@ -3170,18 +3229,69 @@ impl Service {
     }
 }
 
-/// Background and text colour of `key` under profile `p`.
-fn key_colors(p: &Profile, key: u8) -> (Color, Color) {
+/// The colours of `key` under profile `p`, in the profile's style, with how the key looks `now`.
+fn skin(p: &Profile, now: &LookNow) -> Skin {
+    Skin {
+        style: p.keypad.style(),
+        color: now.color.or(p.keypad.key_color),
+        text: now.text_color.or(p.keypad.text_color),
+        icon: now.icon_color,
+    }
+}
+
+/// `key` under profile `p`, showing `view`.
+pub(crate) fn live_key_face(
+    r: &Renderer,
+    p: &Profile,
+    key: u8,
+    size: (u32, u32),
+    view: &View,
+) -> RgbImage {
     let b = p.key(key);
-    let bg = b
-        .and_then(|b| b.color)
-        .or(p.keypad.key_color)
-        .unwrap_or(DEFAULT_KEY_BG);
-    let fg = b
-        .and_then(|b| b.text_color)
-        .or(p.keypad.text_color)
-        .unwrap_or(DEFAULT_FG);
-    (bg, fg)
+    let skin = skin(p, &b.map(|b| b.look_now(false, None)).unwrap_or_default());
+    let gauge = b.and_then(|b| b.gauge);
+    if skin.style == KeyStyle::Classic && gauge.is_none() {
+        return r.live_key(size, skin.color.unwrap_or(DEFAULT_KEY_BG), skin.fg(), view);
+    }
+    r.styled_live_key(size, &skin, gauge, view)
+}
+
+/// The dial's screen under profile `p`, showing `view`.
+pub(crate) fn live_dial_face(r: &Renderer, p: &Profile, size: (u32, u32), view: &View) -> RgbImage {
+    match p.keypad.style() {
+        KeyStyle::Classic => r.live_screen(size, view),
+        _ => r.styled_live_screen(size, view),
+    }
+}
+
+/// The dial's menu under profile `p`, on line `at`.
+fn menu_at(r: &Renderer, p: &Profile, size: (u32, u32), at: usize, pressed: bool) -> RgbImage {
+    let style = p.keypad.style();
+    let lines: Vec<(&str, Option<IconArt>)> = p
+        .dial
+        .menu
+        .iter()
+        .map(|m| {
+            let art = m.icon.as_ref().and_then(|i| r.icons.art(i, style));
+            (m.label.as_deref().unwrap_or(""), art)
+        })
+        .collect();
+    r.menu_screen(size, &lines, at, pressed, style)
+}
+
+/// The dial's menu under profile `p`, on its first line.
+pub(crate) fn menu_face(r: &Renderer, p: &Profile, size: (u32, u32)) -> RgbImage {
+    menu_at(r, p, size, 0, false)
+}
+
+/// Which column and row of a key scene is behind `key`. Standing up, the hub is a quarter turn
+/// anticlockwise: the right-hand column is on top, and a key's row becomes its column.
+pub(crate) fn scene_place(sits: Orientation, key: u8) -> (u32, u32) {
+    let (col, row) = (u32::from(key % 5), u32::from(key / 5));
+    match sits {
+        Orientation::Horizontal => (col, row),
+        Orientation::Vertical => (row, 4 - col),
+    }
 }
 
 /// The dot for what `action` does in another program, while it's on there: red for what the
@@ -3309,18 +3419,21 @@ impl Countdown {
                 caption: if paused { "PAUSED" } else { "TIMER" }.into(),
                 level: fraction(l),
                 dim: paused,
+                art: Art::Plain,
             },
             None if self.just_done() => View::Reading {
                 value: "0:00".into(),
                 caption: if dial { "TIME'S UP" } else { "DONE" }.into(),
                 level: Some(0),
                 dim: false,
+                art: Art::Plain,
             },
             None => View::Reading {
                 value: "\u{2013}".into(),
                 caption: "TIMER".into(),
                 level: None,
                 dim: true,
+                art: Art::Plain,
             },
         }
     }
@@ -3347,13 +3460,26 @@ pub(crate) fn app_name(exe: &str) -> String {
     }
 }
 
-/// Made-up readings, for `--preview`.
-fn sample_view(kind: Live, dial: bool) -> View {
+/// How a load went, made up.
+const SAMPLE_LOAD: [u8; 40] = [
+    22, 18, 20, 26, 34, 41, 36, 30, 24, 20, 17, 15, 18, 16, 14, 12, 10, 14, 30, 46, 44, 38, 52, 61,
+    57, 48, 33, 24, 22, 28, 31, 24, 17, 12, 14, 11, 9, 10, 9, 8,
+];
+
+/// Made-up readings, for `--preview` and for pictures of keys that aren't on the hub.
+pub(crate) fn sample_view(kind: Live, dial: bool) -> View {
+    let art = match kind {
+        Live::Cpu | Live::Ram | Live::Gpu => Art::Load(SAMPLE_LOAD.to_vec()),
+        Live::CpuTemp | Live::GpuTemp => Art::Temperature,
+        Live::Weather => Art::Weather(2, false),
+        _ => Art::Plain,
+    };
     let reading = |value: &str, caption: &str, level: Option<u8>| View::Reading {
         value: value.into(),
         caption: caption.into(),
         level,
         dim: false,
+        art: art.clone(),
     };
     let pct = |v: u8| if dial { v.to_string() } else { format!("{v}%") };
     match kind {
@@ -3434,14 +3560,15 @@ pub fn key_frames(
     let now = b
         .map(|b| b.look_now(state.toggled, state.look))
         .unwrap_or_default();
-    let (bg, fg) = key_colors(p, key);
-    let (bg, fg) = (now.color.unwrap_or(bg), now.text_color.unwrap_or(fg));
+    let skin = skin(p, &now);
+    let (bg, fg) = (skin.color.unwrap_or(DEFAULT_KEY_BG), skin.fg());
     let still = |img: RgbImage| Ok(vec![(DynamicImage::ImageRgb8(img), Duration::ZERO)]);
     if b.is_some_and(|b| b.plugin.is_some()) {
         return still(renderer.key_face(size, bg, None, Some("Plugin"), fg));
     }
     if let Some(kind) = b.and_then(|b| b.show) {
-        return still(renderer.live_key(size, bg, fg, &sample_view(kind, false)));
+        let view = sample_view(kind, false);
+        return still(live_key_face(renderer, p, key, size, &view));
     }
     let picture = match now.image {
         Some(path) => Some(load_picture(path, size)?),
@@ -3456,10 +3583,7 @@ pub fn key_frames(
         .and_then(|name| crate::installed::icon_for(name, APP_ICON_PX));
     let art = match &app_pic {
         Some(pic) => Some(IconArt::Picture(pic)),
-        None => now
-            .icon
-            .and_then(|i| renderer.icons.glyph(i))
-            .map(IconArt::from),
+        None => now.icon.and_then(|i| renderer.icons.art(i, skin.style)),
     };
     // Icon only or label only: only when there's an icon to show instead.
     let display = b.and_then(|b| b.display).filter(|_| art.is_some());
@@ -3476,12 +3600,13 @@ pub fn key_frames(
                 image: image.or(backdrop),
                 fit,
                 icon: art.filter(|_| display != Some(KeyDisplay::Label)),
-                icon_color: now.icon_color.unwrap_or(fg),
+                icon_color: skin.icon(),
                 label: now.label.filter(|_| display != Some(KeyDisplay::Icon)),
                 position: b.and_then(|b| b.label_position),
                 size: b.and_then(|b| b.label_size),
                 dot: state.dot,
                 scale: size.0 as f32 / imaging::KEY.0 as f32,
+                skin: Some(skin),
             },
         ))
     };
@@ -3721,15 +3846,16 @@ pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<(
         sheet.save(&out)?;
         log!("wrote {}", out.display());
         if let Some(Screen::Live(kind)) = p.dial.screen
-            && kind != Live::Volume
+            && (kind != Live::Volume || p.keypad.style() != KeyStyle::Classic)
         {
             let out = dir.join(format!("{}-dial-{}.png", p.name, kind.name()));
-            renderer
-                .live_screen(imaging::DIAL_SCREEN, &sample_view(kind, true))
+            live_dial_face(&renderer, p, imaging::DIAL_SCREEN, &sample_view(kind, true))
                 .save(&out)?;
             log!("wrote {}", out.display());
         }
-        if p.dial.screen == Some(Screen::Live(Live::Volume)) {
+        if p.dial.screen == Some(Screen::Live(Live::Volume))
+            && p.keypad.style() == KeyStyle::Classic
+        {
             for (level, muted) in [(42, false), (42, true)] {
                 let out = dir.join(format!(
                     "{}-dial-{level}{}.png",

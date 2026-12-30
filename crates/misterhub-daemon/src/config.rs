@@ -609,6 +609,33 @@ pub struct Keypad {
     pub key_color: Option<Color>,
     /// Label colour of keys that set none of their own.
     pub text_color: Option<Color>,
+    /// How the keys, and the dial's readings, are drawn; as they always were when left out.
+    pub style: Option<KeyStyle>,
+}
+
+/// How a profile's keys are drawn (see [`crate::keystyle`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyStyle {
+    /// As MisterHUB drew them before there were styles.
+    #[default]
+    Classic,
+    /// Flat colours, solid icons.
+    Solid,
+    /// The key's colour shaded from top to bottom, solid icons.
+    Gradient,
+    /// Black, with the icon shining in the key's colour.
+    Glow,
+}
+
+/// What a level is drawn as on a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gauge {
+    /// Three quarters of a circle, round the number.
+    Ring,
+    /// The last forty seconds as a line; for the CPU, memory and graphics card.
+    Graph,
 }
 
 #[derive(Debug, Deserialize)]
@@ -628,6 +655,8 @@ pub struct KeyBinding {
     pub double: Option<Action>,
     /// Something live on the key instead of its label and picture.
     pub show: Option<Live>,
+    /// How a live level is drawn. Left out, it's a bar, or a ring in a key style.
+    pub gauge: Option<Gauge>,
     /// A Stream Deck plugin's action, which then gets the presses and draws the key.
     pub plugin: Option<PluginAction>,
     /// For a clock: a Windows time zone, e.g. `zone = "Tokyo Standard Time"`. The key's
@@ -716,6 +745,12 @@ pub struct LookNow<'a> {
     pub color: Option<Color>,
     pub text_color: Option<Color>,
     pub icon_color: Option<Color>,
+}
+
+impl Keypad {
+    pub fn style(&self) -> KeyStyle {
+        self.style.unwrap_or_default()
+    }
 }
 
 impl KeyBinding {
@@ -2072,7 +2107,7 @@ impl Config {
     /// Pictures and fonts relative to the config's folder become full paths. One on another
     /// computer is left out: just opening it would make Windows sign in there (handing over a
     /// hash of the password), and a shared profile could point anywhere.
-    fn resolve_paths(&mut self, base: &Path) {
+    pub(crate) fn resolve_paths(&mut self, base: &Path) {
         let fix = |p: &mut Option<PathBuf>| {
             let Some(path) = p.as_mut() else { return };
             if is_network_path(&path.to_string_lossy()) {

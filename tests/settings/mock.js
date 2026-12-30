@@ -23,7 +23,10 @@
   const mods = [['base', 'Base', '1'], ['keypad', '15-key LCD pad', '23'], ['dial', 'Dial', '134'], ['knobs', 'Knobs', '143'], ['roller', 'Scroll wheels', '33']];
   if (q.has('faders')) mods.splice(1, 4, ['sliders', 'Faders', '21'], ['dial', 'Dial', '134'], ['knobs', 'Knobs', '143']);
   const some = q.get('mods')?.split(',');
+  const dot = 'data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=';
   const answers = {
+    // The hub's pictures: a dot for each, and what was asked for.
+    pictures: (a) => { (window.__asked ||= []).push(...a.ask); return a.ask.map((k) => (k.key?.image === 'gone.png' ? null : [[dot, 0]])); },
     phones: () => ({ phones: window.__phones || [{ id: 'p1', name: 'iPhone', added: 1767000000, seen: 1767000000 }], addresses: ['192.168.1.20', '10.0.0.5'], listening: true, problem: null }),
     phoneInvite: (a) => ({ url: `http://${a.address}:4748/#0123456789abcdef0123456789abcdef`, size: 3, path: 'M0 0h1v1h-1zM2 1h1v1h-1z', seconds: 600 }),
     phoneRemove: (a) => { window.__phones = []; window.__removed = a.id; return null; },

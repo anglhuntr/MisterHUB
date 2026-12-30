@@ -23,6 +23,8 @@ pub struct Now {
     pub temp: f32,
     /// WMO weather code.
     pub code: u8,
+    /// Whether the sun is down there.
+    pub night: bool,
 }
 
 impl Now {
@@ -109,7 +111,7 @@ fn fetch(place: &str, fahrenheit: bool) -> anyhow::Result<Now> {
     let (lat, lon) = position(place)?;
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.3}&longitude={lon:.3}\
-         &current=temperature_2m,weather_code{}",
+         &current=temperature_2m,weather_code,is_day{}",
         if fahrenheit {
             "&temperature_unit=fahrenheit"
         } else {
@@ -123,6 +125,7 @@ fn fetch(place: &str, fahrenheit: bool) -> anyhow::Result<Now> {
             .as_f64()
             .ok_or_else(|| anyhow::anyhow!("no temperature in the answer"))? as f32,
         code: current["weather_code"].as_u64().unwrap_or(0).min(255) as u8,
+        night: current["is_day"].as_u64() == Some(0),
     })
 }
 
