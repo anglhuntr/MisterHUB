@@ -83,8 +83,9 @@ No account and no usage data. MisterHUB goes online only for these:
 - **When you ask:** the profile gallery (GitHub), extra icons (Tabler Icons via jsDelivr) and
   Node.js for plugins (nodejs.org; the download must match a checksum list signed by the
   Node.js team).
-- **What you set up yourself:** OBS, Home Assistant, the plugins you add, the
-  local API, and phones you link, which reach MisterHUB over your own network.
+- **What you set up yourself:** OBS, Streamlabs Desktop, Twitch, Discord, Home Assistant, the
+  plugins you add, the local API, and phones you link, which reach MisterHUB over your own
+  network.
 
 ## Status
 
@@ -95,10 +96,11 @@ Tested on Windows 11 with a base, 15-key LCD pad, dial, 3-knob module, scroll wh
 |---|---|
 | Keys, dial, knobs, wheels, faders, LEDs, hot-plug | macOS and Linux on a hub |
 | Settings, profiles, gallery, import and export | Going dark at sleep and shutdown |
-| Live tiles, GIFs, icons, screensaver, languages | OBS, Home Assistant and the video-call profiles with the real apps |
+| Live tiles, GIFs, icons, screensaver, languages | OBS, Streamlabs, Twitch, Discord, Home Assistant and the video-call profiles with the real apps |
 | Monitors-off handling, MIDI | Native-speaker checks of the translations |
-| Installer, portable zip, update check | The hub on a real phone |
-| Stream Deck plugins (Node.js and native) | |
+| Installer, portable zip, update check | The hub on Android phones and on tablets |
+| Stream Deck plugins (Node.js and native) | The dial's menu, lighting keys and the dots on app keys on a hub |
+| The hub on screen and on an iPhone | |
 
 Not done yet: code signing. Won't be done: firmware updates (bricking risk).
 
