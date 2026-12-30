@@ -441,6 +441,30 @@ impl Line {
     }
 }
 
+/// Closes a connection that hasn't proved who it is in time, however it's spending it: one that
+/// sends a byte now and then never runs out a read's own time.
+struct Deadline(std::sync::mpsc::Sender<()>);
+
+impl Deadline {
+    fn new(stream: &TcpStream, after: Duration) -> Option<Self> {
+        let stream = stream.try_clone().ok()?;
+        let (met, waits) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("on-screen-deadline".into())
+            .spawn(move || {
+                if waits.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            })
+            .ok()?;
+        Some(Self(met))
+    }
+
+    fn met(self) {
+        let _ = self.0.send(());
+    }
+}
+
 /// One page, from its handshake until it closes.
 fn page(stream: TcpStream, peer: IpAddr, mut waiting: Waiting) {
     let ctx = waiting.ctx.clone();
@@ -456,6 +480,9 @@ fn page(stream: TcpStream, peer: IpAddr, mut waiting: Waiting) {
     let config = tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
+    let Some(deadline) = Deadline::new(&stream, PATIENCE) else {
+        return;
+    };
     let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, check, Some(config)) else {
         return;
     };
@@ -464,6 +491,7 @@ fn page(stream: TcpStream, peer: IpAddr, mut waiting: Waiting) {
         let _ = ws.close(None);
         return;
     };
+    deadline.met();
     waiting.done();
     let mut line = Line { ws, to, from };
     let new = matches!(&who, Who::Phone(k) if k.new);
@@ -971,6 +999,38 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn a_connection_that_dawdles_is_closed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut slow = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let deadline = Deadline::new(&stream, Duration::from_millis(200)).unwrap();
+        let started = Instant::now();
+        let sends = std::thread::spawn(move || {
+            // A byte now and then, for as long as anyone listens.
+            while started.elapsed() < Duration::from_secs(5) && slow.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut one = [0];
+        while (&stream).read(&mut one).is_ok_and(|n| n > 0) {}
+        assert!(started.elapsed() < Duration::from_secs(4));
+        drop((deadline, stream));
+        sends.join().unwrap();
+
+        // One that proved itself in time stays.
+        let _other = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        Deadline::new(&stream, Duration::from_millis(50))
+            .unwrap()
+            .met();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!((&stream).write_all(b"x").is_ok());
     }
 
     #[test]

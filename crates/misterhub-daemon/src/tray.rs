@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -99,6 +99,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     // The menu is made in English; it takes the configured language once the service has read
     // the config, and again whenever the language changes.
     let mut language = 0;
+    let mut autostart_read = Instant::now();
     while !ctl.stop.load(Ordering::SeqCst) {
         pump.pump();
 
@@ -118,6 +119,15 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 }
             }
         }
+        // It can be changed in Settings too.
+        if autostart_read.elapsed() >= Duration::from_secs(2) {
+            autostart_read = Instant::now();
+            let on = autostart::registered().is_some();
+            if autostart_item.is_checked() != on {
+                autostart_item.set_checked(on);
+            }
+        }
+
         if crate::i18n::changes() != language {
             language = crate::i18n::changes();
             settings.set_text(tr("Settings…"));

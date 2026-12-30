@@ -1257,6 +1257,14 @@ pub enum Action {
     Lighting(SetLighting),
 }
 
+impl Action {
+    /// What sort of action it is, without what it's told: `Text`, `Run`.
+    pub fn kind(&self) -> String {
+        let all = format!("{self:?}");
+        all.split(['(', ' ', '{']).next().unwrap_or("").to_owned()
+    }
+}
+
 /// See [`Action::Close`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]

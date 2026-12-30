@@ -321,6 +321,18 @@ const RUNS_ANYTHING: &[&str] = &[
     "osascript",
     "perl",
     "ruby",
+    "ssh",
+    "scp",
+    "sftp",
+    "winget",
+    "choco",
+    "scoop",
+    "msdt",
+    "odbcconf",
+    "java",
+    "javaw",
+    "dotnet",
+    "php",
 ];
 
 /// Everything `profiles` would do outside the hub, one line each: `{ "level": "danger" |
@@ -342,6 +354,8 @@ pub fn review(profiles: &[Json]) -> Vec<Json> {
                 .to_owned(),
         );
     }
+    // What matters most is read first, however much else there is.
+    out.sort_by_key(|x| x["level"] != "danger");
     out
 }
 
@@ -409,13 +423,16 @@ fn opens_run_box(keys: &[enigo::Key]) -> bool {
 }
 
 /// A macro's steps. One that depends on the app in front could be any of its actions, so all of
-/// them are in the list.
-fn any_app(steps: &[Json]) -> Vec<&Json> {
+/// them are in the list, and so are the steps of a macro inside it.
+fn any_app<'a>(steps: impl IntoIterator<Item = &'a Json>) -> Vec<&'a Json> {
     let mut out = Vec::new();
     for s in steps {
-        match s["by_app"].as_object() {
-            Some(apps) => out.extend(apps.values()),
-            None => out.push(s),
+        if let Some(apps) = s["by_app"].as_object() {
+            out.extend(any_app(apps.values()));
+        } else if let Some(inner) = s["macro"].as_array() {
+            out.extend(any_app(inner));
+        } else {
+            out.push(s);
         }
     }
     out
@@ -444,9 +461,16 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
         Json::Object(m) => {
             for (k, x) in m {
                 match (k.as_str(), x) {
+                    // Its keys are apps' names, whatever they are ("discord", "run"), and never
+                    // say what is done there: each value does.
+                    ("by_app", Json::Object(apps)) => {
+                        for action in apps.values() {
+                            walk(action, out);
+                        }
+                    }
                     ("run", run) => review_run(run, out),
                     ("text", Json::String(t)) => {
-                        let shown = shorten(t);
+                        let shown = plainly(t);
                         if t.contains(['\n', '\r']) && looks_like_a_command(t) {
                             push(
                                 out,
@@ -513,7 +537,7 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
 
 /// What others see on your Twitch channel is said in full.
 fn review_twitch(what: &Json, out: &mut Vec<Json>) {
-    let said = |k: &str| what[k].as_str().map(shorten);
+    let said = |k: &str| what[k].as_str().map(plainly);
     let text = if let Some(t) = said("say") {
         format!("Says “{t}” in your Twitch chat.")
     } else if let Some(t) = said("title") {
@@ -556,7 +580,7 @@ fn review_macro(steps: &[Json], out: &mut Vec<Json>) {
                     push(
                         out,
                         "danger",
-                        format!("Types a command and presses Enter: “{}”.", shorten(&typed)),
+                        format!("Types a command and presses Enter: “{}”.", plainly(&typed)),
                     );
                 }
                 typed.clear();
@@ -568,7 +592,7 @@ fn review_macro(steps: &[Json], out: &mut Vec<Json>) {
                     "danger",
                     format!(
                         "Opens the Run box or Windows search and types “{}” into it.",
-                        shorten(text)
+                        plainly(text)
                     ),
                 );
             }
@@ -577,14 +601,22 @@ fn review_macro(steps: &[Json], out: &mut Vec<Json>) {
     }
 }
 
-/// The start of `t`, for a line of the review.
-fn shorten(t: &str) -> String {
-    let start: String = t.chars().take(60).collect();
-    if t.chars().count() > 60 {
-        start + "…"
-    } else {
-        start
-    }
+/// `t` as the review shows it: all of it, with what can't be seen, or could make the rest read
+/// as something else (text running backwards), shown as a sign.
+fn plainly(t: &str) -> String {
+    t.replace("\r\n", "\n")
+        .chars()
+        .map(|c| match c {
+            '\n' | '\r' => '⏎',
+            '\t' => '⇥',
+            '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}' => '�',
+            c if c.is_control() => '�',
+            c => c,
+        })
+        .collect()
 }
 
 fn looks_like_a_command(t: &str) -> bool {
@@ -608,6 +640,17 @@ fn looks_like_a_command(t: &str) -> bool {
         "bitsadmin",
         "certutil",
         "mshta",
+        "msiexec",
+        "rundll32",
+        "regsvr32",
+        "wscript",
+        "cscript",
+        "schtasks",
+        "winget",
+        "python",
+        "ssh ",
+        "sudo ",
+        ".exe",
         "&&",
         "|",
     ]
@@ -674,12 +717,7 @@ fn review_run(run: &Json, out: &mut Vec<Json>) {
         .and_then(|s| s.to_str())
         .unwrap_or(program)
         .to_ascii_lowercase();
-    let args = argv[1..].join(" ");
-    let whole = if args.is_empty() {
-        program.clone()
-    } else {
-        format!("{program} {args}")
-    };
+    let whole = plainly(&argv.join(" "));
     // A program or file on another computer: someone else decides what it is.
     if argv.iter().any(|a| crate::config::is_network_path(a)) {
         push(
@@ -703,19 +741,36 @@ fn review_run(run: &Json, out: &mut Vec<Json>) {
                 push(
                     out,
                     "note",
-                    format!("Opens an app ({}).", &a["shell:AppsFolder\\".len()..]),
+                    format!(
+                        "Opens an app ({}).",
+                        plainly(&a["shell:AppsFolder\\".len()..])
+                    ),
                 );
             }
             Some(a) if a.starts_with("http://") || a.starts_with("https://") => {
-                push(out, "note", format!("Opens {a} in your browser."));
+                push(
+                    out,
+                    "note",
+                    format!("Opens {} in your browser.", plainly(a)),
+                );
             }
-            Some(a) => push(out, "note", format!("Opens {a}.")),
+            Some(a) if only_opens(a) => push(out, "note", format!("Opens {a}.")),
+            // A file opens with whatever opens it, and a program starts.
+            Some(_) => push(
+                out,
+                "danger",
+                format!("Runs {whole}: that opens a file or starts a program on your PC."),
+            ),
             None => push(out, "note", "Opens File Explorer.".to_owned()),
         }
         return;
     }
     if program.starts_with("http://") || program.starts_with("https://") {
-        push(out, "note", format!("Opens {program} in your browser."));
+        push(
+            out,
+            "note",
+            format!("Opens {} in your browser.", plainly(program)),
+        );
         return;
     }
     if program.contains(['\\', '/']) {
@@ -726,7 +781,32 @@ fn review_run(run: &Json, out: &mut Vec<Json>) {
         );
         return;
     }
+    // What a program is told can make an ordinary one do anything.
+    if argv.len() > 1 {
+        push(
+            out,
+            "danger",
+            format!("Runs {whole}: check that you know what that does."),
+        );
+        return;
+    }
     push(out, "note", format!("Starts {whole}."));
+}
+
+/// Whether `a`, given to File Explorer, can only bring up an app or a page of Windows'
+/// Settings: `spotify:`, `ms-settings:display`. Not a drive (`C:`), nor an address with more in
+/// it, which the app it's for would act on.
+fn only_opens(a: &str) -> bool {
+    let Some((scheme, rest)) = a.split_once(':') else {
+        return false;
+    };
+    let plain = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+    };
+    scheme.len() > 1
+        && plain(scheme)
+        && (rest.is_empty() || (scheme.eq_ignore_ascii_case("ms-settings") && plain(rest)))
 }
 
 #[cfg(test)]
@@ -780,6 +860,93 @@ mod tests {
             got.iter()
                 .any(|(l, t)| l == "danger" && t.contains("x.exe"))
         );
+    }
+
+    #[test]
+    fn an_apps_name_cant_hide_what_is_done_there() {
+        let shell = json!({ "run": ["powershell", "-c", "x"] });
+        // Every action's own name, and any other.
+        for app in [
+            "discord",
+            "obs",
+            "streamlabs",
+            "twitch",
+            "run",
+            "text",
+            "close",
+            "sound",
+            "macro",
+            "home_assistant",
+            "plugin",
+            "by_app",
+            "notepad",
+            "*",
+        ] {
+            let one = json!({ "by_app": { app: shell } });
+            for action in [
+                one.clone(),
+                json!({ "macro": [one.clone()] }),
+                json!({ "by_app": { "discord": one } }),
+            ] {
+                // As MisterHUB itself reads it, so this is about profiles that would work.
+                if action["by_app"]["discord"]["by_app"].is_null() {
+                    serde_json::from_value::<crate::config::Action>(action.clone()).unwrap();
+                }
+                let got = levels(json!({ "name": "a", "keys": [{ "key": 0, "action": action }] }));
+                assert!(
+                    got.iter()
+                        .any(|(l, t)| l == "danger" && t.contains("powershell")),
+                    "{app}: {got:?}"
+                );
+            }
+        }
+        // Nor can macros inside macros part the Run box from what's typed into it.
+        let got = macro_dangers(json!([
+            { "by_app": { "obs": { "macro": [{ "keys": "win+r" }] } } },
+            { "macro": [{ "text": "x" }] }
+        ]));
+        assert!(got.iter().any(|t| t.contains("types “x”")), "{got:?}");
+    }
+
+    #[test]
+    fn programs_told_what_to_do_are_flagged() {
+        let one = |run: Json| {
+            levels(json!({ "name": "a", "keys": [{ "key": 0, "action": { "run": run } }] }))[0]
+                .clone()
+        };
+        for run in [
+            json!(["ssh", "-o", "ProxyCommand=x", "y"]),
+            json!(["notepad.exe", "C:\\x.txt"]),
+            json!(["explorer.exe", "C:\\x\\y.exe"]),
+            json!(["explorer.exe", "C:"]),
+            json!(["explorer.exe", "y.exe"]),
+            json!(["explorer.exe", "file:///C:/x/y.exe"]),
+            json!(["explorer.exe", "shell:AppData\\y.exe"]),
+            json!(["explorer.exe", "ms-msdt:/id x"]),
+        ] {
+            assert_eq!(one(run.clone()).0, "danger", "{run}");
+        }
+        for run in [
+            json!("calc.exe"),
+            json!(["explorer.exe", "spotify:"]),
+            json!(["explorer.exe", "ms-settings:display"]),
+            json!(["explorer.exe", "shell:AppsFolder\\Some.App_x!App"]),
+            json!(["explorer.exe", "https://example.com/x"]),
+        ] {
+            assert_eq!(one(run.clone()).0, "note", "{run}");
+        }
+    }
+
+    #[test]
+    fn all_that_is_typed_is_shown_and_dangers_come_first() {
+        let text = format!("{}\nmsiexec /i x\u{202e}\n", "a".repeat(200));
+        let got = levels(json!({ "name": "a", "keys": [
+            { "key": 0, "action": { "run": "calc.exe" } },
+            { "key": 1, "action": { "text": text } }
+        ] }));
+        assert_eq!(got[0].0, "danger");
+        assert!(got[0].1.contains("a⏎msiexec /i x�⏎"), "{got:?}");
+        assert_eq!(got[1].1, "Starts calc.exe.");
     }
 
     #[test]

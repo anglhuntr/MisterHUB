@@ -627,7 +627,9 @@ impl Renderer {
                 let vfg = if *dim { dimmed(fg) } else { fg };
                 let bar_h = if level.is_some() { 5.0 * k } else { 0.0 };
                 let wide = wf - 2.0 * pad;
-                self.draw_text_in(&mut img, value, cx, hf * 0.38, wide, 30.0 * k, vfg);
+                // Smaller rather than cut short: "12:59 PM" needs its last letters.
+                let px = self.fit_px(value, wide, hf, 30.0 * k).max(12.0 * k);
+                self.draw_text_in(&mut img, value, cx, hf * 0.38, wide, px, vfg);
                 self.draw_text_in(
                     &mut img,
                     &crate::i18n::tr(caption),
@@ -1208,6 +1210,17 @@ mod tests {
         let bar_y = 72 - 6 - 3;
         assert!(key.get_pixel(12, bar_y).0[2] > 200);
         assert!(key.get_pixel(60, bar_y).0[2] < 100);
+        // The time in full, on a 12-hour clock too.
+        let clock = |value: &str| {
+            let view = View::Reading {
+                value: value.into(),
+                caption: "Tue 16".into(),
+                level: None,
+                dim: false,
+            };
+            r.live_key((72, 72), Color([0, 0, 0]), Color([255, 255, 255]), &view)
+        };
+        assert_ne!(clock("12:59 AM"), clock("12:59 PM"));
         let long = View::Playing {
             title: "A title far too long for one line on a round screen".into(),
             artist: "Someone".into(),

@@ -19,6 +19,21 @@ const MAX_PICTURE: u64 = 16 << 20;
 /// More pictures than any real set of profiles has.
 const MAX_PICTURES: usize = 2000;
 
+/// Whether a file by this name with these bytes in it is a picture: a file from someone else can
+/// call anything one.
+fn is_picture(name: &str, bytes: &[u8]) -> bool {
+    use image::ImageFormat;
+    let named = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| PICTURE_TYPES.iter().any(|t| e.eq_ignore_ascii_case(t)));
+    named
+        && matches!(
+            image::guess_format(bytes),
+            Ok(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif)
+        )
+}
+
 /// The picture paths a profile holds: every `image` and key `scene`, and a dial `screen` that
 /// is a file.
 fn pictures(v: &mut Json, config_dir: &Path, f: &mut dyn FnMut(&mut Json)) {
@@ -260,6 +275,9 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
                 if bytes.len() as u64 > MAX_PICTURE {
                     bail!("{inside} is too big");
                 }
+                if !is_picture(&inside, &bytes) {
+                    bail!("it isn't a picture MisterHUB can show");
+                }
                 if folder.is_none() {
                     folder = Some(image_folder(config_dir, &first)?);
                 }
@@ -273,7 +291,10 @@ pub fn import(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resul
                     written.insert(inside, p.clone());
                     *x = json!(p);
                 }
-                Err(e) => fail = Some(format!("{inside}: {e:#}")),
+                Err(e) => {
+                    fail = Some(format!("{inside}: {e:#}"));
+                    *x = Json::Null;
+                }
             }
         });
         if let Some(f) = fail {
@@ -333,7 +354,7 @@ mod tests {
         let (a, b) = (root.join("a"), root.join("b"));
         std::fs::create_dir_all(a.join("pics")).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("pics/cat.png"), b"\x89PNG fake").unwrap();
+        std::fs::write(a.join("pics/cat.png"), b"\x89PNG\r\n\x1a\n fake").unwrap();
         let profiles = vec![
             json!({ "name": "Work", "keys": [
                 { "key": 0, "image": "pics/cat.png", "action": { "profile": "Play" } },
@@ -353,12 +374,60 @@ mod tests {
         assert_eq!(p[0]["keys"][0]["action"], json!({ "profile": "Play 2" }));
         let pic = p[0]["keys"][0]["image"].as_str().unwrap();
         assert!(pic.starts_with("imported/Work/"), "{pic}");
-        assert_eq!(std::fs::read(b.join(pic)).unwrap(), b"\x89PNG fake");
+        assert_eq!(
+            std::fs::read(b.join(pic)).unwrap(),
+            b"\x89PNG\r\n\x1a\n fake"
+        );
         assert_eq!(p[0]["keys"][1]["image"], json!(pic));
         assert_eq!(p[1]["dial"]["screen"], json!(pic));
         assert_eq!(p[0]["dial"]["screen"], "clock");
         // The picture that wasn't packed doesn't come along as a path.
         assert!(p[0]["keys"][1]["toggle"].get("image").is_none(), "{p:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_pictures_come_in_as_pictures() {
+        let root = std::env::temp_dir().join(format!("misterhub-bundle-p-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("odd.misterhub");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        let png = b"\x89PNG\r\n\x1a\n fake";
+        // A program, a program called a picture, and a picture called a program.
+        for (name, bytes) in [
+            (INDEX, &b""[..]),
+            ("images/a.exe", b"MZ program"),
+            ("images/b.png", b"MZ program"),
+            ("images/c.lnk", png),
+            ("images/d.png", png),
+        ] {
+            zip.start_file(name, opts).unwrap();
+            if name == INDEX {
+                let keys: Vec<Json> = ["a.exe", "b.png", "c.lnk", "d.png"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| json!({ "key": i, "image": format!("images/{n}") }))
+                    .collect();
+                let doc = json!({ "misterhub": 1, "profiles": [{ "name": "Odd", "keys": keys }] });
+                zip.write_all(doc.to_string().as_bytes()).unwrap();
+            } else {
+                zip.write_all(bytes).unwrap();
+            }
+        }
+        zip.finish().unwrap();
+        let got = import(&file, &root, &[]).unwrap();
+        let keys = &got.profiles[0]["keys"];
+        for i in 0..3 {
+            assert!(keys[i].get("image").is_none(), "{keys}");
+        }
+        let kept: Vec<_> = std::fs::read_dir(root.join("imported/Odd"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(kept, ["d.png"]);
+        assert_eq!(keys[3]["image"], "imported/Odd/d.png");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -453,6 +453,94 @@ const TESTS = {
     });
   },
 
+  async 'what an imported profile does is shown before it’s added'(page) {
+    await page.open();
+    await page.run(async () => {
+      const shown = () => document.querySelector('#modal').textContent;
+      const press = async (text) => { [...document.querySelectorAll('#modal button')].find((b) => b.textContent.toLowerCase() === text).click(); await settle(); };
+      const count = S.doc.profiles.length;
+      const file = (review) => ({ notes: [], profiles: [{ name: 'Theirs', keys: [] }], review });
+      window.__import = file([{ level: 'note', text: 'Starts calc.exe.' }]);
+      importProfiles('importProfiles');
+      await until(() => shown().includes('Starts calc.exe.'), 'a program it starts');
+      same(shown().includes('Add it only if you trust'), false, 'no alarm for a note');
+      await press('cancel');
+      same(S.doc.profiles.length, count, 'profiles after Cancel');
+      const long = `Types “${'x'.repeat(900)} and the end”`;
+      window.__import = file([{ level: 'danger', text: long }]);
+      importProfiles('importProfiles');
+      await until(() => shown().includes(long), 'all of what it types');
+      const box = document.querySelector('.modal');
+      same(box.scrollWidth <= box.clientWidth, true, 'long text wraps');
+      await press('add anyway');
+      same(S.doc.profiles.length, count + 1, 'profiles after adding');
+    });
+  },
+
+  async 'the editor has room beside the hub, and is dragged wider or taller'(page) {
+    await page.open();
+    const look = () => page.run(async () => {
+      select({ t: 'none' });
+      select({ t: 'key', i: 0 });
+      await settle();
+      const [a, b] = ['#stage', '#panel'].map((s) => document.querySelector(s).getBoundingClientRect());
+      const seen = [...document.querySelectorAll('#panel button, #panel input, #panel select, #panel textarea')].filter((e) => { const r = e.getBoundingClientRect(); return r.height && r.bottom <= b.bottom; }).length;
+      return { beside: b.left >= a.right - 1, seen, wide: b.width, tall: b.height };
+    });
+    const drag = (key) => page.run(`() => { document.querySelector('#grip').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true })); }`);
+    const one = await look();
+    if (!one.beside || one.seen < 20) throw new Error(`at 1240 × 800: ${JSON.stringify(one)}`);
+    await drag('ArrowLeft');
+    if ((await look()).wide <= one.wide) throw new Error('it didn’t get wider');
+    await page.size(980, 640);
+    const small = await look();
+    if (small.beside) throw new Error('there’s no room beside the hub at 980 × 640');
+    await drag('ArrowUp');
+    if ((await look()).tall <= small.tall) throw new Error('it didn’t get taller');
+  },
+
+  async 'the list is found by everyday words, and with Ctrl+F'(page) {
+    await page.open();
+    await page.run(async () => {
+      select({ t: 'none' });
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+      const box = document.querySelector('.lib-search');
+      same(document.activeElement === box, true, 'Ctrl+F goes to the search');
+      const names = LIBRARY.flatMap(([, list]) => list.map((a) => a.name));
+      const extra = ['Lights off / on', 'Record', 'Stream'];
+      same(Object.keys(ALSO).filter((n) => !names.includes(n) && !extra.includes(n)), [], 'words for things that aren’t there');
+      const finds = async (q, name) => {
+        box.value = q;
+        box.dispatchEvent(new Event('input'));
+        await settle();
+        const found = [...document.querySelectorAll('.lib-item .lib-name')].map((e) => e.textContent.toLowerCase());
+        if (!found.includes(name.toLowerCase())) throw new Error(`“${q}” finds ${JSON.stringify(found)}, not ${name}`);
+      };
+      for (const [q, name] of [['snip', 'Screenshot'], ['louder', 'Volume up'], ['volume knob', 'Volume'], ['mute', 'Microphone on / off'], ['launch', 'Open a program'], ['up volume', 'Volume up']]) await finds(q, name);
+    });
+  },
+
+  async 'starting with Windows, a hub that isn’t there and Cooler Master’s own app'(page) {
+    await page.open('mods=none');
+    await page.run(async () => {
+      same(document.querySelector('.no-hub')?.textContent.includes('USB cable'), true, 'what to do without a hub');
+      window.__masterhub = true;
+      await pollDevices();
+      same(document.querySelector('#banner').textContent.includes('quit MasterHUB'), true, 'the other app’s notice');
+      window.__masterhub = false;
+      await pollDevices();
+      same(document.querySelector('#banner').hidden, true, 'the notice is gone with the app');
+      select({ t: 'general' });
+      await settle();
+      const at = () => [...document.querySelectorAll('#panel .field')].find((f) => /start with windows/i.test(f.textContent));
+      const press = async (text) => { [...at().querySelectorAll('button')].find((b) => b.textContent === text).click(); await settle(); };
+      await press('On');
+      same(window.__autostart, true, 'starts with Windows');
+      await press('Off');
+      same(window.__autostart, false, 'no longer does');
+    });
+  },
+
   async 'the tour shows once'(page) {
     await page.open('tour');
     await page.run(async () => {
@@ -571,7 +659,7 @@ Object.assign(TESTS, {
     const got = await page.run(() => ({ mine: window.__sent[0].nonce, proof: window.__sent[0].proof, hash: location.hash, kept: localStorage.getItem('key') }));
     const mac = (what) => crypto.createHmac('sha256', LINK).update(`MisterHUB ${what} n1 ${got.mine}`).digest('hex');
     const own = mac('phone').slice(0, 32);
-    const want = { mine: got.mine, proof: mac('page'), hash: `#${own}`, kept: own };
+    const want = { mine: got.mine, proof: mac('page'), hash: '', kept: own };
     if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got));
     // It comes back by itself, with its own key, and stops when that's no good any more.
     await page.run(async () => {
@@ -747,6 +835,11 @@ for (const lang of LANGUAGES) {
         return got;
       };
       await everywhere((w) => { where = `after ${w}`; });
+      where = 'the words the list is searched by';
+      Object.values(ALSO).forEach((s) => window.tr(s));
+      where = 'no hub';
+      S.devices = [];
+      renderStage();
       return [...found];
     });
     const bad = missed.filter(([t]) => !NAMES.test(t));

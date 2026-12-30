@@ -300,6 +300,12 @@ pub fn open_windows() -> Vec<Window> {
     imp::open_windows()
 }
 
+/// Whether a program of this name is running. Only asked about Cooler Master's own app, which
+/// isn't looked for here.
+pub fn is_running(_exe: &str) -> bool {
+    false
+}
+
 /// File name of process pid's program.
 #[cfg(not(target_os = "macos"))]
 pub fn exe_name(pid: u32) -> Option<String> {

@@ -63,12 +63,9 @@ jobs:
         run: |
           $iscc = @("${env:ProgramFiles}\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
                     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) {
-            choco install innosetup -y --no-progress
-            $iscc = @("${env:ProgramFiles}\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
-                      "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-          }
-          if (-not $iscc) { throw 'Inno Setup is missing' }
+          # GitHub's Windows machines come with it. Nothing is downloaded in its place: whatever
+          # that brought would build the setup people run.
+          if (-not $iscc) { throw 'Inno Setup is missing from this machine' }
           New-Item -ItemType Directory -Force dist | Out-Null
           & $iscc /Qp "/DAppVersion=${{ steps.version.outputs.version }}" "/DBin=..\target\release" "/DOutDir=..\dist" installer\misterhub.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }

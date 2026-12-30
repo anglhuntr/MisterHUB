@@ -385,13 +385,23 @@ fn exe_by_opening(pid: u32) -> Option<String> {
 }
 
 fn exe_from_list(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    in_list(|id, _| id == pid)
+}
+
+/// Whether a program of this file name is running, with or without a window.
+pub fn is_running(exe: &str) -> bool {
+    in_list(|_, name| name.eq_ignore_ascii_case(exe)).is_some()
+}
+
+/// The file name of the first running program that `wanted` (its pid and file name) picks.
+fn in_list(wanted: impl Fn(u32, &str) -> bool) -> Option<String> {
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
-    if pid == 0 {
-        return None;
-    }
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut e = PROCESSENTRY32W {
@@ -401,13 +411,14 @@ fn exe_from_list(pid: u32) -> Option<String> {
         let mut found = None;
         let mut more = Process32FirstW(snap, &mut e).is_ok();
         while more {
-            if e.th32ProcessID == pid {
-                let n = e
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(e.szExeFile.len());
-                found = Some(String::from_utf16_lossy(&e.szExeFile[..n]));
+            let n = e
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(e.szExeFile.len());
+            let name = String::from_utf16_lossy(&e.szExeFile[..n]);
+            if wanted(e.th32ProcessID, &name) {
+                found = Some(name);
                 break;
             }
             more = Process32NextW(snap, &mut e).is_ok();
@@ -438,6 +449,8 @@ mod tests {
         let me = std::process::id();
         let opened = exe_by_opening(me).unwrap();
         assert_eq!(exe_from_list(me).unwrap(), opened);
+        assert!(is_running(&opened.to_uppercase()));
+        assert!(!is_running("no such program.exe"));
         assert!(exe_from_list(0).is_none());
     }
 

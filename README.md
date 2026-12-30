@@ -91,7 +91,7 @@ networks. The [guide](docs/guide.md#the-hub-on-screen-and-on-phones) has the det
    **More info › Run anyway**. Or build it yourself (Rust stable and the MSVC build tools):
    `cargo build --release`, then run `target\release\MisterHUB.exe`.
 3. Click the tray icon to open Settings. The tray menu also has the profiles,
-   **Start with Windows**, the log and **Quit**.
+   **Start with Windows** (in Settings › General too), the log and **Quit**.
 
 The config lives in `%APPDATA%\MisterHUB\config.toml`. Settings writes it for you, and every
 option is documented in [`examples/config.toml`](examples/config.toml). For the details on
