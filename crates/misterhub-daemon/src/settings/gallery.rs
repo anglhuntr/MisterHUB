@@ -200,10 +200,7 @@ pub fn get(id: &str) -> anyhow::Result<Json> {
         }
         profiles.push(p);
     }
-    let mut what = Vec::new();
-    for p in &profiles {
-        review(p, &mut what);
-    }
+    let what = review(&profiles);
     Ok(json!({
         "id": e.id, "title": e.title, "about": e.about, "tested": e.tested, "source": e.source,
         "license": e.license,
@@ -326,9 +323,105 @@ const RUNS_ANYTHING: &[&str] = &[
     "ruby",
 ];
 
-/// Everything profile `p` would do outside the hub, one line each: `{ "level": "danger" |
+/// Everything `profiles` would do outside the hub, one line each: `{ "level": "danger" |
 /// "note", "text": ... }`. Keys, media, volume and the like stay off the list.
-pub fn review(p: &Json, out: &mut Vec<Json>) {
+pub fn review(profiles: &[Json]) -> Vec<Json> {
+    let mut out = Vec::new();
+    let mut apart = Apart::default();
+    for p in profiles {
+        review_one(p, &mut out);
+        apart.look(p);
+    }
+    // Each is ordinary by itself; one after the other they do what a macro is flagged for.
+    if apart.opens && apart.types {
+        push(
+            &mut out,
+            "danger",
+            "One control opens the Run box or Windows search and another types text: used one \
+             after the other, they could run what's typed."
+                .to_owned(),
+        );
+    }
+    out
+}
+
+/// Whether some control leaves the Run box or Windows search open, and whether some control
+/// types without opening it itself (a macro that does both is flagged by [`review_macro`]).
+#[derive(Default)]
+struct Apart {
+    opens: bool,
+    types: bool,
+}
+
+impl Apart {
+    fn look(&mut self, v: &Json) {
+        match v {
+            Json::Object(m) => {
+                if combo(v).is_some_and(|k| opens_run_box(&k)) {
+                    self.opens = true;
+                }
+                for (k, x) in m {
+                    match (k.as_str(), x) {
+                        ("text", Json::String(_)) => self.types = true,
+                        ("macro", Json::Array(steps)) => {
+                            let mut opened = false;
+                            for s in any_app(steps) {
+                                opened |= combo(s).is_some_and(|k| opens_run_box(&k));
+                                self.types |= !opened && s["text"].is_string();
+                            }
+                            self.opens |= opened;
+                        }
+                        _ => self.look(x),
+                    }
+                }
+            }
+            Json::Array(a) => a.iter().for_each(|x| self.look(x)),
+            _ => {}
+        }
+    }
+}
+
+/// The keys an action presses. Combos are compared by these, so `super+r`, `Win + R` and
+/// `meta+r` are all seen.
+fn combo(action: &Json) -> Option<Vec<enigo::Key>> {
+    [
+        &action["keys"],
+        &action["game_keys"],
+        &action["app_keys"]["keys"],
+    ]
+    .iter()
+    .find_map(|k| k.as_str())
+    .and_then(|k| crate::actions::parse_combo(k).ok())
+}
+
+/// Whether `keys` open the Run box, the Start menu or Windows' search.
+fn opens_run_box(keys: &[enigo::Key]) -> bool {
+    use enigo::Key;
+    // Ctrl+Esc opens the Start menu, as the Windows key does.
+    let start = keys.len() == 2 && keys.contains(&Key::Control) && keys.contains(&Key::Escape);
+    start
+        || keys.contains(&Key::Meta)
+            && keys.iter().all(|k| match k {
+                Key::Meta => true,
+                Key::Unicode(c) => "qrsx".contains(c.to_ascii_lowercase()),
+                _ => false,
+            })
+}
+
+/// A macro's steps. One that depends on the app in front could be any of its actions, so all of
+/// them are in the list.
+fn any_app(steps: &[Json]) -> Vec<&Json> {
+    let mut out = Vec::new();
+    for s in steps {
+        match s["by_app"].as_object() {
+            Some(apps) => out.extend(apps.values()),
+            None => out.push(s),
+        }
+    }
+    out
+}
+
+fn review_one(p: &Json, out: &mut Vec<Json>) {
     let name = p["name"].as_str().unwrap_or("?");
     if let Some(apps) = p["apps"].as_array()
         && !apps.is_empty()
@@ -353,16 +446,15 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                 match (k.as_str(), x) {
                     ("run", run) => review_run(run, out),
                     ("text", Json::String(t)) => {
-                        let shown: String = t.chars().take(60).collect();
-                        let more = if t.chars().count() > 60 { "…" } else { "" };
+                        let shown = shorten(t);
                         if t.contains(['\n', '\r']) && looks_like_a_command(t) {
                             push(
                                 out,
                                 "danger",
-                                format!("Types a command and presses Enter: “{shown}{more}”."),
+                                format!("Types a command and presses Enter: “{shown}”."),
                             );
                         } else {
-                            push(out, "note", format!("Types “{shown}{more}”."));
+                            push(out, "note", format!("Types “{shown}”."));
                         }
                     }
                     ("macro", Json::Array(steps)) => {
@@ -405,55 +497,61 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
 }
 
 /// Opening the Run box (or Windows' search) and typing into it runs whatever is typed; so does
-/// typing a command and pressing Enter wherever the typing lands.
+/// typing a command and pressing Enter wherever the typing lands. Once a macro has opened it,
+/// the rest of the macro counts as going there: no step in between shows that it closed.
 fn review_macro(steps: &[Json], out: &mut Vec<Json>) {
-    use crate::actions::parse_combo;
     use enigo::Key;
-    // Combos by the keys they press, so `super+r`, `Win + R` and `meta+r` are all seen.
-    let combo = |s: &Json| -> Option<Vec<Key>> {
-        ["keys", "game_keys"]
-            .iter()
-            .find_map(|k| s[*k].as_str())
-            .and_then(|k| parse_combo(k).ok())
-    };
-    let opens = |keys: &[Key]| {
-        keys.contains(&Key::Meta)
-            && keys.iter().all(|k| match k {
-                Key::Meta => true,
-                Key::Unicode(c) => "rsx".contains(c.to_ascii_lowercase()),
-                _ => false,
-            })
-    };
     let mut opened = false;
-    let mut typed: Option<String> = None;
-    for s in steps {
+    // Everything typed since the last Enter, or since the Run box opened.
+    let mut typed = String::new();
+    for s in any_app(steps) {
         if let Some(keys) = combo(s) {
-            if keys == [Key::Return]
-                && let Some(t) = typed.take()
-                && looks_like_a_command(&t)
+            if opens_run_box(&keys) {
+                opened = true;
+                typed.clear();
+            } else if opened
+                && typed.is_empty()
+                && (keys.contains(&Key::Return) || keys.contains(&Key::Space))
             {
+                // It runs what was typed there last, pasted, or pressed key by key.
                 push(
                     out,
                     "danger",
-                    format!("Types a command and presses Enter: “{t}”."),
+                    "Opens the Run box or Windows search and runs what's in it.".to_owned(),
                 );
+            } else if keys.contains(&Key::Return) {
+                if looks_like_a_command(&typed) {
+                    push(
+                        out,
+                        "danger",
+                        format!("Types a command and presses Enter: “{}”.", shorten(&typed)),
+                    );
+                }
+                typed.clear();
             }
-            opened = opens(&keys);
-            typed = None;
         } else if let Some(text) = s["text"].as_str() {
-            let t: String = text.chars().take(60).collect();
             if opened {
                 push(
                     out,
                     "danger",
-                    format!("Opens the Run box or Windows search and types “{t}” into it."),
+                    format!(
+                        "Opens the Run box or Windows search and types “{}” into it.",
+                        shorten(text)
+                    ),
                 );
             }
-            typed = Some(t);
-        } else if s.get("wait").is_none() {
-            opened = false;
-            typed = None;
+            typed.push_str(text);
         }
+    }
+}
+
+/// The start of `t`, for a line of the review.
+fn shorten(t: &str) -> String {
+    let start: String = t.chars().take(60).collect();
+    if t.chars().count() > 60 {
+        start + "…"
+    } else {
+        start
     }
 }
 
@@ -562,9 +660,8 @@ mod tests {
     use super::*;
 
     fn levels(p: Json) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        review(&p, &mut out);
-        out.iter()
+        review(&[p])
+            .iter()
             .map(|x| {
                 (
                     x["level"].as_str().unwrap().to_owned(),
@@ -645,6 +742,99 @@ mod tests {
         );
         let p = json!({ "name": "a", "keys": [{ "key": 0, "action": { "run": ["explorer.exe", "\\\\host\\s\\x.lnk"] } }] });
         assert_eq!(levels(p)[0].0, "danger");
+    }
+
+    /// The dangers in a profile with `steps` as a key's macro.
+    fn macro_dangers(steps: Json) -> Vec<String> {
+        let p = json!({ "name": "a", "keys": [{ "key": 0, "action": { "macro": steps } }] });
+        levels(p)
+            .into_iter()
+            .filter(|(l, _)| l == "danger")
+            .map(|(_, t)| t)
+            .collect()
+    }
+
+    #[test]
+    fn steps_in_between_dont_hide_the_run_box() {
+        for between in [
+            json!({ "volume": 0 }),
+            json!({ "media": "play_pause" }),
+            json!({ "keys": "tab" }),
+            json!({ "keys": "backspace" }),
+            json!({ "by_app": { "*": { "volume": 0 } } }),
+        ] {
+            let got = macro_dangers(json!([{ "keys": "win+r" }, between, { "text": "x.exe" }]));
+            assert!(got.iter().any(|t| t.contains("types “x.exe”")), "{got:?}");
+        }
+        // However it's opened.
+        for open in [
+            json!({ "keys": "win" }),
+            json!({ "keys": "ctrl+esc" }),
+            json!({ "game_keys": "win+r" }),
+            json!({ "app_keys": { "app": "explorer", "keys": "win+r" } }),
+            json!({ "by_app": { "zoom": { "volume": 0 }, "*": { "keys": "win+r" } } }),
+        ] {
+            let got = macro_dangers(json!([open, { "text": "x.exe" }]));
+            assert!(got.iter().any(|t| t.contains("types “x.exe”")), "{got:?}");
+        }
+        // Without typing text: key by key, pasted, or whatever was run last.
+        let steps = json!([{ "keys": "win+r" }, { "keys": "ctrl+v" }, { "keys": "enter" }]);
+        let got = macro_dangers(steps);
+        assert!(got.iter().any(|t| t.contains("runs what")), "{got:?}");
+    }
+
+    #[test]
+    fn steps_in_between_dont_hide_a_typed_command() {
+        let long = format!("{} | sh", "x".repeat(80));
+        for steps in [
+            json!([{ "text": "cmd /c del x" }, { "volume": 0 }, { "keys": "enter" }]),
+            json!([{ "text": "power" }, { "text": "shell -c x" }, { "keys": "enter" }]),
+            json!([{ "text": long }, { "keys": "enter" }]),
+        ] {
+            let got = macro_dangers(steps);
+            assert!(got.iter().any(|t| t.contains("presses Enter")), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_macros_arent_flagged() {
+        for steps in [
+            json!([{ "keys": "ctrl+k" }, { "keys": "s" }]),
+            json!([{ "keys": "shift" }, { "wait": 40 }, { "keys": "shift" }]),
+            json!([{ "keys": "win+shift+s" }, { "wait": 40 }, { "keys": "enter" }]),
+            json!([{ "text": "hello" }, { "volume": 0 }, { "keys": "enter" }]),
+        ] {
+            let got = macro_dangers(steps);
+            assert!(got.is_empty(), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn opening_the_run_box_and_typing_on_separate_keys_is_flagged() {
+        let key = |action: Json| json!({ "name": "a", "keys": [{ "key": 0, "action": action }] });
+        let flagged = |profiles: &[Json]| {
+            review(profiles)
+                .iter()
+                .any(|r| r["level"] == "danger" && r["text"].as_str().unwrap().contains("another"))
+        };
+        let run = key(json!({ "keys": "win+r" }));
+        let text = key(json!({ "text": "x.exe" }));
+        // In one profile, held instead of pressed, or in two that come together.
+        let both = json!({ "name": "a", "keys": [
+            { "key": 0, "action": { "keys": "win+r" }, "hold": { "text": "x.exe" } }
+        ] });
+        assert!(flagged(&[both]));
+        assert!(flagged(&[run.clone(), text.clone()]));
+        assert!(flagged(&[
+            key(json!({ "macro": [{ "keys": "win+r" }, { "wait": 50 }] })),
+            key(json!({ "macro": [{ "text": "x.exe" }, { "volume": 0 }] })),
+        ]));
+        // Either alone, or a macro that's flagged for doing both itself.
+        assert!(!flagged(std::slice::from_ref(&run)));
+        assert!(!flagged(&[text, key(json!({ "keys": "win+shift+s" }))]));
+        assert!(!flagged(&[key(
+            json!({ "macro": [{ "keys": "win+r" }, { "text": "x.exe" }] })
+        )]));
     }
 
     #[test]
