@@ -115,6 +115,7 @@ time with right-click › Open. On Linux, install the udev rule that comes with 
 
 ```powershell
 cargo test --workspace
+node tests/settings/run.js   # the Settings window, in Chrome or Edge (Node 22 or later)
 cargo run -p misterhub-cli -- list          # modules, ports and slots
 MisterHUB --quit                           # ask the running copy to quit (the installer uses it)
 cargo run -p misterhub-cli -- watch --raw   # input reports as they come

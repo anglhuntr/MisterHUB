@@ -1164,7 +1164,8 @@ function describeAction(a) {
     // An app from the Start menu: by its name.
     const shellApp = Array.isArray(a.run) && /^shell:AppsFolder\\/i.test(a.run[1] || '') ? a.run[1].slice(17) : null;
     if (shellApp !== null) return `Open ${S.apps?.find((x) => x.id === shellApp)?.name || 'an app'}`;
-    return `Open ${Array.isArray(a.run) ? a.run[0] : a.run}`;
+    const program = Array.isArray(a.run) ? a.run[0] : a.run;
+    return program ? `Open ${program}` : 'Open a program';
   }
   if (a.profile) return `Go to ${a.profile}`;
   if (a.page !== undefined) return a.page === 'next' ? 'Next page' : a.page === 'previous' ? 'Previous page' : `Page ${a.page}`;
@@ -2408,7 +2409,7 @@ function colorField({ label, value, inherit, set, tag, clearable = true }) {
   const custom = !!now && !PRESETS.includes(now);
   const dot = h('span', { class: 'fill', style: { background: custom ? now : null } });
   const picker = h('input', {
-    type: 'color', value: (now || inherit || '#000000').slice(0, 7).toLowerCase(), 'aria-label': `${label}: any colour`,
+    type: 'color', value: (now || inherit || '#000000').slice(0, 7).toLowerCase(), 'aria-label': `${label || 'Colour'}: any colour`,
     oninput: (e) => { const v = e.target.value.toUpperCase(); dot.style.background = v; set(v, false, tag); },
     onchange: () => renderPanel(),
   });
@@ -2425,7 +2426,7 @@ function colorField({ label, value, inherit, set, tag, clearable = true }) {
 function levelField({ label, value, def, set, tag, clearable = true }) {
   const shown = value ?? def;
   const num = h('input', {
-    type: 'number', min: 0, max: 100, value: shown,
+    type: 'number', min: 0, max: 100, value: shown, 'aria-label': label || 'Brightness',
     onchange: (e) => {
       const v = Math.max(0, Math.min(100, Math.round(Number(e.target.value))));
       if (Number.isNaN(v)) return;
@@ -2433,7 +2434,7 @@ function levelField({ label, value, def, set, tag, clearable = true }) {
     },
   });
   const range = h('input', {
-    type: 'range', min: 0, max: 100, value: shown, 'aria-label': label,
+    type: 'range', min: 0, max: 100, value: shown, 'aria-label': label || 'Brightness',
     oninput: (e) => { num.value = e.target.value; wrap.classList.remove('inherit'); set(Number(e.target.value), false, tag); },
     onchange: () => renderPanel(),
   });
@@ -4000,7 +4001,7 @@ function lightingPanel() {
     const text = eff
       ? `${EFFECTS.find((e) => e[0] === eff)[1]}${COLOR_EFFECTS.includes(eff) && l.color ? ` ${l.color}` : ''}, brightness ${l.brightness ?? 100}`
       : (l.brightness !== undefined ? `its own effect, brightness ${l.brightness}` : 'its own effect (rainbow out of the box)');
-    return h('div', null, h('b', null, mod[0].toUpperCase() + mod.slice(1)), `: ${text}`);
+    return h('div', null, h('b', null, LED_MODULES.find(([v]) => v === mod)[1]), ': ', text);
   });
 
   const any = !!S.doc.lighting || S.doc.profiles.some((pp) => pp.lighting);
@@ -4113,9 +4114,9 @@ function profilePanel() {
       hint('This profile’s keys and keypad colours are replaced. Right-click a key to copy just that one; drag a key onto another to swap them.')) : null,
     section('In this profile', h('div', { class: 'layers' },
       h('div', null, h('b', null, `${bound}`), ` of 15 keys do something`),
-      h('div', null, h('b', null, 'Dial: '), describeAction(v.dial?.press), v.dial?.turn ? ' · turns' : ''),
-      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, `${KNOBS[k]}: `), v.knobs?.[k]?.turn || v.knobs?.[k]?.press ? 'set' : 'nothing')),
-      h('div', null, h('b', null, 'Lighting: '), p.lighting ? 'its own' : v.lighting ? `from “${p.base}”` : 'shared'))),
+      h('div', null, h('b', null, 'Dial'), ': ', describeAction(v.dial?.press), v.dial?.turn ? ' · turns' : ''),
+      Object.keys(KNOBS).map((k) => h('div', null, h('b', null, KNOBS[k]), ': ', v.knobs?.[k]?.turn || v.knobs?.[k]?.press ? 'set' : 'nothing')),
+      h('div', null, h('b', null, 'Lighting'), ': ', p.lighting ? 'its own' : v.lighting ? `from “${p.base}”` : 'shared'))),
     h('div', { class: 'row' },
       h('button', { class: 'btn small', onclick: () => duplicateProfile() }, 'Duplicate'),
       h('button', { class: 'btn small danger', disabled: S.doc.profiles.length < 2, onclick: () => deleteProfile() }, 'Delete profile')),

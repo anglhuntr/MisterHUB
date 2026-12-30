@@ -1096,6 +1096,16 @@
     "Hide": "非表示",
     "Dot while it’s on": "オンの間の印",
     "In the corner of the key, on the hub: red for what’s on air, recording or muted, green for the rest.": "ハブのキーの隅に付きます。本番中、録画中、ミュート中は赤、それ以外は緑です。",
-    "In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes, show sources and mute them, and have a dot while what they do is on.": "OBS 28 以降で、ツール › WebSocket サーバー設定を開き、WebSocket サーバーを有効にするにチェックを入れ、接続情報を表示でパスワードを確認します。キーで録画、配信、シーンの切り替え、ソースの表示やミュートができ、オンの間は印が付きます。"
+    "In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes, show sources and mute them, and have a dot while what they do is on.": "OBS 28 以降で、ツール › WebSocket サーバー設定を開き、WebSocket サーバーを有効にするにチェックを入れ、接続情報を表示でパスワードを確認します。キーで録画、配信、シーンの切り替え、ソースの表示やミュートができ、オンの間は印が付きます。",
+    "set": "設定済み",
+    "nothing": "なし",
+    "shared": "共通",
+    "notch": "ノッチ",
+    "notches": "ノッチ",
+    "Monitors {0} %": "モニター {0} %",
+    "seconds": "秒",
+    "minutes": "分",
+    "1 step": "1 ステップ",
+    "Preview": "プレビュー"
   }
 }

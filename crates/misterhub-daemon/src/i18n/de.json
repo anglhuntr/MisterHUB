@@ -1096,6 +1096,16 @@
     "Hide": "Ausblenden",
     "Dot while it’s on": "Punkt, solange es an ist",
     "In the corner of the key, on the hub: red for what’s on air, recording or muted, green for the rest.": "In der Ecke der Taste, auf dem Hub: rot für das, was auf Sendung, in Aufnahme oder stumm ist, sonst grün.",
-    "In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes, show sources and mute them, and have a dot while what they do is on.": "In OBS 28 oder neuer: Werkzeuge › WebSocket-Servereinstellungen, „WebSocket-Server aktivieren“ ankreuzen, dann „Verbindungsinformationen anzeigen“ für das Passwort. Tasten können dann aufnehmen, streamen, Szenen wechseln, Quellen einblenden und stummschalten und haben einen Punkt, solange das, was sie tun, an ist."
+    "In OBS 28 or later: Tools › WebSocket Server Settings, tick Enable WebSocket server, then Show Connect Info for the password. Keys can then record, stream, switch scenes, show sources and mute them, and have a dot while what they do is on.": "In OBS 28 oder neuer: Werkzeuge › WebSocket-Servereinstellungen, „WebSocket-Server aktivieren“ ankreuzen, dann „Verbindungsinformationen anzeigen“ für das Passwort. Tasten können dann aufnehmen, streamen, Szenen wechseln, Quellen einblenden und stummschalten und haben einen Punkt, solange das, was sie tun, an ist.",
+    "set": "belegt",
+    "nothing": "nichts",
+    "shared": "gemeinsam",
+    "notch": "Raste",
+    "notches": "Rasten",
+    "Monitors {0} %": "Monitore {0} %",
+    "seconds": "Sekunden",
+    "minutes": "Minuten",
+    "1 step": "1 Schritt",
+    "Preview": "Vorschau"
   }
 }
