@@ -115,6 +115,13 @@ fn token_for(config: &Path) -> anyhow::Result<String> {
     }
 }
 
+/// The hex digits a caller made up for [`HELLO`], if they're enough and nothing else.
+fn made_up(query: &str) -> Option<&str> {
+    let n = query.strip_prefix("nonce=")?;
+    let fine = (16..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_hexdigit());
+    fine.then_some(n)
+}
+
 /// What shows that the API on `port` knows `token`, to a caller that made up `nonce`.
 pub fn proof(token: &str, port: u16, nonce: &str) -> String {
     crate::on_screen::phones::hmac(token, &format!("MisterHUB API {port} {nonce}"))
@@ -268,10 +275,9 @@ impl web::Site for Ctx {
 
     fn answer(&self, head: &Head, body: &[u8]) -> web::Reply {
         if head.path == HELLO {
-            let nonce = head.query.strip_prefix("nonce=").unwrap_or("");
-            if !(16..=64).contains(&nonce.len()) || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let Some(nonce) = made_up(&head.query) else {
                 return error(400, "needs ?nonce=, 16 to 64 hex digits");
-            }
+            };
             return (
                 200,
                 json!({ "proof": proof(&self.token, self.port, nonce) }),
@@ -554,6 +560,17 @@ mod tests {
         let heard = heard.join().unwrap();
         assert!(heard.contains(HELLO) && !heard.contains(&token), "{heard}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_enough_hex_digits_are_answered() {
+        let digits = random_hex(16).unwrap();
+        assert_eq!(made_up(&format!("nonce={digits}")), Some(&*digits));
+        let long = digits.repeat(3);
+        for bad in ["", "ab", &format!("{digits} 1"), &long] {
+            assert_eq!(made_up(&format!("nonce={bad}")), None, "{bad}");
+        }
+        assert_eq!(made_up(&digits), None);
     }
 
     #[test]
