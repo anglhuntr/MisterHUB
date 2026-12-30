@@ -26,10 +26,14 @@ pub const FLAG: &str = "--plugin-page";
 
 #[cfg(windows)]
 /// Browser options: wry's own, and a page that's never on screen still runs at full speed (a
-/// hidden page's timers would otherwise slow to once a minute).
+/// hidden page's timers would otherwise slow to once a minute). It may also read what any server
+/// answers: such plugins talk to speakers, lamps and services that never heard of web pages, and
+/// fail without. The page has a browser of its own, so that goes for nothing else, and a plugin
+/// that's a program could do it anyway.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling \
      --disable-background-timer-throttling --disable-renderer-backgrounding \
-     --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required";
+     --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required \
+     --disable-web-security";
 
 /// What the plugin host passed.
 #[derive(Debug, PartialEq)]

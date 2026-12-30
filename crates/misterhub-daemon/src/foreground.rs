@@ -232,6 +232,98 @@ fn app_id(pid: u32) -> Option<String> {
     }
 }
 
+/// The programs this one was started by, nearest first, and the window of the terminal they run
+/// in, if any: for finding the window of a Claude Code session its hook runs for.
+pub fn started_by() -> (Vec<crate::claude::Program>, Option<u64>) {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    // Started by one of these, a program stands on its own.
+    const TOP: &[&str] = &["explorer.exe", "svchost.exe", "services.exe", "sihost.exe"];
+    let mut all: std::collections::HashMap<u32, (u32, String)> = Default::default();
+    unsafe {
+        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut e = PROCESSENTRY32W {
+                dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut more = Process32FirstW(snap, &mut e).is_ok();
+            while more {
+                let len = e.szExeFile.iter().position(|&c| c == 0);
+                let name = &e.szExeFile[..len.unwrap_or(e.szExeFile.len())];
+                let name = String::from_utf16_lossy(name);
+                all.insert(e.th32ProcessID, (e.th32ParentProcessID, name));
+                more = Process32NextW(snap, &mut e).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+    }
+    let mut under = Vec::new();
+    let mut child = std::process::id();
+    while under.len() < 12
+        && let Some((pid, _)) = all.get(&child)
+        && let Some((_, exe)) = all.get(pid)
+        && !TOP.iter().any(|t| t.eq_ignore_ascii_case(exe))
+        // A parent that's gone may have left its number to a program started since.
+        && matches!((started(*pid), started(child)), (Some(p), Some(c)) if p <= c)
+    {
+        under.push(crate::claude::Program {
+            pid: *pid,
+            exe: exe.clone(),
+        });
+        child = *pid;
+    }
+    (under, terminal())
+}
+
+/// The window of the terminal the program that started this one runs in. Windows Terminal gives
+/// its programs a hidden window of their own, which belongs to the one on screen.
+fn terminal() -> Option<u64> {
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, GetConsoleWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor};
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS).ok()?;
+        let own = GetConsoleWindow();
+        let shown = GetAncestor(own, GA_ROOTOWNER);
+        let _ = FreeConsole();
+        (!shown.is_invalid() && IsWindowVisible(shown).as_bool()).then_some(shown.0 as u64)
+    }
+}
+
+/// Bring a Claude Code session's window to the front: its terminal's, when that's known, or that
+/// of the nearest program it runs under, one with `name` in its title before others. Whether
+/// there was one.
+pub fn bring_forward(window: Option<u64>, under: &[crate::claude::Program], name: &str) -> bool {
+    let all = app_windows();
+    let terminal = window.and_then(|w| all.iter().find(|(h, _)| h.0 as u64 == w));
+    let name = name.to_lowercase();
+    let found = terminal.or_else(|| {
+        under.iter().find_map(|p| {
+            let theirs = || {
+                let same = |w: &Window| w.pid == p.pid && w.exe.eq_ignore_ascii_case(&p.exe);
+                all.iter().filter(move |(_, w)| same(w))
+            };
+            theirs()
+                .find(|(_, w)| w.title.to_lowercase().contains(&name))
+                .or_else(|| theirs().next())
+        })
+    });
+    let Some(&(h, _)) = found else {
+        return false;
+    };
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+    }
+    focus(h);
+    // Windows may only make its button on the taskbar blink, which shows where it is too.
+    true
+}
+
 /// Make `h` the window in front. Windows lets a program in the background do that only while
 /// it shares the input of the program in front, so join it for the moment.
 fn focus(h: HWND) -> bool {

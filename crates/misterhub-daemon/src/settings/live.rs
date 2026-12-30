@@ -6,6 +6,7 @@
 //! service, which owns the modules, so only one process ever talks to them: it passes them on
 //! through a named pipe that only this Windows user, in this session, can open.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,7 @@ use tao::event_loop::EventLoopProxy;
 use super::UserEvent;
 use crate::config::Live;
 use crate::foreground;
+use crate::gestures::Control;
 use crate::live::Sampler;
 use crate::log;
 use crate::volume::Volume;
@@ -51,7 +53,7 @@ pub(super) fn cover_picture() -> Option<Arc<image::RgbImage>> {
 /// Twice a second, every reading, as the service would show it.
 fn readings(proxy: EventLoopProxy<UserEvent>) {
     let sampler = Sampler::start();
-    sampler.want([Live::Gpu, Live::NowPlaying]);
+    sampler.want([Live::Gpu, Live::NowPlaying, Live::NetDown, Live::Disk]);
     let volume = Volume::new().ok();
     // The app in front before the settings window came forward.
     let mut front: Option<String> = None;
@@ -116,8 +118,13 @@ fn readings(proxy: EventLoopProxy<UserEvent>) {
             "cpu": s.cpu,
             "ram": s.ram,
             "gpu": s.gpu,
+            "disk": s.disk,
+            // As a number and its unit, ready to show.
+            "net_down": s.net.map(|(down, _)| crate::live::rate(down)),
+            "net_up": s.net.map(|(_, up)| crate::live::rate(up)),
+            "battery": s.battery.map(|b| json!({ "level": b.level, "charging": b.charging })),
             // How each went, for the keys that show it as a graph.
-            "was": { "cpu": s.cpu_was, "ram": s.ram_was, "gpu": s.gpu_was },
+            "was": { "cpu": s.cpu_was, "ram": s.ram_was, "gpu": s.gpu_was, "disk": s.disk_was },
             "now_playing": s.media.as_ref().map(|m| json!({
                 "title": m.title, "artist": m.artist, "playing": m.playing,
                 "cover": cover_of.filter(|&t| t == m.track),
@@ -145,11 +152,13 @@ fn presses(proxy: EventLoopProxy<UserEvent>) {
                 let Ok(msg) = serde_json::from_str::<Json>(&line) else {
                     continue;
                 };
-                if msg["t"] == "notice" {
+                if let Some(t) = msg["t"].as_str()
+                    && KEPT.contains(&t)
+                {
                     // Kept for the page to ask for: this comes as soon as the window connects,
                     // which can be before the page is there to hear it.
-                    *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) =
-                        msg["text"].as_str().map(str::to_owned);
+                    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                    said.insert(t.to_owned(), msg.clone());
                 }
                 if msg["t"] == "quit" {
                     // MisterHUB is quitting: the page saves what it can and closes. Should it
@@ -169,12 +178,17 @@ fn presses(proxy: EventLoopProxy<UserEvent>) {
     }
 }
 
-/// What MisterHUB last said the window should show about the hub (see [`Watchers::notice`]).
-static NOTICE: Mutex<Option<String>> = Mutex::new(None);
+/// What MisterHUB says that holds until it says otherwise, and a window that opens later is to
+/// know too: its profile and why it's on that one, what's up with it, and what last didn't work.
+const KEPT: [&str; 4] = ["profile", "notice", "why", "failed"];
 
-/// The notice about the hub that holds now, for the page when it loads.
-pub fn notice() -> Option<String> {
-    NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+/// The last message of each of those kinds.
+static SAID: Mutex<BTreeMap<String, Json>> = Mutex::new(BTreeMap::new());
+
+/// Those messages, for the page when it loads.
+pub fn said() -> Vec<Json> {
+    let said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    said.values().cloned().collect()
 }
 
 type Pipes = Arc<Mutex<Vec<std::fs::File>>>;
@@ -186,11 +200,35 @@ type Pipes = Arc<Mutex<Vec<std::fs::File>>>;
 pub struct Watchers {
     pipes: Pipes,
     lines: Sender<String>,
-    /// The profile the hub is on, for windows that open later.
-    profile: Arc<Mutex<Option<String>>>,
-    /// What the windows should say about the hub ([`crate::service::TILT_WARNING`]), for
-    /// windows that open later.
-    notice: Arc<Mutex<Option<&'static str>>>,
+    /// The last message of each kind that a window that opens later is to have: the profile the
+    /// hub is on, and those of [`KEPT`].
+    hello: Hello,
+}
+
+type Hello = Arc<Mutex<BTreeMap<&'static str, Json>>>;
+
+/// How long what didn't work is worth telling a window that opens later.
+const RECENT: Duration = Duration::from_secs(120);
+
+/// The lines a window that opens now is told first.
+fn greeting(hello: &Hello) -> Vec<String> {
+    let hello = hello.lock().unwrap_or_else(|e| e.into_inner());
+    let old = |m: &Json| {
+        let at = m["at"].as_u64().unwrap_or(0);
+        m["t"] == "failed" && seconds_now().saturating_sub(at) > RECENT.as_secs()
+    };
+    hello
+        .values()
+        .filter(|m| !old(m))
+        .map(Json::to_string)
+        .collect()
+}
+
+/// Seconds since 1970.
+fn seconds_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 impl Watchers {
@@ -198,12 +236,11 @@ impl Watchers {
     /// "profile": ...}`) goes to `requests`.
     pub fn new(requests: impl Fn(Json) + Send + 'static) -> Self {
         let pipes: Pipes = Arc::default();
-        let profile: Arc<Mutex<Option<String>>> = Arc::default();
-        let notice: Arc<Mutex<Option<&'static str>>> = Arc::default();
-        let (to, now, says) = (pipes.clone(), profile.clone(), notice.clone());
+        let hello: Hello = Arc::default();
+        let (to, first) = (pipes.clone(), hello.clone());
         let _ = std::thread::Builder::new()
             .name("settings-pipe".into())
-            .spawn(move || pipe::serve(&to, &now, &says));
+            .spawn(move || pipe::serve(&to, &|| greeting(&first)));
         let _ = std::thread::Builder::new()
             .name("settings-requests".into())
             .spawn(move || pipe::serve_requests(&requests));
@@ -221,15 +258,36 @@ impl Watchers {
         Self {
             pipes,
             lines,
-            profile,
-            notice,
+            hello,
         }
     }
 
     /// Something the windows should say about the hub, or None when it no longer applies.
     pub fn notice(&self, text: Option<&'static str>) {
-        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = text;
-        self.send(json!({ "t": "notice", "text": text }));
+        self.keep("notice", json!({ "t": "notice", "text": text }));
+    }
+
+    /// Why the hub is on its profile, as the service's status says.
+    pub fn why(&self, why: &Json) {
+        self.keep("why", json!({ "t": "why", "why": why }));
+    }
+
+    /// What `by` asked for (or a turn or a slider, without one) didn't work, and why.
+    pub fn failed(&self, by: Option<Control>, why: &str) {
+        let key = by.and_then(|c| match c {
+            Control::Key(k) => Some(k),
+            _ => None,
+        });
+        let msg = json!({ "t": "failed", "key": key, "text": why, "at": seconds_now() });
+        self.keep("failed", msg);
+    }
+
+    /// Tell the windows `msg`, and those that open later.
+    fn keep(&self, kind: &'static str, msg: Json) {
+        let mut hello = self.hello.lock().unwrap_or_else(|e| e.into_inner());
+        hello.insert(kind, msg.clone());
+        drop(hello);
+        self.send(msg);
     }
 
     /// Pass an event from the hub on to every settings window.
@@ -252,8 +310,7 @@ impl Watchers {
 
     /// The hub went over to another profile: the windows show that one.
     pub fn profile(&self, name: &str) {
-        *self.profile.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_owned());
-        self.send(json!({ "t": "profile", "name": name }));
+        self.keep("profile", json!({ "t": "profile", "name": name }));
     }
 
     /// The lights switch was flipped.
@@ -326,32 +383,19 @@ mod pipe {
         File::from(OwnedFd::from(s))
     }
 
-    /// Hand each settings window that connects to `pipes`, after telling it the profile the hub
-    /// is on.
-    pub fn serve(
-        pipes: &Arc<Mutex<Vec<File>>>,
-        profile: &Arc<Mutex<Option<String>>>,
-        notice: &Arc<Mutex<Option<&'static str>>>,
-    ) {
+    /// Hand each settings window that connects to `pipes`, after telling it how things stand.
+    pub fn serve(pipes: &Arc<Mutex<Vec<File>>>, greeting: &dyn Fn() -> Vec<String>) {
         let Some(listener) = listen("presses") else {
             return;
         };
         for window in listener.incoming() {
             let Ok(window) = window else { continue };
             let mut window = file(window);
-            let now = profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(name) = now {
-                let line = serde_json::json!({ "t": "profile", "name": name });
-                if writeln!(window, "{line}").is_err() {
-                    continue;
-                }
-            }
-            let says = *notice.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(text) = says {
-                let line = serde_json::json!({ "t": "notice", "text": text });
-                if writeln!(window, "{line}").is_err() {
-                    continue;
-                }
+            let told = greeting()
+                .iter()
+                .try_for_each(|line| writeln!(window, "{line}"));
+            if told.is_err() {
+                continue;
             }
             pipes.lock().unwrap_or_else(|e| e.into_inner()).push(window);
         }
@@ -523,30 +567,17 @@ mod pipe {
         }
     }
 
-    /// Hand each settings window that connects to `pipes`, after telling it the profile the hub
-    /// is on.
-    pub fn serve(
-        pipes: &Arc<Mutex<Vec<File>>>,
-        profile: &Arc<Mutex<Option<String>>>,
-        notice: &Arc<Mutex<Option<&'static str>>>,
-    ) {
+    /// Hand each settings window that connects to `pipes`, after telling it how things stand.
+    pub fn serve(pipes: &Arc<Mutex<Vec<File>>>, greeting: &dyn Fn() -> Vec<String>) {
         let Some(mut maker) = Maker::new("presses", PIPE_ACCESS_OUTBOUND) else {
             return;
         };
         while let Some(mut window) = maker.next() {
-            let now = profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(name) = now {
-                let line = serde_json::json!({ "t": "profile", "name": name });
-                if writeln!(window, "{line}").is_err() {
-                    continue;
-                }
-            }
-            let says = *notice.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(text) = says {
-                let line = serde_json::json!({ "t": "notice", "text": text });
-                if writeln!(window, "{line}").is_err() {
-                    continue;
-                }
+            let told = greeting()
+                .iter()
+                .try_for_each(|line| writeln!(window, "{line}"));
+            if told.is_err() {
+                continue;
             }
             pipes.lock().unwrap_or_else(|e| e.into_inner()).push(window);
         }

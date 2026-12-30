@@ -10,6 +10,8 @@
 pub(crate) mod backups;
 mod base;
 mod bundle;
+mod catalog;
+pub mod claude;
 pub(crate) mod doc;
 mod gallery;
 pub(crate) mod live;
@@ -315,7 +317,7 @@ impl State {
         }
         let result = match cmd {
             "load" => self.load(),
-            "notice" => Ok(json!(live::notice())),
+            "said" => Ok(json!(live::said())),
             "theme" => {
                 let choice = ThemeChoice::in_text(&format!("theme = {}", args["theme"]));
                 window.set_theme(window_theme(choice));
@@ -334,6 +336,9 @@ impl State {
             "secretHas" => {
                 secret_name(&args["name"]).map(|n| json!(crate::secrets::get(n).is_some()))
             }
+            "claude" => claude::status(&self.opts.config),
+            "claudeConnect" => claude::connect(&self.opts.config),
+            "claudeDisconnect" => claude::disconnect(&self.opts.config),
             "midiOutputs" => Ok(json!(crate::midi::outputs())),
             "midiTest" => {
                 let device = args["device"]
@@ -364,6 +369,7 @@ impl State {
             "devices" => Ok(devices()),
             "getLights" => Ok(json!(crate::state::lights().name())),
             "setLights" => set_lights(&args["mode"]),
+            "pin" => pin(args["on"] == true),
             "timeZones" => Ok(Json::Array(
                 crate::live::zones()
                     .into_iter()
@@ -443,6 +449,10 @@ impl State {
                 }
                 None => Err(anyhow::anyhow!("no link called {}", args["name"])),
             },
+            "catalogPage" => catalog::page(args["uuid"].as_str().unwrap_or("")).map(|url| {
+                crate::desktop::open(&url);
+                Json::Null
+            }),
             "openNotices" => match notices() {
                 Some(file) => {
                     open_in_notepad(&file);
@@ -510,6 +520,15 @@ impl State {
             "pictures" => {
                 let args = args.clone();
                 Box::new(move || pictures::draw(&args, &dir))
+            }
+            "catalogList" => {
+                let config = self.opts.config.clone();
+                Box::new(move || catalog::list(&config))
+            }
+            "catalogAdd" => {
+                let config = self.opts.config.clone();
+                let (uuid, sha256) = (text("uuid"), text("sha256"));
+                Box::new(move || catalog::add(&config, &uuid, &sha256))
             }
             "galleryList" => Box::new(gallery::list),
             "galleryGet" => {
@@ -1396,6 +1415,13 @@ fn obs_address(address: &Json) -> &str {
         .map(str::trim)
         .filter(|a| !a.is_empty())
         .unwrap_or(crate::obs::DEFAULT_ADDRESS)
+}
+
+/// Keep the hub on its profile, or let it follow apps again: only a running MisterHUB can.
+fn pin(on: bool) -> anyhow::Result<Json> {
+    let heard = live::request(&json!({ "t": "pin", "on": on }));
+    anyhow::ensure!(heard, "MisterHUB isn’t running");
+    Ok(Json::Null)
 }
 
 /// Flip the lights switch: kept in the state file, and told to a running MisterHUB at once

@@ -28,14 +28,18 @@ something. For example:
 - a web page you visit reaching Settings or the API;
 - a profile from the gallery or an imported file running code or reading files beyond what its
   actions say;
-- the update check or the Node.js download accepting a file that isn't the real one;
+- the update check, the Node.js download or the plugin catalog accepting a file that isn't the
+  real one;
+- a key allowing something Claude Code asked without showing it first, or a program without the
+  token answering for you;
 - the OBS password or the Home Assistant token being saved or sent in the clear;
 - MisterHUB sending the hub a command that could damage it.
 
 ## What doesn't
 
 - **Plugins you add.** A Stream Deck plugin runs as a program on your PC, with your rights,
-  much as it would under the Stream Deck app. Problems in a plugin go to its author.
+  much as it would under the Stream Deck app. Problems in a plugin go to its author. That goes
+  for the ones in the plugin catalog too: they were checked to run, not audited.
 - **Someone already signed in to your Windows account.** They can change the config, which is
   plain text in `%APPDATA%\MisterHUB`, and do anything MisterHUB can.
 - **Unsigned builds.** The releases aren't code-signed yet; the SHA-256 checksums are published

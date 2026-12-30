@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use crate::log;
+use crate::trouble;
 
 /// The program understood and said no: it's worth a line in the log, but the connection stands.
 #[derive(Debug)]
@@ -81,10 +82,9 @@ impl<L: Link> Keeper<L> {
 }
 
 fn off<L: Link>() {
-    log!(
-        "{} isn't turned on: do that in Settings › Connections",
-        L::NAME
-    );
+    let why = "it isn't turned on: do that in Settings › Connections";
+    log!("{}: {why}", L::NAME);
+    trouble::tell(L::NAME, why);
 }
 
 /// How long until the next try after one that failed: longer after a refusal, which trying
@@ -155,6 +155,9 @@ fn run<L: Link>(rx: Receiver<Cmd<L::Do>>) {
                         };
                         tried = Some((Instant::now(), wait));
                         let why = format!("{e:#}");
+                        if !queued.is_empty() {
+                            trouble::tell(L::NAME, why.clone());
+                        }
                         // Its not being open is only news to someone pressing a key for it.
                         if (!queued.is_empty() || e.is::<Refused>()) && why != said {
                             log!("{}: {why}", L::NAME);
@@ -170,8 +173,12 @@ fn run<L: Link>(rx: Receiver<Cmd<L::Do>>) {
         let mut ok = Ok(());
         for d in queued.drain(..) {
             match l.perform(&d) {
-                Err(e) if e.is::<Refused>() => log!("{}: {e:#}", L::NAME),
+                Err(e) if e.is::<Refused>() => {
+                    log!("{}: {e:#}", L::NAME);
+                    trouble::tell(L::NAME, format!("{e:#}"));
+                }
                 Err(e) => {
+                    trouble::tell(L::NAME, format!("{e:#}"));
                     ok = Err(e);
                     break;
                 }

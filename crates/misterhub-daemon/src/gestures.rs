@@ -28,14 +28,11 @@ pub struct Binding<'a> {
 
 impl<'a> Binding<'a> {
     pub fn of(p: &'a Profile, c: Control) -> Self {
-        match c {
+        let b = match c {
             Control::Key(i) => p.key(i).map_or_else(Self::default, |k| Self {
-                // A toggle key's press switches its state, which then runs an action.
-                press: k
-                    .toggle
-                    .as_ref()
-                    .and_then(|t| t.flip.as_ref())
-                    .or(k.action.as_ref()),
+                // A toggle key's press switches its state, which then runs an action; a key that
+                // asks first does that.
+                press: k.ask.as_ref().or_else(|| k.press()),
                 hold: k.hold.as_ref(),
                 double: k.double.as_ref(),
             }),
@@ -49,6 +46,15 @@ impl<'a> Binding<'a> {
                 hold: k.hold.as_ref(),
                 double: k.double.as_ref(),
             }),
+        };
+        match b.press {
+            // Down as long as the control is: there's no telling a hold from it.
+            Some(a) if a.holds() => Self {
+                hold: None,
+                double: None,
+                ..b
+            },
+            _ => b,
         }
     }
 
@@ -121,7 +127,7 @@ impl Gestures {
         hold: Duration,
         double: Duration,
         binding: impl Fn(Control) -> Binding<'a>,
-    ) -> Vec<Action> {
+    ) -> Vec<(Control, Action)> {
         let mut out = Vec::new();
         self.states.retain(|&c, state| match *state {
             State::Down { at } => {
@@ -129,7 +135,7 @@ impl Gestures {
                 if let Some(a) = b.hold
                     && now.duration_since(at) >= hold
                 {
-                    out.push(a.clone());
+                    out.push((c, a.clone()));
                     *state = State::Spent;
                 }
                 true
@@ -138,7 +144,7 @@ impl Gestures {
                 if now.duration_since(at) < double {
                     return true;
                 }
-                out.extend(binding(c).press.cloned());
+                out.extend(binding(c).press.cloned().map(|a| (c, a)));
                 false
             }
             State::Spent => true,
@@ -213,6 +219,12 @@ mod tests {
             } = self;
             let b = binding(press, hold, double);
             g.tick(now, HOLD, DOUBLE, |_| b)
+                .into_iter()
+                .map(|(c, a)| {
+                    assert_eq!(c, Control::Dial);
+                    a
+                })
+                .collect()
         }
     }
 

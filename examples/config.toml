@@ -21,13 +21,19 @@
 #                                  several actions in a row; { wait = ms } pauses (up to 10000)
 #   { app_volume = 2 }             the volume of the app in front +2 % (Windows' volume mixer);
 #                                  { app_volume = { app = "spotify", step = 2 } } for a named one
+#                                  or app = ["spotify", "vlc"] for several together
 #   { mic = "mute" }               turn the default microphone off, or back on; { mic = 5 }
 #                                  changes its level (on a turn: lower anticlockwise)
 #   { output = "next" }            make the next playback device the default; or a name, e.g.
 #                                  { output = "Headphones" }; { input = ... } for microphones
 #   { brightness = 10 }            monitors 10 % brighter (DDC/CI); one of them with
 #                                  { brightness = { monitor = 2, step = 10 } }
+#   { monitor_input = { input = "hdmi1" } }
+#                                  switch the monitor's input (DDC/CI): dp1, dp2, hdmi1, hdmi2,
+#                                  usbc, dvi1, dvi2, vga1, vga2 or its number; a list goes to
+#                                  the next one each time; monitor = 2 for another monitor
 #   { hub_brightness = -10 }       the keypad and dial screens 10 % darker, until MisterHUB stops
+#   { hold_keys = "f13" }          keys held down for as long as the key is: push to talk
 #   { game_keys = "shift+f5" }     keys as games read them (scan codes), held a moment
 #   { close = "spotify" }          close an app, as its close button does; the one in front with
 #                                  "app_in_front"; { close = { app = "spotify", force = true } }
@@ -66,6 +72,9 @@
 #   { seek = 10 }                  10 seconds on in what's playing (on a turn: back anticlockwise)
 #   { timer = 25 }                 start a 25-minute countdown, or pause / resume it;
 #                                  { timer = "stop" } clears it
+#   { stopwatch = "start" }        start a stopwatch, or pause / resume it; "reset" for zero
+#   { pin = "toggle" }             keep the hub on this profile whatever app is in front, or
+#                                  let it follow apps again ("on", "off")
 #   { by_app = { spotify = { keys = "alt+shift+b" }, "*" = { media = "next" } } }
 #                                  a different action in each app, by the app in front; apps
 #                                  are named as in `apps` below, "*" is any other app
@@ -92,6 +101,8 @@
 #   display = "icon"                with both an icon and a label, show only the "icon" or only
 #                                   the "label" (both when left out); the other is kept
 #   running = "Firefox"            a green dot in the corner while that app has a window open
+#   confirm = true                  the first press only asks "Press again"; one more within 4
+#                                   seconds does it
 #   label_size = 14                 in pixels; the key is 72 across
 #   image_fit = "fit"               the whole picture, rather than filling the key
 #
@@ -101,6 +112,9 @@
 #   when = "mic_muted"
 #   icon = "mic-off"
 #   color = "#C62828"
+# For looks and status lights, `when` can also be { app = "chrome: YouTube" } (in front),
+# { time = "22:00-07:00" }, { cpu_over = 80 }, { ram_over = 80 }, { gpu_over = 80 },
+# { cpu_temp_over = 80 }, { gpu_temp_over = 80 }, { battery_under = 20 } or "pinned".
 #
 # A key with a [keys.toggle] table has two states: each press runs the action of the state it
 # is in and switches. The table takes label, color, text_color, image, icon, icon_color and
@@ -117,8 +131,8 @@
 # and the dial can show one as its `screen`. They are: clock, volume, app_volume (the app in
 # front), mic, timer, weather (at the [weather] place), cpu_temp and gpu_temp
 # (LibreHardwareMonitor's web server, or nvidia-smi for an NVIDIA card), cpu, ram, gpu,
-# now_playing (the cover, or title, of what plays in any app that shows in Windows' media
-# controls). A clock can take zone = "Tokyo Standard Time".
+# disk, net_down, net_up, battery, stopwatch, now_playing (the cover, or title, of what plays in any app that shows in Windows' media
+# controls), claude (what a Claude Code session is doing, see [claude]). A clock can take zone = "Tokyo Standard Time".
 #
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
@@ -154,7 +168,7 @@
 # applies wins, and the lighting comes back when none does:
 #   [[status_lights]]
 #   when = "mic_muted"     muted, mic_in_use, camera_in_use, playing, timer_running,
-#                          timer_done, always
+#                          timer_done, claude_needs_you, claude_working, claude_done, always
 #   lights = "knobs"       all (the default), base, knobs, sliders
 #   color = "#FF0000"
 #   effect = "breathing"   as for lighting; static if left out
@@ -199,6 +213,20 @@
 #   [api]
 #   enabled = true
 #   port = 4746        (the default)
+#
+# [claude] shows Claude Code's sessions on keys. Connect Claude Code in Settings (Connections)
+# first, which turns this on and adds MisterHUB to Claude Code's own settings:
+#   [claude]
+#   enabled = true
+#   answer = true      keys may allow and deny what Claude asks to do (default false)
+# A key for a session, by its number or its project's folder; without `session`, the one that
+# wants you most:
+#   [[profiles.keys]]
+#   key = 0
+#   show = "claude"
+#   session = 1        or session = "my-project"
+#   action = { claude = "open" }      brings its window to the front; "allow" and "deny" answer
+#                                     ("allow" only as a key's own press, and takes two)
 #
 # [on_screen] lets phones and tablets on your network show the hub and use it, once linked in
 # Settings (Phone & Screen). Encrypted, but for networks you trust: see the guide. Off unless
@@ -329,8 +357,8 @@ turn = { scroll = 1 }
 turn = { volume = 2 }
 
 # The fader module's sliders, 1 to 5 from the left. Each sets a level to where it stands (bottom
-# 0 %, top 100 %), only when moved: "volume", "app_in_front", { app_volume = "spotify" }, "mic",
-# "brightness" (every monitor) or { monitor = 2 }, "hub_brightness", { midi = { cc = 7 } }
+# 0 %, top 100 %), only when moved: "volume", "app_in_front", { app_volume = "spotify" } (or a
+# list of apps), "mic", "brightness" (every monitor) or { monitor = 2 }, "hub_brightness", { midi = { cc = 7 } }
 # (0 to 127; also device and channel), { obs = "Mic/Aux" }, { streamlabs = "Mic/Aux" }, { light = "light.desk" } (Home
 # Assistant; the bottom turns it off). color lights that slider's LED.
 [profiles.faders.1]

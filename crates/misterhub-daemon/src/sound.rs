@@ -75,6 +75,7 @@ fn run(orders: &Receiver<Order>) {
             Order::Play { what, spec } => {
                 if let Err(e) = board.play(&what, &spec) {
                     log!("sound {}: {e:#}", what.display());
+                    crate::trouble::tell(crate::trouble::SOUND, format!("{e:#}"));
                 }
             }
         }
@@ -204,6 +205,7 @@ mod platform {
         let name = file.display().to_string();
         player.MediaFailed(&TypedEventHandler::new(move |_, _| {
             crate::log!("sound {name}: Windows can't play it");
+            crate::trouble::tell(crate::trouble::SOUND, format!("Windows can't play {name}"));
             failed.store(true, Ordering::Relaxed);
             Ok(())
         }))?;

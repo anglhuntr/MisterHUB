@@ -160,8 +160,21 @@ function helpers() {
   }).map((el) => el.outerHTML.slice(0, 160));
   /** Everywhere there is to go: each kind of control, each settings page, each kind of action. */
   window.everywhere = async (visit) => {
-    commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; d.on_screen = { phones: true }; });
+    commit((d) => { d.obs = {}; d.streamlabs = {}; d.twitch = { client_id: 'abc' }; d.discord = { client_id: '123' }; d.home_assistant = { url: 'http://ha.local:8123' }; d.on_screen = { phones: true }; d.claude = { enabled: true, answer: true }; });
     for (const [t] of SHEETS) { select({ t }); await settle(); await visit(`the ${t} page`); }
+    select({ t: 'plugins' });
+    await until(() => S.catalog?.length, 'the catalog');
+    for (const e of [...S.catalog, { ...S.catalog[1], newer: false }]) {
+      catalogPlugin(e);
+      await visit(`the plugin ${e.uuid}`);
+      document.querySelector('#modal .buttons .btn').click();
+    }
+    window.__catalog = [...S.catalog, { ...S.catalog[1], uuid: 'com.added', newer: false }];
+    browseCatalog();
+    await until(() => document.querySelector('#modal .gallery'), 'the plugins');
+    await visit('the plugins to add');
+    window.__catalog = null;
+    document.querySelector('#modal .buttons .btn').click();
     select({ t: 'none' });
     for (const sel of [{ t: 'none' }, { t: 'keypad' }, { t: 'base' }, { t: 'key', i: 3 }, { t: 'dial' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }]) {
       select({ t: 'none' });
@@ -180,10 +193,11 @@ function helpers() {
       document.querySelector('#modal .buttons .btn').click();
     }
     const actions = ACTIONS.map(([t]) => defaultAction(t)).filter(Boolean);
+    actions.push({ stopwatch: 'reset' }, { pin: 'off' }, { monitor_input: { monitor: 2, input: 'usbc' } }, { app_volume: { app: ['spotify', 'vlc'], step: 'mute' } });
     actions.push({ lighting: 'profile' }, { sound: 'stop' }, { sound: { folder: 'Sounds', volume: 40 } }, { close: { app: 'spotify', force: true } });
     actions.push(...OBS_DO.map(([k]) => ({ obs: OBS_NEW[k] || k })), { obs: { source: 'Webcam', scene: 'Desk', show: true } });
     actions.push(...SL_DO.map(([k]) => ({ streamlabs: OBS_NEW[k] || k })), ...TWITCH_DO.map(([k]) => ({ twitch: TWITCH_NEW[k] || k })), { twitch: { marker: 'Boss fight' } },
-      ...DISCORD_DO.map(([k]) => ({ discord: k === 'join' ? { join: '' } : k })), { discord: { join: '9', name: 'Lounge' } });
+      ...DISCORD_DO.map(([k]) => ({ discord: k === 'join' ? { join: '' } : k })), { discord: { join: '9', name: 'Lounge' } }, ...CLAUDE_DO.map(([k]) => ({ claude: k })));
     for (const action of actions) {
       commit(() => putKey(P(), 9, { key: 9, icon: 'play', action }));
       select({ t: 'none' });
@@ -195,6 +209,42 @@ function helpers() {
     select({ t: 'none' });
     select({ t: 'key', i: 9 });
     await visit('a key for an app');
+    for (const [name] of LIVE) {
+      commit(() => putKey(P(), 9, { key: 9, show: name }));
+      select({ t: 'none' });
+      select({ t: 'key', i: 9 });
+      await visit(`a key showing ${name}`);
+    }
+    for (const session of [2, 'MisterHUB']) {
+      commit(() => putKey(P(), 9, { key: 9, show: 'claude', session, action: { claude: 'open' } }));
+      select({ t: 'none' });
+      select({ t: 'key', i: 9 });
+      await visit(`a key for Claude Code session ${session}`);
+    }
+    for (const claude of [{ connected: true, off: true }, { connected: false }, { connected: null }, { connected: null, found: false }, { problem: '…' }]) {
+      window.__claude = { file: 'C:\\settings.json', found: true, adds: '{}', ...claude };
+      select({ t: 'none' });
+      select({ t: 'connections' });
+      await until(() => S.claude === window.__claude || S.claude?.connected === claude.connected, 'Claude Code');
+      await visit(`connections with Claude Code ${JSON.stringify(claude)}`);
+    }
+    commit(() => putKey(P(), 9, { key: 9, label: '…', confirm: true, action: { volume: 1 }, looks: WHEN.filter(([w]) => w !== 'always').map(([w]) => ({ when: newWhen(w) })) }));
+    select({ t: 'none' });
+    select({ t: 'key', i: 9 });
+    window.MH.input({ t: 'failed', key: 9, text: '…' });
+    await visit('a key with every look');
+    for (const because of ['pinned', 'not_following', 'call', 'app', 'picked', 'home']) {
+      window.MH.input({ t: 'why', why: { because, app: 'spotify' } });
+      select({ t: 'none' });
+      select({ t: 'profile' });
+      await visit(`the profile, ${because}`);
+    }
+    for (const [k] of FADER_SETS) {
+      commit(() => { P().faders = { 1: k ? { sets: { app_volume: { app_volume: ['spotify', 'vlc'] }, midi: { midi: { cc: 7 } }, obs: { obs: '' }, streamlabs: { streamlabs: '' }, light: { light: '' } }[k] || k } : {} }; });
+      select({ t: 'none' });
+      select({ t: 'fader', n: 1 });
+      await visit(`a fader for ${k || 'nothing'}`);
+    }
   };
 }
 
@@ -266,6 +316,89 @@ const TESTS = {
       if (got !== '{"discord":{"join":"7","name":"Lounge"}}') throw new Error(got);
     });
   },
+  async 'adding and updating plugins from the catalog'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (text, root = '#panel') => [...document.querySelectorAll(`${root} button`)].find((b) => b.textContent.trim().toLowerCase() === text.toLowerCase());
+      select({ t: 'plugins' });
+      await until(() => button('Update…'), 'the update');
+      button('Browse plugins…').click();
+      await until(() => document.querySelectorAll('#modal .gallery-card').length === 2, 'the plugins');
+      const search = document.querySelector('#modal input[type=search]');
+      search.value = 'lights';
+      search.dispatchEvent(new Event('input'));
+      same([...document.querySelectorAll('#modal .gallery-card strong')].map((x) => x.textContent), ['Lights at Home']);
+      document.querySelector('#modal .gallery-card').click();
+      await until(() => button('Add', '#modal'), 'the question');
+      const says = document.querySelector('#modal').textContent;
+      for (const s of ['is a program', 'github.com/a/0', 'ab'.repeat(32), 'Node.js', '1.5 MB']) same(says.includes(s), true, s);
+      button('Cancel', '#modal').click();
+      await settle();
+      same(window.__added ?? null, null, 'added without a yes');
+      window.__refuse = 'it isn’t the file';
+      button('Update…').click();
+      await until(() => button('Update', '#modal'), 'the question');
+      same(document.querySelector('#modal').textContent.includes('1.9 → 1.10'), true, 'the versions');
+      button('Update', '#modal').click();
+      await until(() => document.querySelector('#modal').textContent.includes('it isn’t the file'), 'why not');
+      same(window.__added, { uuid: 'com.discord', sha256: 'ab'.repeat(32) });
+      window.__refuse = null;
+      window.__catalog = [];
+      button('Try again', '#modal').click();
+      await until(() => document.querySelector('#modal').hidden && !button('Update…'), 'it being up to date');
+    });
+  },
+
+  async 'connecting Claude Code, and keys for its sessions'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (text, root = '#panel') => [...document.querySelectorAll(`${root} button`)].find((b) => b.textContent.trim().toLowerCase() === text.toLowerCase());
+      const inList = (name) => libraryGroups().flatMap(([, l]) => l).some((a) => a.name === name);
+      select({ t: 'connections' });
+      await until(() => button('Connect…'), 'the button');
+      same(inList('A Claude Code session'), false, 'listed before it can work');
+      button('Connect…').click();
+      await until(() => document.querySelector('.claude-adds'), 'what is added being shown');
+      same(document.querySelector('#modal .path').textContent.includes('.claude'), true, 'the file');
+      button('Cancel', '#modal').click();
+      await settle();
+      same([window.__calls.includes('claudeConnect'), S.doc.claude ?? null], [false, null], 'connected without a yes');
+      button('Connect…').click();
+      await until(() => button('Connect', '#modal'), 'the question');
+      button('Connect', '#modal').click();
+      await until(() => button('Disconnect'), 'being connected');
+      same(S.doc.claude, { enabled: true });
+      same([inList('A Claude Code session'), inList('Allow what Claude asks')], [true, false], 'the list');
+      [...document.querySelectorAll('#panel [role=switch]')].find((b) => /Answer Claude/.test(b.textContent)).click();
+      await settle();
+      same(S.doc.claude, { enabled: true, answer: true });
+      const item = (name) => libraryGroups().flatMap(([, l]) => l).find((a) => a.name === name);
+      applyAction(item('A Claude Code session'), { t: 'key', i: 9 });
+      same(keyOf(P(), 9), { key: 9, show: 'claude', action: { claude: 'open' } });
+      select({ t: 'key', i: 9 });
+      button('By number').click();
+      await settle();
+      same(keyOf(P(), 9).session, 1);
+      same(keyAsk(keyOf(P(), 9), {}, { css: 72 })[0].live.caption, 'Claude 1');
+      button('Show a title instead').click();
+      await settle();
+      same(keyOf(P(), 9), { key: 9, action: { claude: 'open' }, session: 1 });
+      // Allowing asks by itself, and isn't offered where nobody would see what's asked.
+      applyAction(item('Allow what Claude asks'), { t: 'key', i: 9 });
+      select({ t: 'key', i: 9 });
+      same(document.querySelector('#panel').textContent.includes('Ask before it does it'), false, 'asks twice');
+      const ways = () => [...document.querySelectorAll('#panel select[aria-label="What to do with a Claude Code session"]')].map((x) => x.options.length);
+      same(ways(), [3]);
+      commit(() => putKey(P(), 9, { key: 9, hold: { claude: 'open' } }), { panel: true });
+      same(ways(), [2]);
+      select({ t: 'connections' });
+      await until(() => button('Disconnect'), 'the button');
+      button('Disconnect').click();
+      await until(() => button('Connect…'), 'being disconnected');
+      same(S.doc.claude ?? null, null);
+    });
+  },
+
   async 'every action in the list goes on a key and has an editor'(page) {
     await page.open();
     const n = await page.run(async () => {
@@ -648,7 +781,7 @@ const TESTS = {
       const box = document.querySelector('.lib-search');
       same(document.activeElement === box, true, 'Ctrl+F goes to the search');
       const names = LIBRARY.flatMap(([, list]) => list.map((a) => a.name));
-      const extra = ['Lights off / on', 'Record', 'Stream'];
+      const extra = ['Lights off / on', 'Record', 'Stream', 'Stay on this profile', 'A Claude Code session', 'Allow what Claude asks', 'Deny what Claude asks', ...LIVE.map(([, name]) => name)];
       same(Object.keys(ALSO).filter((n) => !names.includes(n) && !extra.includes(n)), [], 'words for things that aren’t there');
       const finds = async (q, name) => {
         box.value = q;
@@ -997,11 +1130,117 @@ for (const lang of LANGUAGES) {
       return [...found];
     });
     const bad = missed.filter(([t]) => !NAMES.test(t));
-    if (bad.length) throw new Error(`not in ${lang}.json:\n  ${bad.slice(0, 40).map(([t, w]) => `${JSON.stringify(t)}  (${w})`).join('\n  ')}`);
+    if (bad.length) throw new Error(`not in ${lang}.json:\n  ${bad.slice(0, 200).map(([t, w]) => `${JSON.stringify(t)}  (${w})`).join('\n  ')}`);
   };
 }
 
 /* -------------------------------------------------------------- run them */
+
+/* Holding, asking, pinning, and what didn't work. */
+Object.assign(TESTS, {
+  async 'looks go by an app, the time or a level'(page) {
+    await page.open();
+    await page.run(async () => {
+      const box = (label) => document.querySelector(`#panel [aria-label="${label}"]`);
+      const set = (label, v, type = 'change') => { const el = box(label); el.value = v; el.dispatchEvent(new Event(type, { bubbles: true })); };
+      const when = () => keyOf(P(), 9).looks[0].when;
+      commit(() => putKey(P(), 9, { key: 9, label: 'x', looks: [{ when: 'mic_muted', color: '#C62828' }] }));
+      select({ t: 'key', i: 9 });
+      await settle();
+      set('Look 1: when', 'app');
+      set('Look 1: app', 'Chrome.exe: YouTube');
+      same(when(), { app: 'chrome: YouTube' }, 'an app');
+      set('Look 1: app', 'C:\\x.exe');
+      same(when(), { app: 'chrome: YouTube' }, 'a path isn’t one');
+      set('Look 1: when', 'time');
+      same(when(), { time: '22:00-07:00' });
+      set('Look 1: from', '18:30');
+      same(when(), { time: '18:30-07:00' }, 'from');
+      set('Look 1: to', '18:30');
+      same(when(), { time: '18:30-07:00' }, 'never the same');
+      set('Look 1: when', 'cpu_over');
+      set('Look 1: level', '55', 'input');
+      same(when(), { cpu_over: 55 });
+      set('Look 1: level', '100', 'input');
+      same(when(), { cpu_over: 55 }, 'nothing is over 100 %');
+      set('Look 1: when', 'muted');
+      same(when(), 'muted');
+      select({ t: 'general' });
+    });
+  },
+
+  async 'several apps, and a monitor’s inputs'(page) {
+    await page.open('faders');
+    await page.run(async () => {
+      const box = (label) => document.querySelector(`#panel [aria-label="${label}"]`);
+      const type = (label, v) => { const el = box(label); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+      const chip = (text) => [...document.querySelectorAll('#panel .inputs button')].find((b) => b.textContent === text);
+      commit(() => { P().faders = { 1: { sets: { app_volume: '' } } }; });
+      select({ t: 'fader', n: 1 });
+      type('App', 'spotify, vlc ,');
+      same(P().faders[1].sets, { app_volume: ['spotify', 'vlc'] }, 'a group');
+      same(problems().length, 0);
+      type('App', 'spotify, ');
+      same(P().faders[1].sets, { app_volume: 'spotify' }, 'one');
+      type('App', 'spotify, C:\\vlc.exe');
+      same(problems().length, 1, 'a path is a problem');
+      type('App', 'spotify');
+      commit(() => putKey(P(), 9, { key: 9, action: defaultAction('monitor_input') }));
+      select({ t: 'key', i: 9 });
+      await settle();
+      const input = () => keyOf(P(), 9).action.monitor_input;
+      chip('USB-C').click();
+      same(input(), { input: ['dp1', 'hdmi1', 'usbc'] });
+      chip('DisplayPort 1').click();
+      chip('HDMI 1').click();
+      same(input(), { input: 'usbc' }, 'one is no list');
+      chip('USB-C').click();
+      same(input(), { input: 'usbc' }, 'never none');
+      const m = box('Which monitor');
+      m.value = '2';
+      m.dispatchEvent(new Event('change', { bubbles: true }));
+      same(input(), { input: 'usbc', monitor: 2 });
+    });
+  },
+
+  async 'why the hub is on its profile, and keeping it there'(page) {
+    await page.open();
+    await page.run(async () => {
+      const why = document.querySelector('#why');
+      await until(() => !why.hidden, 'the reason');
+      same(why.textContent, 'The profile for when no app has its own');
+      const pin = () => why.querySelector('button');
+      same(pin().getAttribute('aria-pressed'), 'false');
+      pin().click();
+      await until(() => pin().getAttribute('aria-pressed') === 'true', 'the pin');
+      same(window.__calls.includes('pin'), true);
+      window.MH.input({ t: 'why', why: { because: 'app', app: 'code' } });
+      same(why.textContent, 'Because code is in front');
+      // Another profile is being edited than the hub shows: it isn't about that one.
+      S.p = 1;
+      renderAll();
+      same(why.hidden, true);
+    });
+  },
+
+  async 'what didn’t work is said on its key'(page) {
+    await page.open();
+    await page.run(async () => {
+      await until(() => !document.querySelector('#why').hidden, 'the hub’s profile');
+      select({ t: 'key', i: 4 });
+      const note = () => document.querySelector('#panel .key-failed');
+      same(note(), null);
+      window.MH.input({ t: 'failed', key: 4, text: 'OBS isn’t running' });
+      same(note().textContent.includes('OBS isn’t running'), true);
+      same(document.querySelector('#toast').textContent, 'Key 5 didn’t work: OBS isn’t running');
+      select({ t: 'key', i: 5 });
+      same(note(), null, 'another key');
+      select({ t: 'key', i: 4 });
+      note().querySelector('button').click();
+      same(note(), null, 'dismissed');
+    });
+  },
+});
 
 /* What 0.3.8 put right. */
 Object.assign(TESTS, {
@@ -1239,6 +1478,7 @@ Object.assign(TESTS, {
     const bad = await page.run(async () => {
       const out = new Set();
       const look = (where) => document.querySelectorAll('button, input, select, textarea').forEach((el) => {
+        el.closest('details')?.setAttribute('open', '');
         if (el.checkVisibility() && /inset|outset/.test(getComputedStyle(el).borderTopStyle)) out.add(`${where}: ${el.outerHTML.slice(0, 120)}`);
       });
       await everywhere(async (where) => look(where));

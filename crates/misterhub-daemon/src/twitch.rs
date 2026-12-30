@@ -155,8 +155,17 @@ pub fn act(what: &TwitchDo) {
         Some(tx) => {
             let _ = tx.send(Cmd::Do(what.clone()));
         }
-        None => log!("Twitch isn't turned on: do that in Settings › Connections"),
+        None => off(),
     }
+}
+
+fn off() {
+    failed("it isn't turned on: do that in Settings › Connections");
+}
+
+fn failed(why: &str) {
+    log!("Twitch: {why}");
+    crate::trouble::tell(crate::trouble::TWITCH, why);
 }
 
 /// How often the modes are asked for while a key shows one: they can be changed on twitch.tv.
@@ -181,9 +190,9 @@ fn run(rx: Receiver<Cmd>) {
                         seen().on.insert(verb, on);
                     }
                     Ok(None) => {}
-                    Err(e) => log!("Twitch: {e:#}"),
+                    Err(e) => failed(&format!("{e:#}")),
                 },
-                None => log!("Twitch isn't turned on: do that in Settings › Connections"),
+                None => off(),
             },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -565,7 +574,7 @@ mod tests {
                 "DELETE /helix/moderation/chat?broadcaster_id=42&moderator_id=42",
                 r#"POST /helix/channels/commercial {"broadcaster_id":"42","length":60}"#,
                 r#"PATCH /helix/channels?broadcaster_id=42 {"title":"Hi"}"#,
-                r#"POST /helix/chat/messages {"broadcaster_id":"42","message":"spam","sender_id":"42"}"#,
+                r#"POST /helix/chat/messages {"broadcaster_id":"42","sender_id":"42","message":"spam"}"#,
             ]
         );
         let on = t.modes("app").unwrap();

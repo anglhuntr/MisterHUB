@@ -27,6 +27,9 @@ volume_down), {\"volume\": 5}, {\"app_volume\": -5}, {\"app_volume\": {\"app\": 
 for recording), {\"brightness\": 10} or {\"brightness\": {\"monitor\": 2, \"step\": 10}} \
 (monitor brightness over DDC/CI), {\"hub_brightness\": -10} (the hub's screens), {\"game_keys\": \"shift+f5\"} (scan codes, for \
 games), {\"seek\": 10} (seconds, in what's playing), \
+{\"monitor_input\": {\"monitor\": 1, \"input\": \"hdmi1\"}} (dp1, dp2, hdmi1, hdmi2, usbc; a list goes \
+round them), {\"stopwatch\": \"start\"} (or pause; \"reset\"), {\"pin\": \"toggle\"} (the hub stays on its \
+profile; \"on\", \"off\"), {\"hold_keys\": \"f13\"} (down as long as the control is; only in a binding), \
 {\"scroll\": 3}, {\"run\": \"notepad.exe\"} or {\"run\": [\"program\", \"arg\"]}, \
 {\"profile\": \"name\"}, {\"macro\": [{\"keys\": \"ctrl+a\"}, {\"wait\": 100}, {\"keys\": \
 \"ctrl+c\"}]}, {\"by_app\": {\"spotify\": {\"keys\": \"alt+shift+b\"}, \"*\": {\"media\": \
@@ -41,7 +44,7 @@ number from 1. A profile has \"keys\", or up to 10 \"pages\" each with its own \
 an optional \"name\"); knobs, wheels and the dial are the same on every page. A profile with \
 \"base\": \"Base\" takes whatever it leaves out from that profile (page by page); get_config \
 shows profiles as written. To change bindings, read get_config, change it and send the whole of it back \
-with set_config; the hub follows at once. Ask the user before set_config, run_action with run, twitch, \
+with set_config (a key with \"confirm\": true asks for a second press); the hub follows at once. Ask the user before set_config, run_action with run, twitch, \
 close, keys or text, or anything else they didn't ask for.";
 
 fn tools() -> Json {
@@ -52,7 +55,7 @@ fn tools() -> Json {
     json!([
         {
             "name": "get_status",
-            "description": "The active profile, all profiles, the app in front, whether profiles follow apps, the modules plugged in, messages on keys and any problem with the config.",
+            "description": "The active profile, all profiles, the app in front, whether profiles follow apps, why this profile is showing, what last didn't work, the modules plugged in, messages on keys and any problem with the config.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true },
         },
@@ -235,7 +238,12 @@ const NOT_RUNNING: &str = "MisterHUB isn't running, or its local API is off: in 
 Settings > Advanced, turn on \"Let scripts and AI assistants control MisterHUB\" and save.";
 
 /// One request to the local API: its JSON answer, or the error it gave.
-fn api_call(config: &Path, method: &str, path: &str, body: Option<&Json>) -> Result<Json, String> {
+pub fn api_call(
+    config: &Path,
+    method: &str,
+    path: &str,
+    body: Option<&Json>,
+) -> Result<Json, String> {
     let (port, token) = crate::api::read_info(config).map_err(|_| NOT_RUNNING.to_owned())?;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))

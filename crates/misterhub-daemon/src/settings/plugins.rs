@@ -174,7 +174,11 @@ pub fn list(config: &Path) -> Json {
 /// Add the plugin in `file`: checked here, unpacked by the service (which stops an older
 /// copy first), or here when the service isn't running.
 pub fn add(config: &Path, file: &Path) -> anyhow::Result<Json> {
-    let pkg = Package::open(file)?;
+    add_package(config, &Package::open(file)?)
+}
+
+/// The same for one that's read already.
+pub fn add_package(config: &Path, pkg: &Package) -> anyhow::Result<Json> {
     let m = &pkg.manifest;
     if let Launch::No(why) = (Plugin {
         dir: pl::dir(config).join(&pkg.folder),
@@ -190,7 +194,11 @@ pub fn add(config: &Path, file: &Path) -> anyhow::Result<Json> {
         let dir = pl::incoming_dir(config);
         std::fs::create_dir_all(&dir)?;
         let name = format!("{}.streamDeckPlugin", pkg.folder);
-        std::fs::copy(file, dir.join(name)).context("handing it to MisterHUB")?;
+        // Whole before it has its name, as the service may look at any time.
+        let part = pl::dir(config).join(format!(".{}.part", pkg.folder));
+        std::fs::write(&part, pkg.bytes())
+            .and_then(|()| std::fs::rename(&part, dir.join(name)))
+            .context("handing it to MisterHUB")?;
         Ok(json!({ "queued": true, "plugin": info }))
     } else {
         pkg.install(&pl::dir(config))?;

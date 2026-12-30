@@ -44,6 +44,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     let on_screen = MenuItem::new("Show the hub on screen", true, None);
     let profiles = Submenu::new("Profile", true);
     let follow = CheckMenuItem::new("Follow the app in front", true, true, None);
+    let pin = CheckMenuItem::new(PIN, true, false, None);
     let lights = Submenu::new("Lights", true);
     let switch: Vec<(LightSwitch, CheckMenuItem)> =
         [LightSwitch::On, LightSwitch::Dim, LightSwitch::Off]
@@ -76,6 +77,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     menu.append(&on_screen)?;
     menu.append(&profiles)?;
     menu.append(&follow)?;
+    menu.append(&pin)?;
     menu.append(&lights)?;
     menu.append(&reload)?;
     menu.append(&edit)?;
@@ -134,6 +136,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
             on_screen.set_text(tr("Show the hub on screen"));
             profiles.set_text(tr("Profile"));
             follow.set_text(tr("Follow the app in front"));
+            pin.set_text(tr(PIN));
             lights.set_text(tr("Lights"));
             for (s, item) in &switch {
                 item.set_text(tr(light_word(*s)));
@@ -178,6 +181,8 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 }
             } else if id == follow.id() {
                 let _ = ctl.commands.send(Command::FollowApps(follow.is_checked()));
+            } else if id == pin.id() {
+                let _ = ctl.commands.send(Command::Pin(pin.is_checked()));
             } else if let Some((s, _)) = switch.iter().find(|(_, item)| item.id() == id) {
                 let _ = ctl.commands.send(Command::Lights(*s));
                 // One tick, on what was picked, until the service says otherwise.
@@ -231,6 +236,9 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 }
             }
             active = st.active.clone();
+            if pin.is_checked() != st.pinned {
+                pin.set_checked(st.pinned);
+            }
             if st.lights != lit {
                 lit = st.lights;
                 for (t, item) in &switch {
@@ -246,6 +254,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
                 n => trf("{0} modules", &[&n]),
             };
             let shown = match &st.app {
+                _ if st.pinned => trf("{0} (pinned)", &[&active]),
                 Some(exe) => trf("{0} (for {1})", &[&active, exe]),
                 None => active.clone(),
             };
@@ -264,6 +273,9 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// The menu item that keeps the hub on its profile, whatever app is in front.
+const PIN: &str = "Stay on this profile";
 
 /// The menu item that starts MisterHUB when the user signs in.
 #[cfg(windows)]

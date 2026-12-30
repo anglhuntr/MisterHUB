@@ -57,6 +57,9 @@ struct Reading {
     /// How a load went, oldest first.
     #[serde(default)]
     was: Vec<u8>,
+    /// What a Claude Code session is doing.
+    #[serde(default)]
+    state: Option<crate::claude::State>,
     /// The weather's code, and whether it's night there.
     code: Option<u8>,
     #[serde(default)]
@@ -79,11 +82,12 @@ impl Reading {
             };
         }
         let art = match self.kind {
-            Live::Cpu | Live::Ram | Live::Gpu => Art::Load(self.was),
+            Live::Cpu | Live::Ram | Live::Gpu | Live::Disk => Art::Load(self.was),
             Live::CpuTemp | Live::GpuTemp => Art::Temperature,
             Live::Weather => self
                 .code
                 .map_or(Art::Plain, |code| Art::Weather(code, self.night)),
+            Live::Claude => Art::Claude(self.state.unwrap_or(crate::claude::State::None)),
             _ => Art::Plain,
         };
         View::Reading {

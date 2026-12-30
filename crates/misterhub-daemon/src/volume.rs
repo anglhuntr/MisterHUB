@@ -173,13 +173,37 @@ impl Volume {
         Ok(())
     }
 
-    /// The audio sessions of program `exe` (e.g. `chrome`) on the default output. Matching by
-    /// program rather than process catches apps that play from a helper process.
-    fn sessions(&self, exe: &str) -> windows::core::Result<Vec<ISimpleAudioVolume>> {
-        let want = foreground::program(exe);
+    /// The audio sessions of the programs `apps` (e.g. `chrome`), each with which of them it
+    /// is, on every output: an app can play on another one than the default. Matching by program
+    /// rather than process catches apps that play from a helper process.
+    fn sessions<A: AsRef<str>>(
+        &self,
+        apps: &[A],
+    ) -> windows::core::Result<Vec<(usize, ISimpleAudioVolume)>> {
+        let want: Vec<String> = apps
+            .iter()
+            .map(|a| foreground::program(a.as_ref()))
+            .collect();
         let mut out = Vec::new();
+        let outputs = unsafe {
+            self.devices
+                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?
+        };
+        for i in 0..unsafe { outputs.GetCount()? } {
+            // One that's just being unplugged doesn't keep the others from being looked at.
+            let _ =
+                unsafe { outputs.Item(i) }.and_then(|dev| Self::sessions_on(&dev, &want, &mut out));
+        }
+        Ok(out)
+    }
+
+    /// Add those of the programs `want` that play on `dev` to `out`.
+    fn sessions_on(
+        dev: &IMMDevice,
+        want: &[String],
+        out: &mut Vec<(usize, ISimpleAudioVolume)>,
+    ) -> windows::core::Result<()> {
         unsafe {
-            let dev = self.devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let manager: IAudioSessionManager2 = dev.Activate(CLSCTX_ALL, None)?;
             let list = manager.GetSessionEnumerator()?;
             for i in 0..list.GetCount()? {
@@ -194,65 +218,63 @@ impl Volume {
                 };
                 // Process 0 is Windows' own sounds.
                 if pid != 0
-                    && foreground::exe_name(pid).is_some_and(|n| foreground::program(&n) == want)
+                    && let Some(name) = foreground::exe_name(pid)
+                    && let Some(at) = want.iter().position(|w| foreground::program(&name) == *w)
                     && let Ok(v) = session.cast::<ISimpleAudioVolume>()
                 {
-                    out.push(v);
+                    out.push((at, v));
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The level and mute state of program `exe`'s sound; `None` if it has none.
     pub fn app_get(&self, exe: &str) -> windows::core::Result<Option<(u8, bool)>> {
-        let sessions = self.sessions(exe)?;
-        let mut level: Option<f32> = None;
-        let mut muted = true;
-        for s in &sessions {
-            unsafe {
-                let l = s.GetMasterVolume()?;
-                level = Some(level.map_or(l, |m| m.max(l)));
-                muted &= s.GetMute()?.as_bool();
-            }
-        }
-        Ok(level.map(|l| ((l * 100.0).round().clamp(0.0, 100.0) as u8, muted)))
+        let sessions = self.sessions(&[exe])?;
+        state_of(sessions.iter().map(|(_, s)| s))
     }
 
-    /// Change program `exe`'s level by `delta` percent; turning up also unmutes. `None` if it
-    /// has no sound to change.
-    pub fn app_change(&self, exe: &str, delta: i32) -> windows::core::Result<Option<u8>> {
-        let Some((now, muted)) = self.app_get(exe)? else {
-            return Ok(None);
-        };
-        let new = (now as i32 + delta).clamp(0, 100);
-        for s in self.sessions(exe)? {
-            unsafe {
-                s.SetMasterVolume(new as f32 / 100.0, std::ptr::null())?;
-                if delta > 0 && muted {
-                    s.SetMute(false, std::ptr::null())?;
+    /// Change the level of each of the programs `apps` by `delta` percent from where it is;
+    /// turning up also unmutes. False if none has sound to change.
+    pub fn app_change(&self, apps: &[String], delta: i32) -> windows::core::Result<bool> {
+        let sessions = self.sessions(apps)?;
+        for at in 0..apps.len() {
+            let own = || sessions.iter().filter(|(i, _)| *i == at).map(|(_, s)| s);
+            let Some((now, muted)) = state_of(own())? else {
+                continue;
+            };
+            let new = (i32::from(now) + delta).clamp(0, 100);
+            for s in own() {
+                unsafe {
+                    s.SetMasterVolume(new as f32 / 100.0, std::ptr::null())?;
+                    if delta > 0 && muted {
+                        s.SetMute(false, std::ptr::null())?;
+                    }
                 }
             }
         }
-        Ok(Some(new as u8))
+        Ok(!sessions.is_empty())
     }
 
-    /// Mute program `exe` if any of its sound is on, unmute it if it's all muted. Returns
-    /// whether it's muted now; `None` if it has no sound.
-    pub fn app_toggle_mute(&self, exe: &str) -> windows::core::Result<Option<bool>> {
-        let Some((_, muted)) = self.app_get(exe)? else {
+    /// Mute the programs `apps` if any of their sound is on, unmute them if it's all muted.
+    /// Returns whether they're muted now; `None` if they have no sound.
+    pub fn app_toggle_mute(&self, apps: &[String]) -> windows::core::Result<Option<bool>> {
+        let sessions = self.sessions(apps)?;
+        let Some((_, muted)) = state_of(sessions.iter().map(|(_, s)| s))? else {
             return Ok(None);
         };
-        for s in self.sessions(exe)? {
+        for (_, s) in &sessions {
             unsafe { s.SetMute(!muted, std::ptr::null())? };
         }
         Ok(Some(!muted))
     }
 
-    /// Set program `exe`'s level, 0..=100; above 0 also unmutes. False if it has no sound.
-    pub fn app_set(&self, exe: &str, level: u8) -> windows::core::Result<bool> {
-        let sessions = self.sessions(exe)?;
-        for s in &sessions {
+    /// Set the programs `apps` to `level`, 0..=100; above 0 also unmutes. False if none has
+    /// sound.
+    pub fn app_set(&self, apps: &[String], level: u8) -> windows::core::Result<bool> {
+        let sessions = self.sessions(apps)?;
+        for (_, s) in &sessions {
             unsafe {
                 s.SetMasterVolume(f32::from(level.min(100)) / 100.0, std::ptr::null())?;
                 if level > 0 && s.GetMute()?.as_bool() {
@@ -262,6 +284,22 @@ impl Volume {
         }
         Ok(!sessions.is_empty())
     }
+}
+
+/// The level of the loudest of `sessions`, and whether all are muted; `None` if there are none.
+fn state_of<'a>(
+    sessions: impl Iterator<Item = &'a ISimpleAudioVolume>,
+) -> windows::core::Result<Option<(u8, bool)>> {
+    let mut level: Option<f32> = None;
+    let mut muted = true;
+    for s in sessions {
+        unsafe {
+            let l = s.GetMasterVolume()?;
+            level = Some(level.map_or(l, |m| m.max(l)));
+            muted &= s.GetMute()?.as_bool();
+        }
+    }
+    Ok(level.map(|l| ((l * 100.0).round().clamp(0.0, 100.0) as u8, muted)))
 }
 
 /// An audio device plugged in now.

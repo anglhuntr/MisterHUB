@@ -68,7 +68,7 @@ fn root() -> String {
 }
 
 /// A file of the gallery, by its path inside it.
-fn fetch(rel: &str, max: usize) -> anyhow::Result<Vec<u8>> {
+pub(super) fn fetch(rel: &str, max: usize) -> anyhow::Result<Vec<u8>> {
     let root = root();
     if root.starts_with("https://") {
         crate::http::get_bytes(&format!("{root}{rel}"), TIMEOUT, max)
@@ -401,6 +401,7 @@ fn combo(action: &Json) -> Option<Vec<enigo::Key>> {
     [
         &action["keys"],
         &action["game_keys"],
+        &action["hold_keys"],
         &action["app_keys"]["keys"],
     ]
     .iter()
@@ -496,6 +497,11 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                         );
                     }
                     ("close", c) => review_close(c, out),
+                    ("monitor_input", _) => push(
+                        out,
+                        "note",
+                        "Switches a monitor to another of its inputs.".to_owned(),
+                    ),
                     ("sound", s) => review_sound(s, out),
                     ("obs", _) => push(
                         out,
@@ -514,6 +520,16 @@ fn walk(v: &Json, out: &mut Vec<Json>) {
                         "note",
                         "Controls your voice in Discord (mute, or which channel you're in)."
                             .to_owned(),
+                    ),
+                    ("claude", what) => push(
+                        out,
+                        "note",
+                        if what == "open" {
+                            "Opens your Claude Code sessions' windows."
+                        } else {
+                            "Answers what Claude Code asks to do."
+                        }
+                        .to_owned(),
                     ),
                     ("plugin", Json::Object(pl)) => {
                         if let Some(a) = pl.get("action").and_then(|a| a.as_str()) {

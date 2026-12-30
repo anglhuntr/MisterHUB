@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 use crate::actions;
+use crate::claude::{ClaudeDo, Which};
 use crate::icons::IconName;
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +28,9 @@ pub struct Config {
     /// The local API for scripts and AI assistants; off unless turned on.
     #[serde(default)]
     pub api: Api,
+    /// `[claude]`: Claude Code tells MisterHUB what its sessions are doing.
+    #[serde(default)]
+    pub claude: Claude,
     /// `[on_screen]`: the hub on phones. (On this computer's screen it needs no setting.)
     #[serde(default)]
     pub on_screen: OnScreen,
@@ -131,7 +135,7 @@ pub struct StatusLight {
     pub brightness: Option<Level>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum When {
     /// The default microphone is muted.
@@ -160,7 +164,93 @@ pub enum When {
     DiscordDeafened,
     /// In a voice channel in Discord.
     DiscordInVoice,
+    /// The hub is pinned to its profile (see [`Action::Pin`]).
+    Pinned,
+    /// A Claude Code session waits for permission or an answer (with `[claude]` on).
+    ClaudeNeedsYou,
+    /// One is at work.
+    ClaudeWorking,
+    /// One finished, and you haven't opened it from the hub since.
+    ClaudeDone,
+    /// This app is in front: `when = { app = "spotify" }`, named as in a profile's `apps`.
+    App(AppRule),
+    /// It's between these times: `when = { time = "22:00-07:00" }`.
+    Time(Hours),
+    /// The load has been over this many percent for a few seconds: `when = { cpu_over = 80 }`.
+    CpuOver(u8),
+    RamOver(u8),
+    GpuOver(u8),
+    /// The temperature is over this many °C (read as the `cpu_temp` reading is).
+    CpuTempOver(u8),
+    GpuTempOver(u8),
+    /// The computer's battery is under this many percent, and isn't charging.
+    BatteryUnder(u8),
     Always,
+}
+
+impl When {
+    /// What has to be read to know whether it holds, beyond what always is.
+    pub fn needs(&self) -> Option<Live> {
+        match self {
+            When::Playing => Some(Live::NowPlaying),
+            When::GpuOver(_) => Some(Live::Gpu),
+            _ => None,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self {
+            When::CpuOver(n) | When::RamOver(n) | When::GpuOver(n) if *n > 99 => {
+                Err(format!("a load can't go over {n} percent"))
+            }
+            When::BatteryUnder(n) if !(1..=100).contains(n) => {
+                Err(format!("battery_under {n}: use 1 to 100"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A part of the day, in minutes since midnight: `"09:00-17:30"`, or over midnight,
+/// `"22:00-07:00"`. The end isn't part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hours {
+    from: u16,
+    to: u16,
+}
+
+impl Hours {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let at = |t: &str| -> Option<u16> {
+            let (h, m) = t.trim().split_once(':')?;
+            let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+            if h.is_empty() || h.len() > 2 || m.len() != 2 || !digits(h) || !digits(m) {
+                return None;
+            }
+            let (h, m): (u16, u16) = (h.parse().ok()?, m.parse().ok()?);
+            (h < 24 && m < 60).then_some(h * 60 + m)
+        };
+        s.split_once('-')
+            .and_then(|(a, b)| Some((at(a)?, at(b)?)))
+            .filter(|(from, to)| from != to)
+            .map(|(from, to)| Self { from, to })
+            .ok_or_else(|| format!("time {s:?}: write it like \"09:00-17:30\""))
+    }
+
+    /// Whether `minute` of the day is in it.
+    pub fn has(&self, minute: u16) -> bool {
+        if self.from < self.to {
+            (self.from..self.to).contains(&minute)
+        } else {
+            minute >= self.from || minute < self.to
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Hours {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Hours::parse(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
 }
 
 /// `[obs]`: where OBS's WebSocket server listens.
@@ -330,11 +420,21 @@ pub struct Api {
 impl Api {
     pub const DEFAULT_PORT: u16 = 4746;
 
-    /// The port to listen on while the API is on.
-    pub fn listen(&self) -> Option<u16> {
-        self.enabled
-            .then(|| self.port.unwrap_or(Self::DEFAULT_PORT))
+    fn port(&self) -> u16 {
+        self.port.unwrap_or(Self::DEFAULT_PORT)
     }
+}
+
+/// `[claude]`: Claude Code's sessions on keys (see [`crate::claude`]). Its hooks reach MisterHUB
+/// on the API's port, which is open to them alone while the API itself is off.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claude {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Whether keys can allow or deny what Claude asks to do.
+    #[serde(default)]
+    pub answer: bool,
 }
 
 /// `[on_screen]`: a page that shows the hub and works like it (see [`crate::on_screen`]).
@@ -537,7 +637,7 @@ pub struct Page {
 
 /// An app a profile follows: a program (`"obs64"` or `"obs64.exe"`), and optionally words its
 /// window title must contain (`"chrome: YouTube"`). Both ignore case.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AppRule {
     /// Program file name, lower case, without `.exe`.
     pub exe: String,
@@ -662,6 +762,9 @@ pub struct KeyBinding {
     /// For a clock: a Windows time zone, e.g. `zone = "Tokyo Standard Time"`. The key's
     /// label, if it has one, then names the place under the time.
     pub zone: Option<String>,
+    /// For a key that shows or acts on a Claude Code session: which, by its number (`session =
+    /// 1`) or its project's folder (`session = "MisterHUB"`).
+    pub session: Option<Which>,
     /// A second state: each short press runs the action of the state the key is in, then
     /// switches to the other one, which the key then looks like.
     pub toggle: Option<KeyToggle>,
@@ -690,6 +793,23 @@ pub struct KeyBinding {
     /// Other looks, each while its condition holds: the first that holds wins.
     #[serde(default)]
     pub looks: Vec<KeyLook>,
+    /// For what shouldn't happen by accident: a press only asks, and a second one within a few
+    /// seconds does it. (A hold and a double press do theirs at once.)
+    #[serde(default)]
+    pub confirm: bool,
+    /// With `confirm`, the press action the service sees, filled in on loading.
+    #[serde(skip)]
+    pub(crate) ask: Option<Action>,
+}
+
+impl KeyBinding {
+    /// What a press does, past any asking.
+    pub fn press(&self) -> Option<&Action> {
+        self.toggle
+            .as_ref()
+            .and_then(|t| t.flip.as_ref())
+            .or(self.action.as_ref())
+    }
 }
 
 /// Where a key's label goes. With an icon, `Top` and `Bottom` are above and below it (the icon
@@ -776,8 +896,8 @@ impl KeyBinding {
     }
 
     /// The first look whose condition `holds`.
-    pub fn look_holding(&self, mut holds: impl FnMut(When) -> bool) -> Option<usize> {
-        self.looks.iter().position(|l| holds(l.when))
+    pub fn look_holding(&self, mut holds: impl FnMut(&When) -> bool) -> Option<usize> {
+        self.looks.iter().position(|l| holds(&l.when))
     }
 }
 
@@ -992,8 +1112,9 @@ pub enum FaderSets {
     Volume,
     /// The volume of the app in front: `sets = "app_in_front"`.
     AppInFront,
-    /// One app's volume: `sets = { app_volume = "spotify" }`.
-    AppVolume(String),
+    /// One app's volume: `sets = { app_volume = "spotify" }`, or several apps':
+    /// `sets = { app_volume = ["spotify", "vlc"] }`.
+    AppVolume(Apps),
     /// The default microphone's level: `sets = "mic"`.
     Mic,
     /// Every monitor's brightness, over DDC/CI: `sets = "brightness"`.
@@ -1045,9 +1166,7 @@ impl FaderSets {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         };
         match self {
-            FaderSets::AppVolume(app) => {
-                AppRule::parse(app)?;
-            }
+            FaderSets::AppVolume(apps) => apps.check()?,
             FaderSets::Monitor(0) => return Err("monitors are counted from 1".into()),
             FaderSets::Midi(m) if !(1..=16).contains(&m.channel) => {
                 return Err(format!("MIDI channel {}: use 1 to 16", m.channel));
@@ -1109,16 +1228,27 @@ pub enum Live {
     Mic,
     /// The countdown the `timer` action starts.
     Timer,
+    /// What the `stopwatch` action counts.
+    Stopwatch,
     /// The weather now at the `[weather]` place.
     Weather,
     /// The CPU's temperature (from LibreHardwareMonitor).
     CpuTemp,
     /// The graphics card's temperature (LibreHardwareMonitor, or NVIDIA's own tool).
     GpuTemp,
+    /// How much is coming in and going out over the network, a second.
+    NetDown,
+    NetUp,
+    /// How busy the busiest drive is.
+    Disk,
+    /// The computer's own battery.
+    Battery,
+    /// What a Claude Code session is doing: the key's `session`, or the one that wants you most.
+    Claude,
 }
 
 impl Live {
-    pub const ALL: [Live; 12] = [
+    pub const ALL: [Live; 18] = [
         Live::Clock,
         Live::Volume,
         Live::AppVolume,
@@ -1131,6 +1261,12 @@ impl Live {
         Live::Weather,
         Live::CpuTemp,
         Live::GpuTemp,
+        Live::NetDown,
+        Live::NetUp,
+        Live::Disk,
+        Live::Battery,
+        Live::Stopwatch,
+        Live::Claude,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1147,6 +1283,12 @@ impl Live {
             Live::Weather => "weather",
             Live::CpuTemp => "cpu_temp",
             Live::GpuTemp => "gpu_temp",
+            Live::NetDown => "net_down",
+            Live::NetUp => "net_up",
+            Live::Disk => "disk",
+            Live::Battery => "battery",
+            Live::Stopwatch => "stopwatch",
+            Live::Claude => "claude",
         }
     }
 
@@ -1211,6 +1353,7 @@ pub enum Action {
     /// Change one app's volume by this many percent: the app in front (`app_volume = 2`) or a
     /// named one (`app_volume = { app = "spotify", step = 2 }`). Negated anticlockwise.
     /// `"mute"` in place of the percent mutes the app, or unmutes it: `app_volume = "mute"`.
+    /// Several apps change together with `app = ["spotify", "vlc"]`.
     AppVolume(AppVolume),
     /// The default microphone: change its level by this many percent (`mic = 5`, negated
     /// anticlockwise), or `mic = "mute"` to mute it or unmute it.
@@ -1223,14 +1366,24 @@ pub enum Action {
     /// Press keys as a game reads them: by their place on the keyboard (scan codes), each held
     /// a moment, e.g. `game_keys = "shift+f5"`.
     GameKeys(String),
+    /// Hold a key combination for as long as the control is held down, as push-to-talk needs:
+    /// `hold_keys = "ctrl+shift+m"`. It has the press to itself: with it, `hold` and `double` do
+    /// nothing. Run any other way, it's a short press.
+    HoldKeys(String),
     /// Seek in what's playing by this many seconds (negated anticlockwise).
     Seek(i32),
     /// A countdown: `timer = 25` starts 25 minutes, or pauses or resumes the one going;
     /// `timer = "stop"` clears it.
     Timer(Timer),
+    /// Count up: `stopwatch = "start"` starts it, or pauses or resumes the one going;
+    /// `stopwatch = "reset"` clears it.
+    Stopwatch(StopwatchDo),
     /// Switch the state of a toggle key (made on loading, not written in a config).
     #[serde(skip)]
     Toggle(u8),
+    /// Ask before doing what a key with `confirm` does (made on loading, too).
+    #[serde(skip)]
+    Confirm(u8),
     /// Go through the dial's menu, or run its line (made on loading, too).
     #[serde(skip)]
     Menu(MenuDo),
@@ -1240,6 +1393,9 @@ pub enum Action {
     /// Make the monitors brighter by this many percent, over DDC/CI (negated anticlockwise):
     /// every monitor (`brightness = 10`) or one (`brightness = { monitor = 2, step = 10 }`).
     Brightness(Brightness),
+    /// Switch a monitor to another of its inputs, over DDC/CI: `monitor_input = { monitor = 1,
+    /// input = "hdmi1" }`; with a list of them, to the one after the one it's on.
+    MonitorInput(MonitorInput),
     /// Make the hub's screens (the keypad and the dial) brighter by this many percent
     /// (negated anticlockwise), until MisterHUB stops.
     HubBrightness(i32),
@@ -1247,6 +1403,9 @@ pub enum Action {
     /// = { keys = "alt+shift+b" }, "*" = { media = "next" } }`. An app is named as in a
     /// profile's `apps` (`"chrome: YouTube"` too); `"*"` is any other app.
     ByApp(BTreeMap<String, Action>),
+    /// Keep the hub on the profile it's on, whatever app comes to the front: `pin = "toggle"`,
+    /// `"on"` or `"off"`.
+    Pin(PinTo),
     /// Turn the keypad to another page of the profile: `page = "next"` or `"previous"` (going
     /// round), or `page = 2` (counted from 1).
     Page(PageTo),
@@ -1283,6 +1442,10 @@ pub enum Action {
     /// ask about unsaved work; `close = "app_in_front"` the window in front; `close = { app =
     /// "spotify", force = true }` ends it there and then, unsaved work and all.
     Close(CloseApp),
+    /// For a Claude Code session, the key's `session` or the one that wants you most: bring its
+    /// window to the front (`claude = "open"`), or answer what it asks (`"allow"`, `"deny"`).
+    /// Allowing takes two presses of a key, the first of which shows what's asked.
+    Claude(ClaudeDo),
     /// Play a sound file: `sound = "sounds/ding.mp3"`, or `{ file = "...", volume = 50 }`; a
     /// random one with `{ folder = "sounds" }`. `sound = "stop"` stops all of them.
     Sound(Sound),
@@ -1875,6 +2038,15 @@ pub const MAX_PAGES: usize = 10;
 pub const OTHER_APP: &str = "*";
 
 impl Action {
+    /// Whether it may hold keys down for as long as its control is.
+    pub fn holds(&self) -> bool {
+        match self {
+            Action::HoldKeys(_) => true,
+            Action::ByApp(apps) => apps.values().any(Action::holds),
+            _ => false,
+        }
+    }
+
     /// For a [`Action::ByApp`]: the action for a window of `exe` titled `title`. A rule that names
     /// words in the title wins over one for the whole program, and either over `"*"`.
     pub fn for_app<'a>(
@@ -1910,6 +2082,116 @@ pub enum Timer {
 #[serde(rename_all = "snake_case")]
 pub enum TimerDo {
     Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopwatchDo {
+    /// Start, pause or resume.
+    Start,
+    Reset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinTo {
+    Toggle,
+    On,
+    Off,
+}
+
+impl PinTo {
+    pub fn from(self, now: bool) -> bool {
+        match self {
+            PinTo::Toggle => !now,
+            PinTo::On => true,
+            PinTo::Off => false,
+        }
+    }
+}
+
+/// See [`Action::MonitorInput`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorInput {
+    /// Counted from 1, as for brightness.
+    #[serde(default = "first_monitor")]
+    pub monitor: usize,
+    pub input: Inputs,
+}
+
+fn first_monitor() -> usize {
+    1
+}
+
+/// The input to switch to, or several to go round.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Inputs {
+    One(InputPort),
+    Round(Vec<InputPort>),
+}
+
+impl Inputs {
+    pub fn all(&self) -> &[InputPort] {
+        match self {
+            Inputs::One(i) => std::slice::from_ref(i),
+            Inputs::Round(all) => all,
+        }
+    }
+}
+
+/// A monitor's input, as the number monitors know it by (MCCS, VCP code 0x60).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputPort(pub u8);
+
+impl InputPort {
+    /// The names MCCS gives them. USB-C has none of its own: 27 is what most monitors use.
+    const NAMES: [(&str, u8); 9] = [
+        ("dp1", 15),
+        ("dp2", 16),
+        ("hdmi1", 17),
+        ("hdmi2", 18),
+        ("usbc", 27),
+        ("dvi1", 3),
+        ("dvi2", 4),
+        ("vga1", 1),
+        ("vga2", 2),
+    ];
+}
+
+impl std::fmt::Display for InputPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match Self::NAMES.iter().find(|(_, n)| *n == self.0) {
+            Some((name, _)) => f.write_str(name),
+            None => write!(f, "input {}", self.0),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for InputPort {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Number(u8),
+            Name(String),
+        }
+        match Written::deserialize(d)? {
+            Written::Number(n) => Ok(Self(n)),
+            Written::Name(s) => Self::NAMES
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(s.trim()))
+                .map(|(_, n)| Self(*n))
+                .ok_or_else(|| {
+                    let names: Vec<&str> = Self::NAMES.iter().map(|(n, _)| *n).collect();
+                    serde::de::Error::custom(format!(
+                        "monitor input {s:?}: use one of {}, or the monitor's own number",
+                        names.join(", ")
+                    ))
+                }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1963,16 +2245,42 @@ pub enum MicDo {
 pub enum AppVolume {
     Front(i32),
     App {
-        app: String,
+        app: Apps,
         step: i32,
     },
     /// Mute the app in front if it's playing, unmute it if it's muted.
     FrontDo(MicDo),
     /// The same for a named app.
     AppDo {
-        app: String,
+        app: Apps,
         step: MicDo,
     },
+}
+
+/// One app by its program's name, or several that are set together.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Apps {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Apps {
+    pub fn names(&self) -> &[String] {
+        match self {
+            Apps::One(a) => std::slice::from_ref(a),
+            Apps::Many(all) => all,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.names().is_empty() {
+            return Err("app_volume: name an app".into());
+        }
+        self.names()
+            .iter()
+            .try_for_each(|a| AppRule::parse(a).map(|_| ()))
+    }
 }
 
 impl AppVolume {
@@ -2087,6 +2395,11 @@ impl Config {
             for k in p.all_keys_mut() {
                 if let Some(t) = &mut k.toggle {
                     t.flip = Some(Action::Toggle(k.key));
+                }
+                // Allowing what Claude asks does its own asking.
+                let asks = matches!(k.press(), Some(Action::Claude(ClaudeDo::Allow)));
+                if k.confirm && !asks && k.press().is_some() {
+                    k.ask = Some(Action::Confirm(k.key));
                 }
             }
             if !p.dial.menu.is_empty() {
@@ -2215,6 +2528,15 @@ impl Config {
                         crate::apps::check(app)
                             .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
                     }
+                    if let Some(s) = &k.session {
+                        s.check()
+                            .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
+                    }
+                    for l in &k.looks {
+                        l.when
+                            .check()
+                            .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
+                    }
                     if let Some(i) = k.looks.iter().position(|l| l.when == When::Always) {
                         bail!(ctx(format!(
                             "key {}: look {} is for \"always\"; set that on the key itself",
@@ -2233,7 +2555,18 @@ impl Config {
             if let Some(level) = p.lighting.levels().flatten().find(|&l| l > 100) {
                 bail!(ctx(format!("lighting brightness {level} is over 100")));
             }
+            // Only a key's own press may allow what Claude asks: the key shows what that is.
+            let own_press = |a: &Action| {
+                p.key_lists()
+                    .flat_map(|(_, keys)| keys)
+                    .filter(|k| k.toggle.is_none())
+                    .filter_map(|k| k.action.as_ref())
+                    .any(|x| std::ptr::eq(x, a))
+            };
             for a in p.all_actions() {
+                if *a == Action::Claude(ClaudeDo::Allow) && own_press(a) {
+                    continue;
+                }
                 check_action(a, &names, false).map_err(|e| anyhow::anyhow!(ctx(e)))?;
             }
             for (no, f) in &p.faders {
@@ -2291,6 +2624,9 @@ impl Config {
             }
         }
         for (i, s) in self.status_lights.iter().enumerate() {
+            if let Err(e) = s.when.check() {
+                bail!("status light {}: {e}", i + 1);
+            }
             if let Some(Level::Fixed(l)) = s.brightness
                 && l > 100
             {
@@ -2313,7 +2649,7 @@ impl Config {
         {
             bail!("on_screen.port {port} is below 1024");
         }
-        if self.on_screen.phones && self.api.listen() == Some(self.on_screen.port()) {
+        if self.on_screen.phones && self.api_port() == Some(self.on_screen.port()) {
             bail!(
                 "api.port and on_screen.port are both {}",
                 self.on_screen.port()
@@ -2328,6 +2664,26 @@ impl Config {
             );
         }
         Ok(())
+    }
+
+    /// The port to listen on for scripts, or for Claude Code's hooks alone.
+    pub fn api_port(&self) -> Option<u16> {
+        (self.api.enabled || self.claude.enabled).then(|| self.api.port())
+    }
+
+    /// Whether what Claude asks can be answered here: it's turned on, and there's a key for it.
+    pub fn answers_claude(&self) -> bool {
+        self.claude.enabled
+            && self.claude.answer
+            && self.profiles.iter().any(|p| {
+                let answers =
+                    |a: &Action| matches!(a, Action::Claude(ClaudeDo::Allow | ClaudeDo::Deny));
+                p.all_actions().into_iter().any(|a| match a {
+                    Action::Macro(steps) => steps.iter().any(answers),
+                    Action::ByApp(apps) => apps.values().any(answers),
+                    a => answers(a),
+                })
+            })
     }
 
     pub fn start_profile(&self) -> usize {
@@ -2410,7 +2766,7 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
             }
         }
         Action::AppVolume(AppVolume::App { app, .. } | AppVolume::AppDo { app, .. }) => {
-            AppRule::parse(app)?;
+            app.check()?;
         }
         Action::Output(name) | Action::Input(name) if name.trim().is_empty() => {
             return Err("name a device, or say \"next\"".into());
@@ -2420,6 +2776,18 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         }
         Action::GameKeys(combo) => {
             crate::actions::parse_combo(combo)?;
+        }
+        Action::HoldKeys(_) if in_macro => {
+            return Err("hold_keys can't be a step: it lasts as long as the press".into());
+        }
+        Action::HoldKeys(combo) => {
+            crate::actions::parse_combo(combo)?;
+        }
+        Action::MonitorInput(MonitorInput { monitor: 0, .. }) => {
+            return Err("monitors are counted from 1".into());
+        }
+        Action::MonitorInput(m) if m.input.all().is_empty() => {
+            return Err("monitor_input: name an input".into());
         }
         Action::AppKeys(k) => {
             AppRule::parse(&k.app)?;
@@ -2489,7 +2857,11 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
                 return Err(format!("lighting brightness {b} is over 100"));
             }
         }
+        Action::Claude(ClaudeDo::Allow) => {
+            return Err("claude = \"allow\" is only for a key's own press".into());
+        }
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
+        Action::Confirm(_) => return Err("confirm is set on the key, not as an action".into()),
         Action::Menu(_) => return Err("a menu is set on the dial, not as an action".into()),
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
             return Err(format!("a timer of {m} minutes: use 1 to 1440"));
@@ -2672,6 +3044,142 @@ pub fn is_network_path(s: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// What's in profile "A" with `lines`, or why it isn't taken.
+    fn profile(lines: &str) -> Result<Profile, String> {
+        let text = format!("[[profiles]]\nname = \"A\"\n{lines}");
+        let cfg = Config::parse(&text).map_err(|e| format!("{e:#}"))?;
+        Ok(cfg.profiles.into_iter().next().unwrap())
+    }
+
+    fn action(a: &str) -> Result<Action, String> {
+        let p = profile(&format!("[[profiles.keys]]\nkey = 0\naction = {a}"))?;
+        Ok(p.key(0).unwrap().action.clone().unwrap())
+    }
+
+    #[test]
+    fn hours_go_over_midnight() {
+        let h = |s| Hours::parse(s).unwrap();
+        let day = h("09:00-17:30");
+        assert!(day.has(9 * 60) && day.has(17 * 60 + 29));
+        assert!(!day.has(17 * 60 + 30) && !day.has(8 * 60 + 59));
+        let night = h("22:00 - 7:00");
+        assert!(night.has(23 * 60) && night.has(0) && night.has(6 * 60 + 59));
+        assert!(!night.has(7 * 60) && !night.has(12 * 60));
+        for bad in [
+            "",
+            "9-17",
+            "09:00",
+            "24:00-07:00",
+            "09:60-10:00",
+            "9:0-10:00",
+            "+9:00-10:00",
+            "09:00-09:00",
+        ] {
+            assert!(Hours::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn looks_go_by_the_app_the_time_and_the_load() {
+        let key = |when: &str| {
+            profile(&format!(
+                "[[profiles.keys]]\nkey = 0\n[[profiles.keys.looks]]\nwhen = {when}\ncolor = \"#ff0000\""
+            ))
+            .map(|p| p.key(0).unwrap().looks[0].when.clone())
+        };
+        let app = AppRule::parse("chrome: YouTube").unwrap();
+        assert_eq!(
+            key(r#"{ app = "Chrome.exe: YouTube" }"#),
+            Ok(When::App(app))
+        );
+        let hours = Hours::parse("22:00-07:00").unwrap();
+        assert_eq!(key(r#"{ time = "22:00-07:00" }"#), Ok(When::Time(hours)));
+        assert_eq!(key("{ cpu_over = 80 }"), Ok(When::CpuOver(80)));
+        assert_eq!(key("{ battery_under = 20 }"), Ok(When::BatteryUnder(20)));
+        assert_eq!(key("\"pinned\""), Ok(When::Pinned));
+        for bad in [
+            "{ cpu_over = 100 }",
+            "{ battery_under = 0 }",
+            "{ battery_under = 101 }",
+            "{ time = \"noon\" }",
+            "{ app = \"\" }",
+            "{ cpu_over = 80, ram_over = 80 }",
+        ] {
+            assert!(key(bad).is_err(), "{bad}");
+        }
+        // A status light goes by the same.
+        let light = "[[status_lights]]\nwhen = { ram_over = 100 }\ncolor = \"#ff0000\"";
+        assert!(Config::parse(&format!("[[profiles]]\nname = \"A\"\n{light}")).is_err());
+    }
+
+    #[test]
+    fn apps_can_go_together() {
+        let both = Apps::Many(vec!["spotify".into(), "vlc".into()]);
+        assert_eq!(
+            action(r#"{ app_volume = { app = ["spotify", "vlc"], step = "mute" } }"#),
+            Ok(Action::AppVolume(AppVolume::AppDo {
+                app: both.clone(),
+                step: MicDo::Mute
+            }))
+        );
+        let p = profile("faders.1.sets = { app_volume = [\"spotify\", \"vlc\"] }").unwrap();
+        let sets = p.faders.values().next().unwrap().sets.clone();
+        assert_eq!(sets, Some(FaderSets::AppVolume(both)));
+        assert!(action("{ app_volume = { app = [], step = 2 } }").is_err());
+        assert!(profile("faders.1.sets = { app_volume = [\"\"] }").is_err());
+    }
+
+    #[test]
+    fn monitor_inputs_have_names() {
+        let inputs = |a: &str| match action(a) {
+            Ok(Action::MonitorInput(m)) => Ok((m.monitor, m.input.all().to_vec())),
+            Ok(_) => panic!("{a}"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(
+            inputs(r#"{ monitor_input = { input = "HDMI1" } }"#),
+            Ok((1, vec![InputPort(17)]))
+        );
+        assert_eq!(
+            inputs(r#"{ monitor_input = { monitor = 2, input = ["dp1", "usbc", 144] } }"#),
+            Ok((2, vec![InputPort(15), InputPort(27), InputPort(144)]))
+        );
+        assert_eq!(InputPort(16).to_string(), "dp2");
+        assert_eq!(InputPort(144).to_string(), "input 144");
+        for bad in [
+            r#"{ monitor_input = { monitor = 0, input = "dp1" } }"#,
+            r#"{ monitor_input = { input = "scart" } }"#,
+            r#"{ monitor_input = { input = [] } }"#,
+            r#"{ monitor_input = { input = 256 } }"#,
+        ] {
+            assert!(inputs(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn keys_are_held_by_a_press_only() {
+        assert!(action(r#"{ hold_keys = "ctrl+shift+m" }"#).is_ok());
+        assert!(action(r#"{ hold_keys = "nokey" }"#).is_err());
+        // A step is over at once: nothing would hold them.
+        assert!(action(r#"{ macro = [{ hold_keys = "f13" }] }"#).is_err());
+        // Which app is in front may decide.
+        assert!(action(r#"{ by_app = { discord = { hold_keys = "f13" } } }"#).is_ok());
+    }
+
+    #[test]
+    fn a_key_can_ask_first() {
+        let p = profile(
+            "[[profiles.keys]]\nkey = 3\nconfirm = true\naction = { stopwatch = \"reset\" }",
+        )
+        .unwrap();
+        let k = p.key(3).unwrap();
+        assert_eq!(k.ask, Some(Action::Confirm(3)));
+        assert_eq!(k.press(), Some(&Action::Stopwatch(StopwatchDo::Reset)));
+        // With nothing to do there's nothing to ask.
+        let p = profile("[[profiles.keys]]\nkey = 3\nconfirm = true").unwrap();
+        assert_eq!(p.key(3).unwrap().ask, None);
+    }
+
     #[test]
     fn example_config_parses() {
         let cfg = Config::parse(include_str!("../../../examples/config.toml")).unwrap();
@@ -2852,6 +3360,50 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_keys() {
+        let of = |keys: &str| {
+            Config::parse(&format!(
+                "[claude]\nenabled = true\nanswer = true\n[[profiles]]\nname = \"a\"\n{keys}"
+            ))
+        };
+        let cfg = of(
+            "[[profiles.keys]]\nkey = 0\nshow = \"claude\"\nsession = 2\n\
+             action = { claude = \"open\" }\n\
+             [[profiles.keys]]\nkey = 1\nsession = \"MisterHUB\"\nconfirm = true\n\
+             action = { claude = \"allow\" }",
+        )
+        .unwrap();
+        assert_eq!(cfg.api_port(), Some(Api::DEFAULT_PORT));
+        assert!(cfg.answers_claude());
+        let p = &cfg.profiles[0];
+        assert_eq!(p.key(0).unwrap().session, Some(Which::Number(2)));
+        // It asks by itself, so once is enough.
+        assert_eq!(p.key(1).unwrap().ask, None);
+        assert!(!of("").unwrap().answers_claude());
+        assert_eq!(
+            Config::parse("[[profiles]]\nname = \"a\"")
+                .unwrap()
+                .api_port(),
+            None
+        );
+        // Allowing is for a key's own press: nowhere it could happen unseen.
+        for bad in [
+            "[[profiles.keys]]\nkey = 0\nhold = { claude = \"allow\" }",
+            "[[profiles.keys]]\nkey = 0\naction = { macro = [{ claude = \"allow\" }] }",
+            "[[profiles.keys]]\nkey = 0\naction = { by_app = { \"*\" = { claude = \"allow\" } } }",
+            "[[profiles.keys]]\nkey = 0\naction = { claude = \"allow\" }\ntoggle = {}",
+            "[profiles.dial]\npress = { claude = \"allow\" }",
+            "[[profiles.keys]]\nkey = 0\nsession = 0",
+            "[[profiles.keys]]\nkey = 0\nsession = \" \"",
+        ] {
+            assert!(of(bad).is_err(), "{bad}");
+        }
+        assert!(of("[profiles.dial]\npress = { claude = \"deny\" }").is_ok());
+        let allow = Action::Claude(ClaudeDo::Allow);
+        assert!(cfg.check(&allow).is_err());
+    }
+
+    #[test]
     fn key_looks_lay_over_each_other() {
         let cfg = Config::parse(
             r##"
@@ -2884,7 +3436,7 @@ mod tests {
         assert_eq!(plain.label, Some("Mic"));
         assert_eq!(plain.icon.map(ToString::to_string).as_deref(), Some("mic"));
         // Toggled and muted: the look's colour wins over the second state's; the label stays.
-        let muted = k.look_now(true, k.look_holding(|w| w == When::MicMuted));
+        let muted = k.look_now(true, k.look_holding(|w| *w == When::MicMuted));
         assert_eq!(muted.color, Some(Color([0xC6, 0x28, 0x28])));
         assert_eq!(muted.label, Some("Mic"));
         assert_eq!(
@@ -2893,7 +3445,7 @@ mod tests {
         );
         // The first look that holds wins.
         assert_eq!(k.look_holding(|_| true), Some(0));
-        assert_eq!(k.look_holding(|w| w == When::MicInUse), Some(1));
+        assert_eq!(k.look_holding(|w| *w == When::MicInUse), Some(1));
         assert_eq!(k.look_holding(|_| false), None);
         let bad = |extra: &str| {
             Config::parse(&format!(
@@ -3252,7 +3804,7 @@ mod tests {
         assert_eq!(
             p.dial.turn.as_ref().unwrap().action(false),
             Action::AppVolume(AppVolume::App {
-                app: "Spotify.exe".into(),
+                app: Apps::One("Spotify.exe".into()),
                 step: -2
             })
         );
@@ -3282,7 +3834,7 @@ mod tests {
         assert_eq!(
             m.knobs[&KnobPos::Left].press,
             Some(Action::AppVolume(AppVolume::AppDo {
-                app: "spotify".into(),
+                app: Apps::One("spotify".into()),
                 step: MicDo::Mute
             }))
         );
@@ -3439,7 +3991,7 @@ mod tests {
         assert_eq!(f[&first].color.map(|c| c.0), Some([0, 255, 0]));
         assert_eq!(
             f[&FaderNo::from_index(1).unwrap()].sets,
-            Some(FaderSets::AppVolume("spotify".into()))
+            Some(FaderSets::AppVolume(Apps::One("spotify".into())))
         );
         assert_eq!(
             f[&FaderNo::from_index(2).unwrap()].sets,

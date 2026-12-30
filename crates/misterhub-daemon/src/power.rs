@@ -99,7 +99,7 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
     match msg {
         WM_POWERBROADCAST => {
             match w.0 as u32 {
-                PBT_APMSUSPEND => lights_out("the computer is going to sleep"),
+                PBT_APMSUSPEND => lights_out(crate::service::GOING_TO_SLEEP),
                 // Lit when the monitors come on too, if they're off still.
                 PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
                     if DISPLAY_ON.load(Ordering::SeqCst) {

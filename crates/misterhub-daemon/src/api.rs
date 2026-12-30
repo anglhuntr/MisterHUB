@@ -15,6 +15,9 @@
 //! | POST   | /api/message   | `{"key": 3, "text": "Done", "seconds": 10}`   |
 //! | GET    | /api/config    |                                               |
 //! | PUT    | /api/config    | `{"config": {...}}`, the whole config         |
+//! | POST   | /api/claude    | from Claude Code's hooks: [`crate::claude`]   |
+//!
+//! With `[api]` off and `[claude]` on, only the last is there.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -26,6 +29,7 @@ use std::time::Duration;
 use anyhow::Context;
 use serde_json::{Value as Json, json};
 
+use crate::claude::News;
 use crate::config::{Action, Color, Config, KnobPos};
 use crate::gestures::Control;
 use crate::log;
@@ -45,9 +49,16 @@ pub enum Call {
     Status,
     Profile(String),
     Follow(bool),
-    Press { control: Control, how: How },
+    Press {
+        control: Control,
+        how: How,
+    },
     Run(Action),
     Message(Message),
+    /// Something happened in a Claude Code session.
+    Claude(Box<News>),
+    /// The hook waiting on this question asks for the answer.
+    ClaudeAnswer(u64),
 }
 
 pub type Answer = Result<Json, String>;
@@ -142,6 +153,8 @@ pub struct Server {
     http: Arc<tiny_http::Server>,
     thread: Option<JoinHandle<()>>,
     pub port: u16,
+    /// For scripts too, not only for Claude Code's hooks.
+    pub open: bool,
     config: PathBuf,
     token: String,
 }
@@ -156,8 +169,14 @@ impl Drop for Server {
     }
 }
 
-/// Listen on 127.0.0.1:`port`, passing calls to the service through `commands`.
-pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Result<Server> {
+/// Listen on 127.0.0.1:`port`, passing calls to the service through `commands`: all of them, or
+/// unless `open`, only what Claude Code's hooks tell.
+pub fn start(
+    port: u16,
+    open: bool,
+    config: &Path,
+    commands: Sender<Command>,
+) -> anyhow::Result<Server> {
     let token = token_for(config)?;
     let http = tiny_http::Server::http(("127.0.0.1", port))
         .map_err(|e| anyhow::anyhow!("listening on 127.0.0.1:{port}: {e}"))?;
@@ -170,6 +189,7 @@ pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Res
     let http = Arc::new(http);
     let ctx = Ctx {
         port,
+        open,
         token: token.clone(),
         config: config.to_owned(),
         commands,
@@ -185,6 +205,7 @@ pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Res
         http,
         thread: Some(thread),
         port,
+        open,
         config: config.to_owned(),
         token,
     })
@@ -192,6 +213,7 @@ pub fn start(port: u16, config: &Path, commands: Sender<Command>) -> anyhow::Res
 
 struct Ctx {
     port: u16,
+    open: bool,
     token: String,
     config: PathBuf,
     commands: Sender<Command>,
@@ -273,6 +295,13 @@ fn handle(ctx: &mut Ctx, req: &mut tiny_http::Request) -> (u16, Json) {
         }
     };
     let path = req.url().split('?').next().unwrap_or("").to_owned();
+    if !ctx.open && path != CLAUDE {
+        return error(
+            403,
+            "the local API is off: in MisterHUB Settings > Advanced, turn on \"Let scripts and AI \
+             assistants control MisterHUB\" and save",
+        );
+    }
     let method = req.method().as_str().to_ascii_uppercase();
     match route(ctx, &method, &path, &body) {
         Ok(Reply::Ok(j)) => (200, j),
@@ -280,6 +309,8 @@ fn handle(ctx: &mut Ctx, req: &mut tiny_http::Request) -> (u16, Json) {
         Err(e) => error(400, e),
     }
 }
+
+const CLAUDE: &str = "/api/claude";
 
 enum Reply {
     Ok(Json),
@@ -304,6 +335,12 @@ fn route(ctx: &mut Ctx, method: &str, path: &str, body: &Json) -> Result<Reply, 
         },
         ("POST", "/api/action") => Call::Run(parse_action(&body["action"])?),
         ("POST", "/api/message") => Call::Message(parse_message(body)?),
+        ("POST", CLAUDE) => match body["answer_for"].as_u64() {
+            Some(id) => Call::ClaudeAnswer(id),
+            None => Call::Claude(
+                serde_json::from_value(body["news"].clone()).map_err(|e| format!("news: {e}"))?,
+            ),
+        },
         ("GET", "/api/config") => return read_config(&ctx.config).map(Reply::Ok),
         ("PUT", "/api/config") => return write_config(ctx, &body["config"]).map(Reply::Ok),
         _ => return Ok(Reply::NotFound),
@@ -459,6 +496,37 @@ mod tests {
         );
         assert!(parse_message(&json!({ "key": 15, "text": "x" })).is_err());
         assert!(parse_message(&json!({ "key": 1, "seconds": 99999 })).is_err());
+    }
+
+    #[test]
+    fn with_the_api_off_only_claude_code_gets_in() {
+        let dir = std::env::temp_dir().join(format!("misterhub-api-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        // A port nobody has, given back just before.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let (tx, rx) = mpsc::channel();
+        let server = start(port, false, &config, tx).unwrap();
+        let service = std::thread::spawn(move || {
+            let Ok(Command::Api(Call::Claude(news), reply)) = rx.recv() else {
+                panic!("not news");
+            };
+            reply.send(Ok(json!({ "wait": news.session }))).unwrap();
+        });
+        let call =
+            |method, path, body: &Json| crate::mcp::api_call(&config, method, path, Some(body));
+        let refused = call("GET", "/api/status", &Json::Null).unwrap_err();
+        assert!(refused.contains("the local API is off"), "{refused}");
+        assert!(call("PUT", "/api/config", &json!({ "config": {} })).is_err());
+        let news = json!({ "news": { "event": "Stop", "session": "s", "later": 1 } });
+        assert_eq!(call("POST", CLAUDE, &news), Ok(json!({ "wait": "s" })));
+        service.join().unwrap();
+        drop(server);
+        assert!(call("POST", CLAUDE, &news).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

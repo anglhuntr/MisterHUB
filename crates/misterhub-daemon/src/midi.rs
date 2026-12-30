@@ -84,6 +84,7 @@ pub fn send(m: &Midi) {
     std::thread::spawn(move || {
         if let Err(e) = send_now(&m) {
             log!("MIDI: {e:#}");
+            crate::trouble::tell(crate::trouble::MIDI, format!("{e:#}"));
         }
     });
 }
@@ -113,6 +114,7 @@ pub fn send_in_order(m: &Midi) {
                             // Once, not for every step of the slider.
                             Err(e) if said.as_deref() != Some(&format!("{e:#}")) => {
                                 log!("MIDI: {e:#}");
+                                crate::trouble::tell(crate::trouble::MIDI, format!("{e:#}"));
                                 said = Some(format!("{e:#}"));
                             }
                             Err(_) => {}

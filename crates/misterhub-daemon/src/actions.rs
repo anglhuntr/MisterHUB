@@ -5,6 +5,7 @@ use anyhow::{Context, anyhow};
 use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 
 use crate::config::{Action, AppVolume, FaderSets, Media, Mic, RunSpec};
+use crate::gestures::Control;
 
 /// A fader's 0..=100 as a MIDI value, 0..=127.
 fn midi_value(level: u8) -> u8 {
@@ -46,7 +47,44 @@ pub struct Runner {
     home_assistant: Option<String>,
     /// The config's folder, which sound files are given from.
     folder: std::path::PathBuf,
+    /// The keys held down for a `hold_keys`, by the control that holds them.
+    held: Vec<(Control, Vec<Held>)>,
 }
+
+/// A key held down: by its virtual-key code on Windows, where games are to see it too.
+#[cfg(windows)]
+type Held = u16;
+#[cfg(not(windows))]
+type Held = Key;
+
+impl Drop for Runner {
+    /// No key stays down after MisterHUB is gone.
+    fn drop(&mut self) {
+        self.let_go_all();
+    }
+}
+
+/// The program names that a volume is set for: those given, or the one in front.
+fn programs(apps: Option<&crate::config::Apps>) -> anyhow::Result<Vec<String>> {
+    match apps {
+        Some(a) => Ok(a.names().to_vec()),
+        None => foreground::current()
+            .filter(|w| !w.exe.is_empty())
+            .map(|w| vec![w.exe])
+            .context("can't tell which app is in front"),
+    }
+}
+
+/// Said when a volume was to be set for `apps` and none has any.
+fn silent(apps: &[String]) -> anyhow::Error {
+    match apps {
+        [one] => anyhow!("{one} isn't playing any sound"),
+        _ => anyhow!("none of {} is playing any sound", apps.join(", ")),
+    }
+}
+
+/// Why nothing reaches Home Assistant before it's set up.
+const NO_HOME: &str = "Home Assistant isn't set up: add it in Settings › Connections";
 
 impl Runner {
     pub fn new(folder: &std::path::Path) -> anyhow::Result<Self> {
@@ -65,6 +103,7 @@ impl Runner {
             obs: None,
             home_assistant: None,
             folder: folder.to_owned(),
+            held: Vec::new(),
         })
     }
 
@@ -89,17 +128,12 @@ impl Runner {
         match sets {
             FaderSets::Volume => volume()?.set(level)?,
             FaderSets::AppInFront | FaderSets::AppVolume(_) => {
-                let exe = match sets {
-                    FaderSets::AppVolume(app) => app.clone(),
-                    _ => {
-                        foreground::current()
-                            .filter(|w| !w.exe.is_empty())
-                            .context("can't tell which app is in front")?
-                            .exe
-                    }
-                };
-                if !volume()?.app_set(&exe, level)? {
-                    log!("app volume: {exe} isn't playing any sound");
+                let apps = programs(match sets {
+                    FaderSets::AppVolume(apps) => Some(apps),
+                    _ => None,
+                })?;
+                if !volume()?.app_set(&apps, level)? {
+                    return Err(silent(&apps));
                 }
             }
             FaderSets::Mic => volume()?.mic_set(level)?,
@@ -123,7 +157,7 @@ impl Runner {
             FaderSets::Streamlabs(source) => crate::streamlabs::set_volume(source, level),
             FaderSets::Light(entity) => match &self.home_assistant {
                 Some(url) => crate::home_assistant::set_light(url, entity, level),
-                None => log!("Home Assistant isn't set up: add it in Settings › Connections"),
+                None => anyhow::bail!(NO_HOME),
             },
         }
         Ok(match sets {
@@ -203,26 +237,21 @@ impl Runner {
             Action::Macro(steps) => return Ok(Effect::Steps(steps.clone())),
             Action::Wait(ms) => return Ok(Effect::Wait(*ms)),
             Action::AppVolume(spec) => {
-                let front = || {
-                    foreground::current()
-                        .filter(|w| !w.exe.is_empty())
-                        .map(|w| w.exe)
-                        .context("can't tell which app is in front")
-                };
                 // A step to change it by, or None to mute it or unmute it.
-                let (exe, step) = match spec {
-                    AppVolume::Front(step) => (front()?, Some(*step)),
-                    AppVolume::App { app, step } => (app.clone(), Some(*step)),
-                    AppVolume::FrontDo(_) => (front()?, None),
-                    AppVolume::AppDo { app, .. } => (app.clone(), None),
+                let (apps, step) = match spec {
+                    AppVolume::Front(step) => (None, Some(*step)),
+                    AppVolume::App { app, step } => (Some(app), Some(*step)),
+                    AppVolume::FrontDo(_) => (None, None),
+                    AppVolume::AppDo { app, .. } => (Some(app), None),
                 };
+                let apps = programs(apps)?;
                 let volume = self.volume.as_ref().context("app volume is unavailable")?;
                 let had_sound = match step {
-                    Some(step) => volume.app_change(&exe, step)?.is_some(),
-                    None => volume.app_toggle_mute(&exe)?.is_some(),
+                    Some(step) => volume.app_change(&apps, step)?,
+                    None => volume.app_toggle_mute(&apps)?.is_some(),
                 };
                 if !had_sound {
-                    log!("app volume: {exe} isn't playing any sound");
+                    return Err(silent(&apps));
                 }
                 return Ok(Effect::VolumeChanged);
             }
@@ -243,7 +272,12 @@ impl Runner {
                 return Ok(Effect::VolumeChanged);
             }
             Action::Brightness(b) => crate::brightness::change(b.monitor(), b.step()),
-            Action::GameKeys(combo) => {
+            Action::MonitorInput(m) => {
+                let ports = m.input.all().iter().map(|p| p.0).collect();
+                crate::brightness::switch_input(m.monitor, ports);
+            }
+            // With nothing to hold them, the keys are pressed and let go.
+            Action::GameKeys(combo) | Action::HoldKeys(combo) => {
                 let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
                 #[cfg(windows)]
                 game_chord(&keys)?;
@@ -260,8 +294,7 @@ impl Runner {
                     self.chord(&keys)?;
                 } else {
                     let Some(borrowed) = foreground::borrow(&rule) else {
-                        log!("{}: no window of it to send {} to", k.app, k.keys);
-                        return Ok(Effect::None);
+                        anyhow::bail!("{} has no window to send {} to", k.app, k.keys);
                     };
                     // Give the window a moment to take the keyboard, and the app to act.
                     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -275,7 +308,7 @@ impl Runner {
             Action::Midi(m) => crate::midi::send(m),
             Action::HomeAssistant(c) => match &self.home_assistant {
                 Some(url) => crate::home_assistant::call(url, c),
-                None => log!("Home Assistant isn't set up: add it in Settings › Connections"),
+                None => anyhow::bail!(NO_HOME),
             },
             Action::Obs(what) => crate::obs::act(
                 self.obs.as_deref().unwrap_or(crate::obs::DEFAULT_ADDRESS),
@@ -296,9 +329,17 @@ impl Runner {
             }
             Action::Sound(s) => crate::sound::act(s, &self.folder),
             Action::Lighting(l) => return Ok(Effect::Lighting(*l)),
-            // The service switches toggle keys, runs the timer and the dial's menu, and has the
-            // plugins.
-            Action::Toggle(_) | Action::Timer(_) | Action::Menu(_) | Action::Plugin(_) => {}
+            // The service switches toggle keys, asks before the keys that want that, runs the
+            // timer, the stopwatch and the dial's menu, pins profiles, and has the plugins and
+            // Claude Code's sessions.
+            Action::Toggle(_)
+            | Action::Confirm(_)
+            | Action::Timer(_)
+            | Action::Stopwatch(_)
+            | Action::Claude(_)
+            | Action::Pin(_)
+            | Action::Menu(_)
+            | Action::Plugin(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
             Action::Page(to) => return Ok(Effect::Page(*to)),
             Action::Lights(to) => return Ok(Effect::Lights(*to)),
@@ -328,6 +369,63 @@ impl Runner {
             }
         }
         Ok(Effect::None)
+    }
+
+    /// Hold down the keys of `combo` until `by` is let go ([`Self::let_go`]).
+    pub fn hold(&mut self, by: Control, combo: &str) -> anyhow::Result<()> {
+        self.let_go(by);
+        let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
+        #[cfg(windows)]
+        let keys = codes(&keys)?;
+        let mut down = Vec::new();
+        let mut result = Ok(());
+        for k in keys {
+            #[cfg(windows)]
+            let pressed = send_scan(k, false);
+            #[cfg(not(windows))]
+            let pressed =
+                (self.enigo.key(k, Direction::Press)).map_err(|e| anyhow!("pressing {k:?}: {e}"));
+            if let Err(e) = pressed {
+                result = Err(e);
+                break;
+            }
+            down.push(k);
+        }
+        self.held.push((by, down));
+        if result.is_err() {
+            self.let_go(by);
+        }
+        result
+    }
+
+    /// Let go of the keys `by` holds down, if it does.
+    pub fn let_go(&mut self, by: Control) {
+        while let Some(i) = self.held.iter().position(|(c, _)| *c == by) {
+            let (_, keys) = self.held.swap_remove(i);
+            for &k in keys.iter().rev() {
+                // Another control may be holding it, too.
+                if self.held.iter().any(|(_, other)| other.contains(&k)) {
+                    continue;
+                }
+                #[cfg(windows)]
+                let _ = send_scan(k, true);
+                #[cfg(not(windows))]
+                let _ = self.enigo.key(k, Direction::Release);
+            }
+        }
+    }
+
+    /// Let go of every key held down.
+    pub fn let_go_all(&mut self) {
+        while let Some((by, _)) = self.held.first() {
+            self.let_go(*by);
+        }
+    }
+
+    /// The controls that hold keys down now.
+    #[cfg(test)]
+    pub fn holding(&self) -> Vec<Control> {
+        self.held.iter().map(|(c, _)| *c).collect()
     }
 
     /// Press `keys` in order, then release them in reverse.
@@ -381,6 +479,7 @@ mod shell {
             .spawn(move || {
                 if let Err(e) = open(&program, &args) {
                     crate::log!("{e:#}");
+                    crate::trouble::tell(crate::trouble::PROGRAM, format!("{e:#}"));
                 }
             })
             .map(|_| ())
@@ -542,16 +641,9 @@ mod shell {
     }
 }
 
-/// Press `keys` the way a game reads the keyboard: by scan code (the key's place on the
-/// keyboard), one after another, holding them all a moment before letting go in reverse. Many
-/// games only look at scan codes, and only check the keyboard once a frame.
+/// The virtual-key codes that press `keys`, in order.
 #[cfg(windows)]
-fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-        KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, SendInput,
-        VIRTUAL_KEY,
-    };
+fn codes(keys: &[Key]) -> anyhow::Result<Vec<u16>> {
     let mut codes: Vec<u16> = Vec::new();
     for &k in keys {
         let (vk, with) = virtual_key(k).ok_or_else(|| anyhow!("{k:?} has no key of its own"))?;
@@ -562,43 +654,60 @@ fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
         }
         codes.push(vk);
     }
-    let send = |vk: u16, up: bool| -> anyhow::Result<()> {
-        let sc = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
-        if sc == 0 {
-            return Err(anyhow!(
-                "key {vk:#04x} has no scan code on this keyboard layout"
-            ));
-        }
-        let mut flags = KEYEVENTF_SCANCODE;
-        if sc & 0xFF00 == 0xE000 {
-            flags |= KEYEVENTF_EXTENDEDKEY;
-        }
-        if up {
-            flags |= KEYEVENTF_KEYUP;
-        }
-        let input = INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: (sc & 0xFF) as u16,
-                    dwFlags: KEYBD_EVENT_FLAGS(flags.0),
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
-        if sent == 1 {
-            Ok(())
-        } else {
-            Err(anyhow!("Windows didn't take the key press"))
-        }
+    Ok(codes)
+}
+
+/// Press key `vk`, or let it go, by its scan code: its place on the keyboard.
+#[cfg(windows)]
+fn send_scan(vk: u16, up: bool) -> anyhow::Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, SendInput,
+        VIRTUAL_KEY,
     };
+    let sc = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
+    if sc == 0 {
+        return Err(anyhow!(
+            "key {vk:#04x} has no scan code on this keyboard layout"
+        ));
+    }
+    let mut flags = KEYEVENTF_SCANCODE;
+    if sc & 0xFF00 == 0xE000 {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: (sc & 0xFF) as u16,
+                dwFlags: KEYBD_EVENT_FLAGS(flags.0),
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    if sent == 1 {
+        Ok(())
+    } else {
+        Err(anyhow!("Windows didn't take the key press"))
+    }
+}
+
+/// Press `keys` the way a game reads the keyboard: by scan code (the key's place on the
+/// keyboard), one after another, holding them all a moment before letting go in reverse. Many
+/// games only look at scan codes, and only check the keyboard once a frame.
+#[cfg(windows)]
+fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
+    let codes = codes(keys)?;
     let mut down: Vec<u16> = Vec::new();
     let mut result = Ok(());
     for &vk in &codes {
-        if let Err(e) = send(vk, false) {
+        if let Err(e) = send_scan(vk, false) {
             result = Err(e);
             break;
         }
@@ -607,7 +716,7 @@ fn game_chord(keys: &[Key]) -> anyhow::Result<()> {
     }
     std::thread::sleep(std::time::Duration::from_millis(50));
     for &vk in down.iter().rev() {
-        let _ = send(vk, true);
+        let _ = send_scan(vk, true);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     result
