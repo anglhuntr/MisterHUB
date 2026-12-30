@@ -532,10 +532,13 @@ const ACTIONS = [
   ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
-  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'],
+  ['seek', 'Seek in media'], ['timer', 'Timer'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
+  ['sound', 'Play a sound'], ['close', 'Close an app'],
   ['obs', 'OBS Studio'], ['home_assistant', 'Home Assistant'], ['midi', 'MIDI'],
   ['macro', 'Several steps'], ['by_app', 'Depends on the app'],
 ];
+/** What pressing a sound's key again does while it plays. */
+const SOUND_AGAIN = [['stop', 'Stops it'], ['restart', 'Starts it over'], ['overlap', 'Plays it on top']];
 /** What an OBS action can do. */
 const OBS_DO = [
   ['record', 'Start or stop recording'], ['stream', 'Start or stop streaming'], ['pause', 'Pause or resume recording'],
@@ -1126,6 +1129,18 @@ function letterTile(name, cls) {
   return h('span', { class: `letter-tile ${cls}`, style: { '--hue': String(hash) }, 'aria-hidden': 'true' }, raw([...s][0]?.toUpperCase() || '?'));
 }
 
+/** What a `sound` action plays: { file, folder, volume, again }. */
+const soundOf = (a) => (typeof a.sound === 'object' ? a.sound : { file: a.sound === 'stop' ? '' : a.sound });
+const IN_FRONT = 'app_in_front';
+/** What a `close` action closes: { app (undefined: the one in front), force }. */
+function closeOf(a) {
+  const c = typeof a.close === 'object' ? a.close : { app: a.close };
+  return { app: c.app === IN_FRONT ? undefined : c.app, force: !!c.force };
+}
+/** The app a key shows, as `close` and `running` name it: a program added by its path goes by
+ * its file's name. */
+const appName = (name) => (/^([a-z]:)?[\\/]/i.test(name) ? name.split(/[\\/]/).pop().replace(/\.[^.]+$/, '') : name);
+
 function describeAction(a) {
   if (!a) return 'Nothing';
   if (a.keys !== undefined) return a.keys || 'Shortcut';
@@ -1143,6 +1158,23 @@ function describeAction(a) {
   if (a.profile) return `Go to ${a.profile}`;
   if (a.page !== undefined) return a.page === 'next' ? 'Next page' : a.page === 'previous' ? 'Previous page' : `Page ${a.page}`;
   if (a.lights) return LIGHT_SWITCH_ACTIONS.find(([v]) => v === a.lights)?.[1] || 'Lights switch';
+  if (a.lighting) {
+    if (a.lighting === 'profile') return 'The profile’s lighting';
+    const l = a.lighting;
+    const effect = EFFECTS.find(([v]) => v === l.effect)?.[1];
+    return effect ? `Lighting: ${effect}` : l.color ? `Lighting: ${l.color}` : `Lighting ${l.brightness} %`;
+  }
+  if (a.sound !== undefined) {
+    if (a.sound === 'stop') return 'Stop sounds';
+    const { file, folder } = soundOf(a);
+    const name = (p) => p.split(/[\\/]/).filter(Boolean).pop();
+    return folder ? `A sound from ${name(folder)}` : file ? `Play ${name(file)}` : 'Play a sound';
+  }
+  if (a.close !== undefined) {
+    const { app, force } = closeOf(a);
+    if (!app) return force ? 'Force quit the app in front' : 'Close the app in front';
+    return force ? `Force quit ${app}` : `Close ${app}`;
+  }
   if (a.by_app) { const apps = Object.keys(a.by_app).filter((k) => k !== OTHER_APP); return apps.length ? `By app: ${apps.join(', ')}` : 'Depends on the app'; }
   if (a.macro) return a.macro.length === 1 ? '1 step' : `${a.macro.length} steps`;
   if (a.plugin) return pluginAction(a.plugin.action)?.action.name || 'A plugin action';
@@ -1246,6 +1278,9 @@ const LIBRARY = [
     { name: 'Microphone level', icon: 'mic', turn: { mic: 2 }, press: { mic: 'mute' } },
     { name: 'Next speakers', icon: 'speaker', label: 'Speakers', action: { output: 'next' } },
     { name: 'Next microphone', icon: 'headphones', label: 'Mic in', action: { input: 'next' } },
+    { name: 'Play a sound', icon: 'music', label: 'Sound', action: { sound: '' } },
+    { name: 'A random sound', icon: 'tabler:arrows-shuffle', label: 'Random', action: { sound: { folder: '' } } },
+    { name: 'Stop sounds', icon: 'stop', label: 'Quiet', action: { sound: 'stop' } },
   ]],
   ['Windows', [
     { name: 'Copy', icon: 'copy', action: { keys: 'ctrl+c' } },
@@ -1257,6 +1292,7 @@ const LIBRARY = [
     { name: 'Screenshot', icon: 'screenshot', label: 'Snip', action: { keys: 'win+shift+s' } },
     { name: 'Show desktop', icon: 'monitor', label: 'Desktop', action: { keys: 'win+d' } },
     { name: 'Switch apps', icon: 'window', label: 'Switch', action: { keys: 'alt+tab' } },
+    { name: 'Close the app in front', icon: 'close', label: 'Close', action: { close: IN_FRONT } },
     { name: 'File Explorer', icon: 'folder', label: 'Files', action: { keys: 'win+e' } },
     { name: 'Task Manager', icon: 'settings', label: 'Tasks', action: { keys: 'ctrl+shift+esc' } },
     { name: 'Lock the PC', icon: 'lock', label: 'Lock', action: { run: ['rundll32.exe', 'user32.dll,LockWorkStation'] } },
@@ -1294,6 +1330,10 @@ function libraryGroups() {
   groups.push(['Lights', [
     { name: 'Lights off / on', icon: 'tabler:bulb', label: 'Lights', action: { lights: 'toggle' } },
     { name: 'Lights on, dim, off', icon: 'tabler:sun-low', label: 'Lights', action: { lights: 'cycle' } },
+    { name: 'Red lights', icon: 'light', label: 'Red', color: '#7F1D1D', action: { lighting: { effect: 'static', color: '#FF0000' } } },
+    { name: 'Breathing lights', icon: 'light', label: 'Breathe', action: { lighting: { effect: 'breathing', color: '#1E88E5' } } },
+    { name: 'Rainbow lights', icon: 'light', label: 'Rainbow', action: { lighting: { effect: 'rainbow' } } },
+    { name: 'Back to the profile’s lighting', icon: 'undo', label: 'Lights', action: { lighting: 'profile' } },
   ]]);
   groups.push(['Pages', [
     { name: 'Next page', icon: 'forward', label: 'More', action: { page: 'next' } },
@@ -1470,7 +1510,12 @@ function applyAction(a, sel) {
         const label = a.label ?? a.name;
         if (label) k.label = label;
         if (a.icon) k.icon = a.icon;
-        if (a.appIcon) k.app_icon = a.appIcon;
+        if (a.appIcon) {
+          // A key for an app shows when it's open, and closes it when held.
+          k.app_icon = a.appIcon;
+          k.running = appName(a.appIcon);
+          k.hold = { close: k.running };
+        }
         if (a.looks) k.looks = clone(a.looks);
       }
       if (a.color) k.color = a.color;
@@ -2374,6 +2419,13 @@ function imageField({ label, value, set, what = 'image' }) {
       value ? h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': 'Remove', onclick: () => set(undefined) }, icon('x')) : null));
 }
 
+/** The programs with a window open now, to suggest. */
+function loadOpenApps() {
+  if (S.openApps) return;
+  S.openApps = [];
+  MH.call('windows').then((list) => { S.openApps = list || []; if (!busy()) renderPanel(); }).catch(() => {});
+}
+
 function actionType(a) {
   if (!a || typeof a !== 'object') return '';
   return [...ACTIONS, ['wait']].find(([t]) => t && a[t] !== undefined)?.[0] ?? '';
@@ -2390,6 +2442,9 @@ function defaultAction(t) {
     case 'profile': return { profile: S.doc.profiles.find((_, i) => i !== S.p)?.name ?? P().name };
     case 'page': return { page: 'next' };
     case 'lights': return { lights: 'toggle' };
+    case 'lighting': return { lighting: { effect: 'static', color: '#FF0000' } };
+    case 'sound': return { sound: '' };
+    case 'close': return { close: IN_FRONT };
     case 'macro': return { macro: [{ keys: '' }] };
     case 'app_volume': return { app_volume: 2 };
     case 'mic': return { mic: 'mute' };
@@ -2619,6 +2674,77 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       'aria-label': 'Lights switch', onchange: (e) => set({ lights: e.target.value }, true),
     }, LIGHT_SWITCH_ACTIONS.map(([v, l]) => h('option', { value: v, selected: a.lights === v }, l)))),
     hint('The switch over every profile’s lighting: profiles keep their colours and effects.'));
+  } else if (t === 'lighting') {
+    const back = a.lighting === 'profile';
+    const l = back ? {} : a.lighting;
+    const store = (patch, structural, tg) => {
+      const next = { ...l, ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      if (next.lights === 'all') delete next.lights;
+      // Something has to be set: a steady light, when all of it was cleared.
+      if (!next.effect && !next.color && next.brightness === undefined) next.effect = 'static';
+      set({ lighting: next }, structural, tg);
+    };
+    kids.push(h('div', { class: 'field' }, seg([['set', 'Set it'], ['profile', 'Back to the profile’s']], back ? 'profile' : 'set',
+      (v) => set(v === 'profile' ? { lighting: 'profile' } : defaultAction('lighting'), true))));
+    if (back) {
+      kids.push(hint('Takes off what other keys set, so the profile’s own lighting shows.'));
+    } else {
+      kids.push(field('Effect', h('select', {
+        'aria-label': 'Effect', onchange: (e) => store({ effect: e.target.value || undefined }, true),
+      }, [['', 'As it is'], ...EFFECTS].map(([v, label]) => h('option', { value: v, selected: v === (l.effect || '') }, label)))),
+      !l.effect || COLOR_EFFECTS.includes(l.effect) ? colorField({ label: 'Colour', value: l.color, tag, set: (v, s, tg) => store({ color: v }, s, tg) }) : null,
+      levelField({ label: 'Brightness', value: l.brightness, def: 100, tag, set: (v, s, tg) => store({ brightness: v }, s, tg) }),
+      field('Which LEDs', h('select', {
+        'aria-label': 'Which LEDs', onchange: (e) => store({ lights: e.target.value }, true),
+      }, LIGHTS.map(([v, label]) => h('option', { value: v, selected: v === (l.lights || 'all') }, label)))),
+      hint('Goes over the profile’s lighting. The same key again takes it off, and so does switching profiles.'));
+    }
+  } else if (t === 'sound') {
+    const stop = a.sound === 'stop';
+    const s = soundOf(a);
+    const random = s.folder !== undefined;
+    const what = random ? 'folder' : 'file';
+    const store = (patch, structural = true, tg = null) => {
+      const next = { ...s, ...patch };
+      if (next.volume === undefined || next.volume === 100) delete next.volume;
+      if (next.again === 'stop') delete next.again;
+      set({ sound: Object.keys(next).length === 1 && next.file !== undefined ? next.file : next }, structural, tg);
+    };
+    kids.push(h('div', { class: 'field' }, seg([['file', 'A sound'], ['folder', 'Random'], ['stop', 'Stop sounds']], stop ? 'stop' : what,
+      (v) => set({ sound: v === 'stop' ? 'stop' : v === 'folder' ? { folder: '' } : '' }, true))));
+    if (stop) {
+      kids.push(hint('Stops every sound MisterHUB is playing.'));
+    } else {
+      kids.push(h('div', { class: 'field' }, h('div', { class: 'row' },
+        h('div', { class: 'grow' }, h('input', {
+          type: 'text', value: s[what] || '', placeholder: random ? 'A folder of sounds' : 'A sound file', spellcheck: 'false',
+          'aria-label': random ? 'Folder' : 'Sound file',
+          oninput: (e) => store({ [what]: e.target.value.trim() }, false, tag),
+        })),
+        h('button', {
+          class: 'btn small', onclick: async () => {
+            const picked = await MH.call(random ? 'pickSoundFolder' : 'pickSound');
+            if (picked) store({ [what]: picked });
+          },
+        }, 'Browse…'))),
+      levelField({ label: 'Volume', value: s.volume, def: 100, tag: `${tag}:volume`, set: (v, st, tg) => store({ volume: v }, st, tg) }),
+      field('Pressed again while it plays', h('select', {
+        'aria-label': 'Pressed again while it plays', onchange: (e) => store({ again: e.target.value }),
+      }, SOUND_AGAIN.map(([v, label]) => h('option', { value: v, selected: v === (s.again || 'stop') }, label)))),
+      hint(random ? 'Plays one of the folder’s sounds, another one each time.' : 'MP3, WAV, M4A, AAC, WMA, FLAC, OGG or Opus.'));
+    }
+  } else if (t === 'close') {
+    const c = closeOf(a);
+    const store = (app, force, structural) => set({ close: force ? { app: app || IN_FRONT, force: true } : app || IN_FRONT }, structural, structural ? null : tag);
+    loadOpenApps();
+    kids.push(h('div', { class: 'field' }, h('input', {
+      type: 'text', value: c.app || '', placeholder: 'The app in front', spellcheck: 'false', 'aria-label': 'App', list: 'open-apps-close',
+      oninput: (e) => store(e.target.value.trim(), c.force, false),
+    }), h('datalist', { id: 'open-apps-close' }, (S.openApps || []).map((w) => h('option', { value: w.exe }, w.title)))),
+    h('div', { class: 'field' }, seg([['ask', 'Close'], ['force', 'Force quit']], c.force ? 'force' : 'ask', (v) => store(c.app, v === 'force', true))),
+    c.force ? hint('Ends the app at once. Anything unsaved in it is lost.', true)
+      : hint('Closes its windows as their close button does, so it can ask about unsaved work. Name a program (spotify) or leave it empty for the app in front.'));
   } else if (t === 'page') {
     const n = Math.max(pageCount(P()), typeof a.page === 'number' ? a.page : 0);
     kids.push(h('div', { class: 'field' }, h('select', {
@@ -3081,7 +3207,7 @@ function keyPanel(i) {
   const action = k.plugin ? plugin : section('When pressed', actionEditor({
     caption: null, tag: `key${i}:action`,
     get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => setOrDel(kk, 'action', a), s, t),
-  }));
+  }), live ? null : appKeyFields(k, edit));
   return [
     head, note, look, action,
     moreOptions([
@@ -3269,6 +3395,19 @@ function appIconField(k, edit) {
       h('button', { class: 'icon-btn', title: 'Don’t use the app’s icon', 'aria-label': 'Don’t use the app’s icon', onclick: () => edit((kk) => { delete kk.app_icon; }) }, icon('x'))));
 }
 
+/** For a key that shows an app: whether it marks the app as open, and closes it when held. */
+function appKeyFields(k, edit) {
+  const name = k.app_icon ? appName(k.app_icon) : k.running;
+  if (!name) return null;
+  const closes = k.hold?.close !== undefined;
+  const yes = [['yes', 'Yes'], ['no', 'No']];
+  return [
+    field('Dot while it’s open', seg(yes, k.running ? 'yes' : 'no', (v) => edit((kk) => setOrDel(kk, 'running', v === 'yes' ? name : undefined))),
+      hint('A green dot in the corner of the key, on the hub.')),
+    k.hold && !closes ? null : field('Hold to close it', seg(yes, closes ? 'yes' : 'no', (v) => edit((kk) => setOrDel(kk, 'hold', v === 'yes' ? { close: name } : undefined)))),
+  ];
+}
+
 /** What a key shows (icon, title or both) and where its title goes. */
 function layoutFields(k, edit) {
   if (!k.label && !k.icon && !k.app_icon) return null;
@@ -3408,7 +3547,7 @@ async function pickIcon(current) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks'];
+const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running'];
 
 /** A key as it can go on another key: without its place, and a plugin action gets an id of its own. */
 function keyCopy(k) {

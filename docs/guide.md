@@ -106,6 +106,23 @@ from a terminal, it prints its log there too.
   and holds them a moment, for games that ignore ordinary shortcuts. `{ seek = 10 }` jumps
   ten seconds on in what's playing (on a turn, back when turned back), where the player lets
   others seek.
+- Closing apps: `{ close = "spotify" }` closes an app's windows as their close button does, so
+  it can ask about unsaved work; `{ close = "app_in_front" }` closes the window in front. An app
+  goes by its program's name or the name the Start menu gives it. `{ close = { app = "spotify",
+  force = true } }` ends it at once, unsaved work and all.
+- Sounds: `{ sound = "sounds/ding.mp3" }` plays a file (from the config's folder, or a full
+  path), and `{ sound = { folder = "sounds", volume = 50 } }` a random one from a folder, another
+  each time. Pressed again while it plays, it stops; `again = "restart"` starts it over and
+  `"overlap"` plays it on top. `{ sound = "stop" }` stops them all. MP3, WAV, M4A, AAC, WMA,
+  FLAC, OGG and Opus; on Linux it needs PipeWire's `pw-play`, mpv or ffmpeg. Sound files don't
+  go along when a profile is exported.
+- Lighting from a key: `{ lighting = { effect = "breathing", color = "#FF0000" } }`, with a
+  `brightness` and the `lights` it's for (`all`, `base`, `knobs`, `sliders`) if wanted, goes over
+  the profile's lighting. The same again takes it off, and so do `{ lighting = "profile" }` and
+  switching profiles.
+- A key with `running = "Spotify"` has a green dot in its corner while that app has a window
+  open. Keys dragged from Settings' **Apps** list have it, and close the app when held; both can
+  be turned off under the key's action.
 - OBS Studio (28 or later, with Tools › WebSocket Server Settings › Enable WebSocket server):
   `{ obs = "record" }` starts or stops recording; also `"stream"`, `"pause"` (the recording),
   `"replay"` (saves the replay buffer) and `"virtualcam"`; `{ obs = { scene = "Gaming" } }`

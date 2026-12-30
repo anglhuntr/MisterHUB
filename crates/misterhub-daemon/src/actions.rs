@@ -33,6 +33,8 @@ pub enum Effect {
     Page(crate::config::PageTo),
     /// Flip the lights switch.
     Lights(crate::config::SwitchTo),
+    /// Light the LEDs another way.
+    Lighting(crate::config::SetLighting),
 }
 
 pub struct Runner {
@@ -42,10 +44,12 @@ pub struct Runner {
     obs: Option<String>,
     /// Home Assistant's address, from `[home_assistant]`.
     home_assistant: Option<String>,
+    /// The config's folder, which sound files are given from.
+    folder: std::path::PathBuf,
 }
 
 impl Runner {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(folder: &std::path::Path) -> anyhow::Result<Self> {
         let enigo =
             Enigo::new(&Settings::default()).map_err(|e| anyhow!("input injection: {e}"))?;
         let volume = match Volume::new() {
@@ -60,6 +64,7 @@ impl Runner {
             volume,
             obs: None,
             home_assistant: None,
+            folder: folder.to_owned(),
         })
     }
 
@@ -269,6 +274,18 @@ impl Runner {
                 self.obs.as_deref().unwrap_or(crate::obs::DEFAULT_ADDRESS),
                 what,
             ),
+            Action::Close(c) => {
+                let app = c.app().map(crate::apps::named);
+                let closed = foreground::close(app.as_ref(), c.force())?;
+                if closed == 0 {
+                    log!(
+                        "close {}: it isn't open",
+                        c.app().unwrap_or("the app in front")
+                    );
+                }
+            }
+            Action::Sound(s) => crate::sound::act(s, &self.folder),
+            Action::Lighting(l) => return Ok(Effect::Lighting(*l)),
             // The service switches toggle keys and runs the timer itself.
             Action::Toggle(_) | Action::Timer(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),

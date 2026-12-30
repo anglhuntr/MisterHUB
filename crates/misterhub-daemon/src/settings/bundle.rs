@@ -110,6 +110,11 @@ pub fn export(profiles: &[Json], config_dir: &Path, dest: &Path) -> anyhow::Resu
                 notes.push(line);
             }
         }
+        let sounds =
+            "Sound files aren\u{2019}t in the file: on the other PC, choose them again".to_owned();
+        if plays_files(p) && !notes.contains(&sounds) {
+            notes.push(sounds);
+        }
         let tabler = "Some keys use Tabler icons: on the other PC, get them in Settings \
                       (a key\u{2019}s Icon \u{203a} Choose)"
             .to_owned();
@@ -129,6 +134,16 @@ pub fn export(profiles: &[Json], config_dir: &Path, dest: &Path) -> anyhow::Resu
     )?;
     zip.finish()?;
     Ok(notes)
+}
+
+fn plays_files(v: &Json) -> bool {
+    match v {
+        Json::Object(m) => m
+            .iter()
+            .any(|(k, x)| (k == "sound" && x.as_str() != Some("stop")) || plays_files(x)),
+        Json::Array(a) => a.iter().any(plays_files),
+        _ => false,
+    }
 }
 
 fn uses_tabler(v: &Json) -> bool {

@@ -23,8 +23,8 @@ use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::config::{
     Action, Color, Config, FaderNo, Follow, ImageFit, KeyDisplay, KnobPos, LedEffect, LedModule,
-    Level, Light, LightSwitch, Live, Orientation, Profile, SaverShow, Screen, Screensaver,
-    WheelSide, When,
+    Level, Light, LightSwitch, LightingOver, Live, Orientation, Profile, SaverShow, Screen,
+    Screensaver, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -545,6 +545,9 @@ pub struct Service {
     toggled: std::collections::HashSet<(String, u8)>,
     /// For each key of the active profile, which of its `looks` holds now.
     looks: [Option<usize>; 15],
+    /// The keys of the active profile whose app is open, and when that was last looked at.
+    open: [bool; 15],
+    open_checked: Instant,
     /// The `timer` action's countdown.
     countdown: Countdown,
     /// When the hub was last touched, for the screensaver.
@@ -553,6 +556,8 @@ pub struct Service {
     saver: Option<String>,
     /// The lights switch over every profile's lighting.
     lights: LightSwitch,
+    /// Lighting set from a key, until the profile changes.
+    lighting: LightingOver,
     mods: Vec<Attached>,
 }
 
@@ -573,7 +578,7 @@ impl Service {
         let renderer = renderer_for(&cfg, &config_path)?;
         let active = cfg.start_profile();
         let deck = Deck::new(&config_path);
-        let mut runner = Runner::new()?;
+        let mut runner = Runner::new(config_path.parent().unwrap_or(Path::new(".")))?;
         runner.connect(&cfg);
         Ok(Self {
             deck,
@@ -608,10 +613,13 @@ impl Service {
             screen_level: None,
             toggled: Default::default(),
             looks: [None; 15],
+            open: [false; 15],
+            open_checked: Instant::now(),
             countdown: Countdown::default(),
             touched: Instant::now(),
             saver: None,
             lights: crate::state::lights(),
+            lighting: LightingOver::default(),
             mods: Vec::new(),
         })
     }
@@ -1088,7 +1096,7 @@ impl Service {
     /// the module goes back to how the service found it.
     fn setup_lights(&self, a: &mut Attached, module: LedModule) -> anyhow::Result<()> {
         let p = self.profile();
-        let mut light = self.cfg.light(p, module);
+        let mut light = self.light(module);
         let mut knob_colors: Vec<(u8, Color)> = match module {
             LedModule::Knobs => p
                 .knobs
@@ -1102,6 +1110,14 @@ impl Service {
                 .collect(),
             _ => Vec::new(),
         };
+        // Set from a key, one colour or effect is for the whole module.
+        if self
+            .lighting
+            .get(module)
+            .is_some_and(|l| l.effect.is_some())
+        {
+            knob_colors.clear();
+        }
         // The lights switch, over whatever the profile says.
         match self.lights {
             LightSwitch::On => {}
@@ -1159,6 +1175,12 @@ impl Service {
         }
         a.drawn.leds = Some(wanted);
         Ok(())
+    }
+
+    /// The lighting for `module` now: what a key set, over the profile's.
+    fn light(&self, module: LedModule) -> Light {
+        let own = self.cfg.light(self.profile(), module);
+        self.lighting.get(module).map_or(own, |l| l.or(own))
     }
 
     fn current_volume(&self) -> Option<(u8, bool)> {
@@ -1355,11 +1377,15 @@ impl Service {
             self.send_key(a, key, &DynamicImage::ImageRgb8(face))?;
             return Ok(());
         }
-        let (toggled, look) = (self.is_toggled(key), self.looks[key as usize]);
+        let state = KeyState {
+            toggled: self.is_toggled(key),
+            look: self.looks[key as usize],
+            open: self.open[key as usize],
+        };
         let scene = a.keys_anim.as_ref().and_then(|ka| ka.scene.clone());
         if let Some(tiles) = scene {
-            let faces = if on_scene(p, key, toggled, look) {
-                Some(self.scene_faces(&tiles, p, key, toggled, look)?)
+            let faces = if on_scene(p, key, state) {
+                Some(self.scene_faces(&tiles, p, key, state)?)
             } else {
                 None
             };
@@ -1377,7 +1403,7 @@ impl Service {
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false, Some(key))),
             None => {
-                let frames = key_frames(&self.renderer, p, key, toggled, look, None)?;
+                let frames = key_frames(&self.renderer, p, key, state, None)?;
                 self.show_frames(a, AnimAt::Key(key), frames)
             }
         }
@@ -1929,13 +1955,12 @@ impl Service {
         tiles: &SceneTiles,
         p: &Profile,
         key: u8,
-        toggled: bool,
-        look: Option<usize>,
+        state: KeyState,
     ) -> anyhow::Result<Vec<Vec<u8>>> {
         // Only what the threads need: the service itself stays on this one.
         let (renderer, orientation) = (&self.renderer, self.cfg.orientation);
         let one = |tile: &DynamicImage| -> anyhow::Result<Vec<u8>> {
-            let mut f = key_frames(renderer, p, key, toggled, look, Some(tile))?;
+            let mut f = key_frames(renderer, p, key, state, Some(tile))?;
             jpeg_for(orientation, &f.swap_remove(0).0, imaging::KEY)
         };
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -2147,6 +2172,45 @@ impl Service {
         for (key, look) in self.looks_now(&mut Default::default()) {
             self.looks[key as usize] = look;
         }
+        self.open = [false; 15];
+        for key in self.open_now() {
+            self.open[key as usize] = true;
+        }
+    }
+
+    /// The keys of the active profile whose app is open.
+    fn open_now(&self) -> Vec<u8> {
+        let (keys, apps): (Vec<u8>, Vec<_>) = self
+            .profile()
+            .keys
+            .iter()
+            .filter(|k| k.key < 15)
+            .filter_map(|k| Some((k.key, crate::apps::named(k.running.as_deref()?))))
+            .unzip();
+        if keys.is_empty() {
+            return keys;
+        }
+        let open = foreground::open(&apps.iter().collect::<Vec<_>>());
+        keys.into_iter()
+            .zip(open)
+            .filter_map(|(k, o)| o.then_some(k))
+            .collect()
+    }
+
+    /// Mark the keys whose app was opened or closed since, looking about once a second.
+    fn refresh_open(&mut self) {
+        if self.asleep || self.open_checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.open_checked = Instant::now();
+        let now = self.open_now();
+        for key in 0..15u8 {
+            let open = now.contains(&key);
+            if open != self.open[key as usize] {
+                self.open[key as usize] = open;
+                self.redraw_key(key);
+            }
+        }
     }
 
     fn refresh_status(&mut self) {
@@ -2193,11 +2257,7 @@ impl Service {
                             .volume()
                             .and_then(|v| v.mic_get().ok())
                             .map_or(0, |(l, muted)| if muted { 0 } else { l }),
-                        None => self
-                            .cfg
-                            .light(self.profile(), module)
-                            .brightness
-                            .unwrap_or(100),
+                        None => self.light(module).brightness.unwrap_or(100),
                     },
                 });
             let look = look.map(|l| StatusLook {
@@ -2242,6 +2302,7 @@ impl Service {
             log!("timer: time's up");
         }
         self.refresh_status();
+        self.refresh_open();
         let (keys, dial) = self.live_shown();
         if (keys.is_empty() && dial.is_none()) || self.saver.is_some() {
             return;
@@ -2453,6 +2514,10 @@ impl Service {
             Effect::VolumeChanged => self.refresh_live(false),
             Effect::SwitchProfile(name) => self.switch_profile(&name),
             Effect::Lights(to) => self.set_lights(to.from(self.lights)),
+            Effect::Lighting(l) => {
+                self.lighting.press(&l);
+                self.relight();
+            }
             Effect::Page(to) => {
                 let p = self.profile();
                 self.show_page(to.from(p.page, p.page_count()));
@@ -2581,6 +2646,8 @@ impl Service {
             return;
         }
         self.active = i;
+        // It has its own lighting.
+        self.lighting = LightingOver::default();
         // A profile comes in on its first page.
         self.cfg.profiles[i].show_page(0);
         self.gestures.reset();
@@ -2607,6 +2674,11 @@ impl Service {
         if let Some(w) = &self.watchers {
             w.lights(s);
         }
+        self.relight();
+    }
+
+    /// Light the LED modules afresh.
+    fn relight(&mut self) {
         let mut mods = std::mem::take(&mut self.mods);
         for a in mods
             .iter_mut()
@@ -2889,11 +2961,22 @@ fn jpeg_for(o: Orientation, img: &DynamicImage, (w, h): (u32, u32)) -> anyhow::R
 
 /// Whether `key` shows the key scene behind it: it has no picture, colour, live reading or
 /// plugin of its own.
-fn on_scene(p: &Profile, key: u8, toggled: bool, look: Option<usize>) -> bool {
+fn on_scene(p: &Profile, key: u8, state: KeyState) -> bool {
     p.key(key).is_none_or(|b| {
-        let now = b.look_now(toggled, look);
+        let now = b.look_now(state.toggled, state.look);
         b.plugin.is_none() && b.show.is_none() && now.image.is_none() && now.color.is_none()
     })
+}
+
+/// What changes how a key looks from moment to moment.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KeyState {
+    /// A toggle key in its second state.
+    toggled: bool,
+    /// Which of the key's looks holds.
+    look: Option<usize>,
+    /// The app it watches is open.
+    open: bool,
 }
 
 /// `backdrop`, when given, is the key's part of the key scene, drawn behind the icon and label
@@ -2902,12 +2985,13 @@ pub fn key_frames(
     renderer: &Renderer,
     p: &Profile,
     key: u8,
-    toggled: bool,
-    look: Option<usize>,
+    state: KeyState,
     backdrop: Option<&DynamicImage>,
 ) -> anyhow::Result<Vec<(DynamicImage, Duration)>> {
     let b = p.key(key);
-    let now = b.map(|b| b.look_now(toggled, look)).unwrap_or_default();
+    let now = b
+        .map(|b| b.look_now(state.toggled, state.look))
+        .unwrap_or_default();
     let (bg, fg) = key_colors(p, key);
     let (bg, fg) = (now.color.unwrap_or(bg), now.text_color.unwrap_or(fg));
     let still = |img: RgbImage| Ok(vec![(DynamicImage::ImageRgb8(img), Duration::ZERO)]);
@@ -2954,6 +3038,7 @@ pub fn key_frames(
                 label: now.label.filter(|_| display != Some(KeyDisplay::Icon)),
                 position: b.and_then(|b| b.label_position),
                 size: b.and_then(|b| b.label_size),
+                dot: state.open,
             },
         ))
     };
@@ -3164,7 +3249,7 @@ pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<(
             image::Rgb([90, 90, 90]),
         );
         for key in 0..15u8 {
-            let face = key_frames(&renderer, p, key, false, None, None)?
+            let face = key_frames(&renderer, p, key, KeyState::default(), None)?
                 .swap_remove(0)
                 .0
                 .to_rgb8();

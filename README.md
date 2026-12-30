@@ -1,7 +1,7 @@
 # MisterHUB
 
-Open-source software for the **Cooler Master MasterHUB** modular control hub, whose own app
-is no longer maintained. Native Rust, one small exe, no account, no telemetry.
+Open-source software for the **Cooler Master MasterHUB** modular control hub: an alternative
+to Cooler Master's own app. Native Rust, one small exe, no account, no telemetry.
 
 Not affiliated with or endorsed by Cooler Master. It's an independent implementation written
 from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or assets.
@@ -17,8 +17,10 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   the dial, then pick a title, icon and colour. The picture of the hub matches how your modules
   sit on the base.
 - **Actions:** shortcuts, typed text, media keys, volume (master, per app, mic), audio devices,
-  monitor brightness, programs and websites, macros, game hotkeys, timers, profile switches.
-  Keys can also act on a hold or a double press, or toggle between two states.
+  monitor brightness, programs and websites, closing apps, sounds (a soundboard, with a random
+  one from a folder), macros, game hotkeys, timers, lighting, profile switches.
+  Keys can also act on a hold or a double press, or toggle between two states. A key for an app
+  shows when it's open.
 - **Key looks:** icons, colours, label size and place, GIFs, and looks that change with a
   condition (muted, recording, a timer running).
 - **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, temperatures,

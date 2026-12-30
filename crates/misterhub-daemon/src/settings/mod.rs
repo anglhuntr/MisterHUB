@@ -442,6 +442,8 @@ impl State {
             "pickImage" => Ok(self.pick(window, "Choose an image", &["png", "jpg", "jpeg", "gif"])),
             "pickFont" => Ok(self.pick(window, "Choose a font", &["ttf", "otf", "ttc"])),
             "pickProgram" => Ok(self.pick_program(window)),
+            "pickSound" => Ok(self.pick(window, "Choose a sound", crate::sound::TYPES)),
+            "pickSoundFolder" => Ok(self.pick_folder(window, "Choose a folder of sounds")),
             "importProfiles" => self.import_profiles(window, args),
             "showOnHub" => Ok(json!(live::request(
                 &json!({ "t": "show", "profile": args["profile"], "page": args["page"] })
@@ -647,6 +649,14 @@ impl State {
         Json::Array(out)
     }
 
+    fn pick_folder(&self, window: &Window, title: &str) -> Json {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .set_parent(window)
+            .pick_folder()
+            .map_or(Json::Null, |p| Json::String(p.display().to_string()))
+    }
+
     fn pick(&self, window: &Window, title: &str, exts: &[&str]) -> Json {
         let dir = self.config_dir();
         let picked = rfd::FileDialog::new()
@@ -708,10 +718,12 @@ impl State {
                     );
                     all.profiles.extend(got.profiles);
                     all.notes.extend(got.notes);
+                    all.ids.extend(got.ids);
                 }
                 Err(e) => all.notes.push(format!("{name}: {e:#}")),
             }
         }
+        crate::streamdeck::link(&mut all);
         log!("settings: imported {} profiles", all.profiles.len());
         Ok(imported_json(all))
     }

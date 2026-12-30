@@ -1,16 +1,19 @@
 //! Which app is in front: its exe and window title, for profiles that follow the app.
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
+use anyhow::Context;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    TerminateProcess,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, SW_MINIMIZE, SW_RESTORE,
-    SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+    IsIconic, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SW_MINIMIZE,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -49,6 +52,12 @@ impl Window {
         self.pid == std::process::id()
             || CLASSES.contains(&self.class.as_str())
             || EXES.contains(&self.exe.to_ascii_lowercase().as_str())
+    }
+
+    /// The desktop itself, which File Explorer draws: asking it to close would bring up
+    /// Windows' shut-down window.
+    fn is_desktop(&self) -> bool {
+        matches!(self.class.as_str(), "Progman" | "WorkerW")
     }
 }
 
@@ -122,6 +131,104 @@ pub fn borrow(rule: &crate::config::AppRule) -> Option<Borrowed> {
         }
         .give_back();
         None
+    }
+}
+
+/// Close an app: the window in front (`None`), or every window of the one named. It's asked to,
+/// as its close button does, so it can offer to save first; with `force` it's ended there and
+/// then. How many windows that was.
+pub fn close(app: Option<&crate::apps::Named>, force: bool) -> anyhow::Result<usize> {
+    let windows: Vec<(HWND, Window)> = match app {
+        None => {
+            let h = unsafe { GetForegroundWindow() };
+            if h.is_invalid() {
+                Vec::new()
+            } else {
+                vec![(h, describe(h))]
+            }
+        }
+        Some(app) => app_windows()
+            .into_iter()
+            .filter(|(_, w)| app.owns(w, |w| app_id(w.pid)))
+            .collect(),
+    };
+    let mut closed = 0;
+    let mut trouble = None;
+    let mut ended = Vec::new();
+    for (h, w) in windows {
+        if w.is_passing() || w.is_desktop() {
+            continue;
+        }
+        // Ending File Explorer would take the taskbar with it, and a frame isn't the app's own.
+        let shared = ["explorer.exe", "applicationframehost.exe"]
+            .iter()
+            .any(|e| w.exe.eq_ignore_ascii_case(e));
+        let done = if force && !shared && w.pid != 0 {
+            if ended.contains(&w.pid) {
+                continue;
+            }
+            ended.push(w.pid);
+            end(w.pid)
+        } else {
+            unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+        };
+        match done {
+            Ok(()) => closed += 1,
+            Err(e) => trouble = Some((w.exe, e)),
+        }
+    }
+    match trouble {
+        Some((exe, e)) if closed == 0 => {
+            Err(e).with_context(|| format!("Windows didn't let MisterHUB close {exe}"))
+        }
+        _ => Ok(closed),
+    }
+}
+
+fn end(pid: u32) -> windows::core::Result<()> {
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, false, pid)?;
+        let done = TerminateProcess(h, 1);
+        let _ = CloseHandle(h);
+        done
+    }
+}
+
+/// Which of `apps` have a window open.
+pub fn open(apps: &[&crate::apps::Named]) -> Vec<bool> {
+    let windows = app_windows();
+    apps.iter()
+        .map(|a| {
+            windows
+                .iter()
+                .any(|(_, w)| !w.is_desktop() && a.owns(w, |w| app_id(w.pid)))
+        })
+        .collect()
+}
+
+fn app_windows() -> Vec<(HWND, Window)> {
+    let mut found: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut found as *mut Vec<HWND> as isize));
+    }
+    found
+        .into_iter()
+        .filter(|&h| is_app_window(h))
+        .map(|h| (h, describe(h)))
+        .filter(|(_, w)| !w.is_passing())
+        .collect()
+}
+
+/// The Start menu id of process `pid`'s app, for Store apps.
+fn app_id(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let r = GetApplicationUserModelId(h, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(h);
+        // The length counts the NUL at the end.
+        (r.is_ok() && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]))
     }
 }
 
@@ -332,5 +439,44 @@ mod tests {
         let opened = exe_by_opening(me).unwrap();
         assert_eq!(exe_from_list(me).unwrap(), opened);
         assert!(exe_from_list(0).is_none());
+    }
+
+    /// Closes a window of its own making, when asked for (`MISTERHUB_CLOSE=1`).
+    #[test]
+    fn a_real_window_closes() {
+        if std::env::var_os("MISTERHUB_CLOSE").is_none() {
+            return;
+        }
+        for force in [false, true] {
+            let title = format!("MisterHUB close test {} {force}", std::process::id());
+            // Asked to close, it leaves with 7; ended, it can't.
+            let script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $f = New-Object Windows.Forms.Form; $f.Text = '{title}'; \
+                 [void]$f.ShowDialog(); exit 7"
+            );
+            let mut child = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", &script])
+                .spawn()
+                .unwrap();
+            let app = crate::apps::named(&format!("powershell: {title}"));
+            let wait = |what: &mut dyn FnMut() -> bool| {
+                let from = std::time::Instant::now();
+                while !what() {
+                    assert!(from.elapsed().as_secs() < 20, "waited too long");
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            };
+            wait(&mut || open(&[&app]) == [true]);
+            assert_eq!(close(Some(&app), force).unwrap(), 1);
+            let mut code = None;
+            wait(&mut || {
+                code = child.try_wait().unwrap().and_then(|s| s.code());
+                code.is_some()
+            });
+            assert_eq!(code, Some(if force { 1 } else { 7 }));
+            assert_eq!(open(&[&app]), [false]);
+            assert_eq!(close(Some(&app), force).unwrap(), 0);
+        }
     }
 }

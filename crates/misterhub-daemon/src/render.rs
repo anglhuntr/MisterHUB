@@ -99,6 +99,8 @@ pub struct Face<'a> {
     pub position: Option<LabelPosition>,
     /// The label's size in pixels, smaller only when it wouldn't fit.
     pub size: Option<u8>,
+    /// A green dot in the corner: the key's app is open.
+    pub dot: bool,
 }
 
 /// What draws a key's icon.
@@ -128,6 +130,7 @@ impl Face<'_> {
             label: None,
             position: None,
             size: None,
+            dot: false,
         }
     }
 }
@@ -382,6 +385,9 @@ impl Renderer {
             };
             darken(&mut img, y0 as u32, y1 as u32);
             self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, f.fg);
+        }
+        if f.dot {
+            draw_dot(&mut img);
         }
         img
     }
@@ -769,6 +775,29 @@ fn darken(img: &mut RgbImage, y0: u32, y1: u32) {
 }
 
 /// Draw `ch` from `font` centred on `centre`, its larger side `size` pixels, in `color`.
+/// A green dot in the top right corner, ringed in black so it shows on any picture.
+fn draw_dot(img: &mut RgbImage) {
+    const GREEN: [f32; 3] = [52.0, 211.0, 96.0];
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let r = w.min(h) * 0.075;
+    let ring = r * 1.45;
+    let (cx, cy) = (w - ring - 2.0, ring + 2.0);
+    let edge = (ring * 2.0 + 4.0) as u32;
+    for y in 0..edge.min(img.height()) {
+        for x in img.width().saturating_sub(edge)..img.width() {
+            let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+            // How much of the pixel is inside: a soft edge one pixel wide.
+            let outer = (ring - d + 0.5).clamp(0.0, 1.0);
+            let inner = (r - d + 0.5).clamp(0.0, 1.0);
+            let px = img.get_pixel_mut(x, y);
+            for (c, green) in px.0.iter_mut().zip(GREEN) {
+                let under = f32::from(*c) * (1.0 - outer);
+                *c = (under * (1.0 - inner) + green * inner).round() as u8;
+            }
+        }
+    }
+}
+
 fn draw_icon(
     img: &mut RgbImage,
     font: &FontVec,
@@ -901,6 +930,35 @@ mod tests {
             for y in [0, 71] {
                 assert_eq!(face.get_pixel(x, y).0, [0, 0, 0]);
                 assert_eq!(face.get_pixel(y, x).0, [0, 0, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_open_dot_is_a_ringed_green_corner() {
+        let Some(r) = renderer() else { return };
+        let white = Color([255, 255, 255]);
+        let key = |dot| {
+            r.face(
+                (72, 72),
+                &Face {
+                    dot,
+                    ..Face::plain(white, white)
+                },
+            )
+        };
+        let (with, without) = (key(true), key(false));
+        if let Some(to) = std::env::var_os("MISTERHUB_DOT") {
+            with.save(to).unwrap();
+        }
+        let green = |p: &Rgb<u8>| p.0[1] > 180 && p.0[0] < 100;
+        let dark = |p: &Rgb<u8>| p.0.iter().all(|&c| c < 60);
+        assert!(with.pixels().filter(|p| green(p)).count() > 60);
+        assert!(with.pixels().filter(|p| dark(p)).count() > 30);
+        // Only that corner changes, and not its outermost pixels.
+        for (x, y, p) in with.enumerate_pixels() {
+            if x < 50 || y > 21 || x == 71 || y == 0 {
+                assert_eq!(p, without.get_pixel(x, y), "{x},{y}");
             }
         }
     }

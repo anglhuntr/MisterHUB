@@ -29,11 +29,16 @@ pub struct Imported {
     pub profiles: Vec<Json>,
     /// What couldn't be brought over, one line each.
     pub notes: Vec<String>,
+    /// What the app they came from calls each profile, and its name here: for keys that switch
+    /// between profiles brought over one at a time.
+    pub ids: Vec<(String, String)>,
 }
 
 /// One MasterHUB profile document, with the name it should get here.
 struct Source {
     name: String,
+    /// MasterHUB's number for it, where it has one.
+    id: Option<u64>,
     doc: Json,
 }
 
@@ -80,7 +85,8 @@ pub fn from_mhz(path: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Res
             .unwrap_or(stem)
             .trim()
             .to_owned();
-        sources.push(Source { name, doc });
+        let id = doc["id"].as_u64().or(doc["profileId"].as_u64());
+        sources.push(Source { name, id, doc });
     }
     if sources.is_empty() {
         bail!("there are no MasterHUB profiles in {}", path.display());
@@ -121,7 +127,11 @@ pub fn from_app(dir: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resu
             .unwrap_or("MasterHUB")
             .trim()
             .to_owned();
-        sources.push(Source { name, doc });
+        sources.push(Source {
+            name,
+            id: Some(id),
+            doc,
+        });
     }
     if sources.is_empty() {
         bail!("MasterHUB has no profiles on this PC");
@@ -132,15 +142,25 @@ pub fn from_app(dir: &Path, config_dir: &Path, taken: &[String]) -> anyhow::Resu
 fn convert_all(sources: Vec<Source>, config_dir: &Path, taken: &[String]) -> Imported {
     let mut names: HashSet<String> = taken.iter().map(|s| s.to_lowercase()).collect();
     let mut out = Imported::default();
-    for s in sources {
+    // Named first, so a key that switches to any of them can say so.
+    let switches: Vec<Switch> = sources
+        .iter()
+        .map(|s| Switch {
+            was: s.name.clone(),
+            id: s.id,
+            name: unique(&mut names, &s.name),
+        })
+        .collect();
+    for (s, to) in sources.iter().zip(&switches) {
         let mut conv = Converter {
             config_dir,
             names: &mut names,
+            switches: &switches,
             notes: Vec::new(),
             images: None,
             base: String::new(),
         };
-        let profiles = conv.profile(&s.name, &s.doc);
+        let profiles = conv.profile(&to.name, &s.doc);
         out.notes
             .extend(conv.notes.into_iter().map(|n| format!("{}: {n}", s.name)));
         out.profiles.extend(profiles);
@@ -148,8 +168,33 @@ fn convert_all(sources: Vec<Source>, config_dir: &Path, taken: &[String]) -> Imp
     out
 }
 
+/// A profile a key can switch to: its name and number in MasterHUB, and its name here.
+struct Switch {
+    was: String,
+    id: Option<u64>,
+    name: String,
+}
+
+/// `want`, or `want 2` and so on where that's taken, which it then is.
+fn unique(names: &mut HashSet<String>, want: &str) -> String {
+    let want = if want.trim().is_empty() {
+        "MasterHUB"
+    } else {
+        want.trim()
+    };
+    let mut name = want.to_owned();
+    let mut n = 2;
+    while names.contains(&name.to_lowercase()) {
+        name = format!("{want} {n}");
+        n += 1;
+    }
+    names.insert(name.to_lowercase());
+    name
+}
+
 struct Converter<'a> {
     config_dir: &'a Path,
+    switches: &'a [Switch],
     /// Profile names in use (lowercase), so new ones don't clash.
     names: &'a mut HashSet<String>,
     notes: Vec<String>,
@@ -184,25 +229,10 @@ struct Page<'j> {
 }
 
 impl Converter<'_> {
-    fn unique(&mut self, want: &str) -> String {
-        let want = if want.trim().is_empty() {
-            "MasterHUB"
-        } else {
-            want.trim()
-        };
-        let mut name = want.to_owned();
-        let mut n = 2;
-        while self.names.contains(&name.to_lowercase()) {
-            name = format!("{want} {n}");
-            n += 1;
-        }
-        self.names.insert(name.to_lowercase());
-        name
-    }
-
-    /// The profile(s) for one MasterHUB profile: one with its keypad pages, and one per folder.
+    /// The profile(s) for one MasterHUB profile, `name` here: one with its keypad pages, and one
+    /// per folder.
     fn profile(&mut self, name: &str, doc: &Json) -> Vec<Json> {
-        let main = self.unique(name);
+        let main = name.to_owned();
         self.base = main.clone();
         let shared = self.shared(doc);
         let pages: Vec<&[Json]> = first_module(doc, "keypad")
@@ -331,9 +361,7 @@ impl Converter<'_> {
                     .any(|v| v["btnFunc"].as_str().is_some_and(|f| !f.is_empty()))
             })
         }) {
-            self.note(
-                "the sliders' settings weren't brought over (MisterHUB doesn't set sliders yet)",
-            );
+            self.note("the sliders' settings weren't brought over: set them up again in MisterHUB");
         }
         if let Some(l) = lighting(&doc["deviceLightingEffect"]) {
             p.insert("lighting".into(), l);
@@ -459,7 +487,7 @@ impl Converter<'_> {
                     } else {
                         title.to_owned()
                     };
-                    let name = self.unique(&format!("{} · {label}", page.name));
+                    let name = unique(self.names, &format!("{} · {label}", page.name));
                     folders.push(Page {
                         name: name.clone(),
                         keys: inside,
@@ -543,12 +571,7 @@ impl Converter<'_> {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 match (k["actionAppMode"].as_str(), path) {
-                    (Some("Close"), Some(_)) => {
-                        self.note(&format!(
-                            "{what} closes an app, which MisterHUB doesn't do yet"
-                        ));
-                        None
-                    }
+                    (Some("Close"), Some(p)) => program_name(p).map(|app| json!({ "close": app })),
                     (_, Some(p)) if p.to_lowercase().ends_with(".exe") => Some(json!({ "run": p })),
                     (_, Some(p)) => Some(json!({ "run": ["explorer.exe", p] })),
                     (_, None) => None,
@@ -576,12 +599,11 @@ impl Converter<'_> {
                 Some("volume-off") => "mute",
                 _ => "volume_up",
             } })),
-            "play-pause" if k["appFilePath"].as_str().is_some_and(|p| !p.is_empty()) => {
-                self.note(&format!(
-                    "{what} plays a sound file, which MisterHUB doesn't do yet"
-                ));
-                return None;
+            "play-pause" if !blank("appFilePath") => {
+                Some(json!({ "sound": k["appFilePath"].as_str().unwrap_or("").trim() }))
             }
+            f if f.starts_with("profile") => self.switch(k),
+            f if f.starts_with("lighting") => set_lighting(k),
             "play-pause" => Some(json!({ "media": "play_pause" })),
             "scroll-up-down" => Some(
                 json!({ "scroll": if k["dropdownOption"].as_i64() == Some(0) { -3 } else { 3 } }),
@@ -592,6 +614,35 @@ impl Converter<'_> {
             self.left_out(what, k);
         }
         a
+    }
+
+    /// A key that switches profile. How MasterHUB writes which one isn't documented, so any of
+    /// the key's fields about a profile will do, by the profile's name or number.
+    fn switch(&self, k: &Json) -> Option<Json> {
+        let said = k
+            .as_object()?
+            .iter()
+            .filter(|(f, _)| f.to_lowercase().contains("profile"))
+            .flat_map(|(_, v)| match v {
+                Json::Object(m) => ["id", "value", "label", "name", "profileName"]
+                    .iter()
+                    .filter_map(|f| m.get(*f))
+                    .collect(),
+                v => vec![v],
+            });
+        for v in said {
+            let to = self.switches.iter().find(|s| match v {
+                Json::Number(n) => s.id.is_some() && n.as_u64() == s.id,
+                Json::String(t) => {
+                    t.trim() == s.was || s.id.is_some_and(|id| t.trim() == id.to_string())
+                }
+                _ => false,
+            });
+            if let Some(s) = to {
+                return Some(json!({ "profile": s.name }));
+            }
+        }
+        None
     }
 
     fn left_out(&mut self, what: &str, f: &Json) {
@@ -725,27 +776,53 @@ const EFFECTS: [&str; 10] = [
     "rainbow",
 ];
 
+/// An effect as MasterHUB writes one: its number, colour and brightness.
+fn effect(v: &Json) -> Option<Map<String, Json>> {
+    let effect = match &v["effect"] {
+        Json::String(s) => s.parse::<usize>().ok(),
+        Json::Number(n) => n.as_u64().map(|n| n as usize),
+        _ => None,
+    }?;
+    let mut m = Map::new();
+    m.insert("effect".into(), json!(EFFECTS.get(effect)?));
+    if let Some(c) = v["color"]
+        .as_str()
+        .filter(|c| c.len() == 7 && c.starts_with('#'))
+    {
+        m.insert("color".into(), json!(c.to_uppercase()));
+    }
+    if let Some(b) = v["brightness"].as_u64().filter(|b| *b <= 100) {
+        m.insert("brightness".into(), json!(b));
+    }
+    Some(m)
+}
+
+/// A key that changes the lighting, where its fields read as an effect: on the key itself, or
+/// in a part of it about lighting.
+fn set_lighting(k: &Json) -> Option<Json> {
+    let parts = k
+        .as_object()?
+        .iter()
+        .filter(|(f, _)| f.to_lowercase().contains("light"))
+        .flat_map(|(_, v)| [v, &v["wholeDevice"]]);
+    std::iter::once(k)
+        .chain(parts)
+        .find_map(effect)
+        .map(|m| json!({ "lighting": m }))
+}
+
+/// The program a path names, without its folder and `.exe`: `spotify`. Also for a shortcut,
+/// which is called what the app is.
+pub fn program_name(path: &str) -> Option<String> {
+    let file = path.trim().trim_matches('"').rsplit(['\\', '/']).next()?;
+    let (stem, ext) = file.rsplit_once('.')?;
+    let program = ["exe", "lnk"].iter().any(|e| ext.eq_ignore_ascii_case(e));
+    (program && !stem.trim().is_empty()).then(|| stem.trim().to_owned())
+}
+
 /// The lighting: one setting for every module, or one for the base and one for the knobs.
 fn lighting(l: &Json) -> Option<Json> {
-    let one = |v: &Json| -> Option<Map<String, Json>> {
-        let effect = match &v["effect"] {
-            Json::String(s) => s.parse::<usize>().ok(),
-            Json::Number(n) => n.as_u64().map(|n| n as usize),
-            _ => None,
-        }?;
-        let mut m = Map::new();
-        m.insert("effect".into(), json!(EFFECTS.get(effect)?));
-        if let Some(c) = v["color"]
-            .as_str()
-            .filter(|c| c.len() == 7 && c.starts_with('#'))
-        {
-            m.insert("color".into(), json!(c.to_uppercase()));
-        }
-        if let Some(b) = v["brightness"].as_u64().filter(|b| *b <= 100) {
-            m.insert("brightness".into(), json!(b));
-        }
-        Some(m)
-    };
+    let one = effect;
     if l["currentLightingEffectDevice"].as_str() != Some("single") {
         return one(&l["wholeDevice"]).map(Json::Object);
     }
@@ -1125,11 +1202,12 @@ mod tests {
         let mut c = Converter {
             config_dir: &dir,
             names: &mut names,
+            switches: &[],
             notes: Vec::new(),
             images: None,
             base: String::new(),
         };
-        let out = c.profile("Work", &sample());
+        let out = c.profile("Work 2", &sample());
         let names: Vec<&str> = out.iter().map(|p| p["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Work 2", "Work 2 · Apps"]);
         assert_eq!(out[0]["pages"].as_array().unwrap().len(), 2);
@@ -1197,6 +1275,76 @@ mod tests {
         // What comes out is a config MisterHUB reads.
         let doc = json!({ "profiles": out });
         let (text, _) = crate::settings::doc::apply("", &doc).unwrap();
+        crate::config::Config::parse(&text).unwrap();
+    }
+
+    #[test]
+    fn keys_that_close_play_switch_and_light() {
+        let key = |f: &str, extra: Json| {
+            let mut k = json!({ "btnFunc": f, "title": "", "enableTitle": true });
+            for (n, v) in extra.as_object().unwrap() {
+                k[n] = v.clone();
+            }
+            k
+        };
+        let page = json!([
+            key(
+                "app-files",
+                json!({ "appFilePath": "C:\\Apps\\Spotify.exe", "actionAppMode": "Close" })
+            ),
+            key("play-pause", json!({ "appFilePath": "C:\\s\\ding.mp3" })),
+            key("profile-switch", json!({ "profileId": 7 })),
+            key(
+                "profile-switch",
+                json!({ "selectProfile": { "label": "Games" } })
+            ),
+            key("profile-switch", json!({ "profileId": 99 })),
+            key(
+                "lighting-effect",
+                json!({ "lightingEffect": { "effect": 2, "color": "#ff0000", "brightness": 40 } })
+            ),
+            key("play-pause", json!({ "appFilePath": "" })),
+        ]);
+        let dir = std::env::temp_dir();
+        let source = |name: &str, id, doc| Source {
+            name: name.into(),
+            id: Some(id),
+            doc,
+        };
+        let out = convert_all(
+            vec![
+                source("Work", 3, json!({ "keypad": { "MHKD1": [page] } })),
+                source("Games", 7, json!({})),
+            ],
+            &dir,
+            &["games".to_owned()],
+        );
+        let keys = out.profiles[0]["keys"].as_array().unwrap();
+        let action = |i: u64| {
+            keys.iter()
+                .find(|k| k["key"] == i)
+                .map(|k| k["action"].clone())
+        };
+        assert_eq!(action(0), Some(json!({ "close": "Spotify" })));
+        assert_eq!(action(1), Some(json!({ "sound": "C:\\s\\ding.mp3" })));
+        // By number and by name, to what the profile is called here.
+        assert_eq!(action(2), Some(json!({ "profile": "Games 2" })));
+        assert_eq!(action(3), Some(json!({ "profile": "Games 2" })));
+        assert_eq!(action(4), None);
+        assert!(
+            out.notes.iter().any(|n| n.contains("a profile switch")),
+            "{:?}",
+            out.notes
+        );
+        assert_eq!(
+            action(5),
+            Some(json!({ "lighting": {
+                "effect": "breathing", "color": "#FF0000", "brightness": 40
+            } }))
+        );
+        assert_eq!(action(6), Some(json!({ "media": "play_pause" })));
+        let (text, _) =
+            crate::settings::doc::apply("", &json!({ "profiles": out.profiles })).unwrap();
         crate::config::Config::parse(&text).unwrap();
     }
 
