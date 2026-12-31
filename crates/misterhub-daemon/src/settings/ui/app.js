@@ -1272,16 +1272,39 @@ const CODE_KEYS = {
   NumpadDivide: '/', NumpadDecimal: '.', PrintScreen: 'printscreen', Pause: 'pause', CapsLock: 'capslock',
   NumLock: 'numlock', ScrollLock: 'scrolllock',
 };
+/** What each key types by itself on the user's keyboard, by its `code`, where that can be asked. */
+let keyboardMap = null;
+function readKeyboard() {
+  // Read again each time: Windows switches between keyboards, too.
+  try { navigator.keyboard?.getLayoutMap().then((m) => { keyboardMap = m; }, () => {}); } catch { /* Not told here. */ }
+}
+/** Characters a shortcut can name a key by: those of Latin keyboards. Others stay on when the
+ * keyboard is switched, so there the key goes by its Latin letter. */
+const typedKey = (c) => {
+  const low = (c || '').toLowerCase();
+  return /^[!-~\u00a1-\u024f]$/.test(low) ? (low === '+' ? 'plus' : low) : null;
+};
+/** The name of the key of `e`: what it types on this keyboard, without Shift and the like. */
 function keyName(e) {
   const c = e.code;
-  if (/^Key[A-Z]$/.test(c)) return c.slice(3).toLowerCase();
-  if (/^Digit\d$/.test(c)) return c.slice(5);
   if (/^Numpad\d$/.test(c)) return c.slice(6);
   if (/^F\d{1,2}$/.test(c)) return c.toLowerCase();
-  if (CODE_KEYS[c]) return CODE_KEYS[c];
-  if (e.key && e.key.length === 1) return e.key === '+' ? 'plus' : e.key.toLowerCase();
-  return null;
+  const own = /^(Key[A-Z]|Digit\d|Minus|Equal|Bracket(Left|Right)|Backslash|Semicolon|Quote|Comma|Period|Slash|Backquote|Intl.+)$/.test(c);
+  if (!own) return CODE_KEYS[c] || typedKey(e.key);
+  const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !altGr(e);
+  if (plain && !e.shiftKey && e.key === e.key?.toLowerCase() && typedKey(e.key)) return typedKey(e.key);
+  const typed = typedKey(keyboardMap?.get(c));
+  if (typed) return typed;
+  // With Shift a letter is still that letter, but 1 is “!”.
+  if (plain && e.key?.toLowerCase() !== e.key?.toUpperCase() && typedKey(e.key)) return typedKey(e.key);
+  if (e.keyCode >= 65 && e.keyCode <= 90) return String.fromCharCode(e.keyCode).toLowerCase();
+  return /^Key/.test(c) ? c.slice(3).toLowerCase() : /^Digit/.test(c) ? c.slice(5) : CODE_KEYS[c] || typedKey(e.key);
 }
+/** Whether AltGr is down, which Windows takes for Ctrl and Alt together, but the page is told of
+ * neither. */
+const altGr = (e) => /Windows/.test(navigator.userAgent) && !!e.getModifierState?.('AltGraph');
+/** The modifiers down as `e` came, by their names in a shortcut. */
+const modsOf = (e) => ({ ctrl: e.ctrlKey || altGr(e), shift: e.shiftKey, alt: e.altKey || altGr(e), win: e.metaKey });
 
 /** LED settings at one level for one module: its own section, then the shared fields. */
 function lightAt(l, m) {
@@ -1478,21 +1501,33 @@ function appFor(name) {
     || S.apps.find((a) => norm(a.name) === norm(n)) || null;
 }
 
-/** The first of a profile's apps that is installed here. */
-function profileApp(p) {
-  for (const rule of p?.apps || []) {
+/** The first of the installed apps that `rules` name. */
+function installedOf(rules) {
+  for (const rule of rules) {
     const app = appFor(String(rule).split(':')[0]);
     if (app) return app;
   }
   return null;
 }
 
+/** The first of a profile's apps that is installed here. One followed by its window's title
+ * (`chrome: YouTube`) runs in a program others share, so the profile's own icon says more: that
+ * program only stands for a profile without one. */
+function profileApp(p) {
+  const rules = (p?.apps || []).map(String);
+  return installedOf(rules.filter((r) => !r.includes(':'))) || (p?.icon ? null : installedOf(rules));
+}
+
+/** The installed app a gallery entry is for: by its program, else by its name, as a game
+ * started by its launcher has. */
+const entryApp = (e) => installedOf((e.apps || []).filter((r) => !String(r).includes(':'))) || appFor(e.title);
+
+const appImg = (app, cls) => h('img', { class: cls, src: appIdIconUrl(app.id), alt: '', draggable: 'false' });
+
 /** A profile's icon: the first of its apps installed here, else the icon it names. */
 function profileIcon(p, cls = 'pp-icon') {
-  for (const rule of p?.apps || []) {
-    const app = appFor(String(rule).split(':')[0]);
-    if (app) return h('img', { class: cls, src: appIdIconUrl(app.id), alt: '', draggable: 'false' });
-  }
+  const app = profileApp(p);
+  if (app) return appImg(app, cls);
   const g = p?.icon ? iconEl(p.icon) : null;
   return g ? h('span', { class: cls }, g) : null;
 }
@@ -1531,9 +1566,10 @@ function nextLogo() {
  */
 function entryIcon(e) {
   const cls = 'card-icon gallery-icon';
-  const installed = (e.apps || []).some((r) => appFor(String(r).split(':')[0]));
-  const plain = () => profileIcon({ apps: e.apps, icon: e.icon }, cls) || letterTile(e.title, cls);
-  if (installed || !e.logo) return plain();
+  const app = entryApp(e);
+  if (app) return appImg(app, cls);
+  const plain = () => profileIcon({ icon: e.icon }, cls) || letterTile(e.title, cls);
+  if (!e.logo) return plain();
   const img = (src) => h('img', { class: cls, src, alt: '', draggable: 'false' });
   if (LOGOS.get(e.id)) return img(LOGOS.get(e.id));
   const el = plain();
@@ -3989,6 +4025,8 @@ function macroEditor({ get, set, tag }) {
 const MODIFIERS = ['ctrl', 'shift', 'alt', 'win'];
 /** A key held this long is held on purpose, not just pressed. */
 const HELD_MS = 500;
+/** Ctrl and the like, held for another key, are held a while by anyone who takes their time. */
+const HELD_FOR_ANOTHER_MS = 1500;
 /** The keys, each once, with Ctrl, Shift, Alt and Windows first, as people write them. */
 function inOrder(keys) {
   const all = [...new Set(keys)];
@@ -4012,7 +4050,15 @@ function stepsFrom(events, { game = false, pauses = true } = {}) {
   // counts as pressed while they're held.
   const covers = (p, q) => p.down < q.down && q.down < p.up && (MODIFIERS.includes(p.key) || q.up < p.up);
   for (const p of pressed) p.own = !pressed.some((q) => covers(p, q));
-  for (const p of pressed) p.held = p.own ? p.until - p.at >= HELD_MS : pressed.filter((q) => q.own && covers(p, q)).length > 1;
+  // Held for long, which is then part of what it does.
+  for (const p of pressed) p.long = p.until - p.at >= (MODIFIERS.includes(p.key) && !p.own ? HELD_FOR_ANOTHER_MS : HELD_MS);
+  for (const p of pressed) {
+    // Let go long before the key it was held for is, so that's only held with it until then.
+    const before = pressed.some((q) => covers(p, q) && q.long && p.until + HELD_MS <= q.until);
+    p.held = p.long || before || pressed.filter((q) => q.own && covers(p, q)).length > 1;
+  }
+  /** Whether how long things take counts at event `n`. */
+  const timed = (n) => pauses || pressed.some((p) => p.long && p.down < n && n <= p.up);
 
   const out = [];
   let holding = [];
@@ -4033,8 +4079,8 @@ function stepsFrom(events, { game = false, pauses = true } = {}) {
     const p = pressed.find((q) => q.down === n);
     if (p) {
       if (!p.own && !p.held) return;
-      if (pauses) wait(p.at);
-      const keys = [...(p.own ? pressed.filter((q) => covers(q, p) && !holding.includes(q.key)).map((q) => q.key) : []), p.key];
+      if (timed(n)) wait(p.at);
+      const keys = [...(p.own || p.long ? pressed.filter((q) => covers(q, p) && !holding.includes(q.key)).map((q) => q.key) : []), p.key];
       if (p.held) {
         hold(keys);
         holding.push(...keys);
@@ -4048,8 +4094,8 @@ function stepsFrom(events, { game = false, pauses = true } = {}) {
     }
     const gone = pressed.find((q) => q.up === n && q.held);
     if (!gone) return;
-    if (pauses || gone.own) wait(gone.until);
-    if (gone.own) kept = out.length;
+    if (timed(n)) wait(gone.until);
+    if (gone.long) kept = out.length;
     // All of them go up, so those still down are held again.
     while (out.length > kept && out.at(-1).hold_keys) out.pop();
     if (out.length && !out.at(-1).let_go) out.push({ let_go: 'all' });
@@ -4058,7 +4104,7 @@ function stepsFrom(events, { game = false, pauses = true } = {}) {
     since = gone.until;
   });
   // Held to the very end.
-  const last = pressed.findLast((q) => q.up === Infinity && q.own && q.held);
+  const last = pressed.findLast((q) => q.up === Infinity && q.long);
   if (last) { wait(last.until); kept = out.length; }
   return out.slice(0, kept);
 }
@@ -4103,6 +4149,8 @@ async function recordSteps(game) {
   let events = [];
   let from = 0;
   let show;
+  /** What a key was called as it went down, by its code: with Shift it can go by another name. */
+  let called = {};
   const box = h('div', { class: 'rec-box', role: 'status' });
   const go = h('button', { class: 'btn' });
   const goSays = (text) => go.replaceChildren(...h('button', null, text).childNodes);
@@ -4129,14 +4177,15 @@ async function recordSteps(game) {
     stop,
     key(e) {
       const down = e.type === 'keydown';
-      if (down && e.key === 'Escape' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) { stop(); return; }
-      const key = recordedKey(e);
+      if (down && e.key === 'Escape' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) { leaveEscape(); stop(); return; }
+      const key = (!down && called[e.code]) || recordedKey(e);
       if (!key || e.repeat) return;
+      if (down) called[e.code] = key; else delete called[e.code];
       const now = Math.round(e.timeStamp);
       if (!events.length) from = now;
       const add = (k, isDown) => events.push([k, isDown, now - from]);
       // One held since before it began, or let go where it wasn't heard.
-      for (const [m, on] of [['ctrl', e.ctrlKey], ['shift', e.shiftKey], ['alt', e.altKey], ['win', e.metaKey]]) {
+      for (const [m, on] of Object.entries(modsOf(e))) {
         const had = events.findLast(([k]) => k === m)?.[1] ?? false;
         if (m !== key && on !== had) add(m, on);
       }
@@ -4146,6 +4195,8 @@ async function recordSteps(game) {
   };
   const start = () => {
     events = [];
+    called = {};
+    readKeyboard();
     S.macroRec = rec;
     window.addEventListener('blur', stop);
     box.classList.add('on');
@@ -5655,7 +5706,7 @@ function updateChecker() {
   ];
 }
 
-/** General › Updates: checking now, and the daily check. */
+/** About › Updates: checking now, and the daily check. */
 function updatesSection() {
   return section('Updates', updateChecker(),
     toggle('Look for a newer MisterHUB once a day', S.doc.update_check !== false,
@@ -5665,8 +5716,8 @@ function updatesSection() {
 
 async function checkUpdate() {
   if (S.updateCheck === 'checking') return;
-  // Only the pages with the button: another one may be being typed in by the time it's answered.
-  const show = () => { if (S.sel.t === 'general' || S.sel.t === 'about') renderPanel(); };
+  // Only the page with the button: another one may be being typed in by the time it's answered.
+  const show = () => { if (S.sel.t === 'about') renderPanel(); };
   S.updateCheck = 'checking';
   show();
   try {
@@ -5736,7 +5787,6 @@ function generalPanel() {
   });
   return [
     panelHead('General', `MisterHUB ${S.version}`),
-    updatesSection(),
     section('Start-up', field('Profile when MisterHUB starts', h('select', {
       'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
@@ -6264,7 +6314,7 @@ function aboutPanel() {
       h('div', null,
         h('div', { class: 'about-name' }, 'MisterHUB'),
         h('div', { class: 'hint', style: { marginTop: '2px' } }, 'Open-source software for the Cooler Master MasterHUB. No account, and nothing about you is sent anywhere.'))),
-    section('Updates', updateChecker()),
+    updatesSection(),
     S.donate ? section('Support MisterHUB',
       hint('MisterHUB is free and made in spare time. If it’s useful to you, a donation helps keep it going.'),
       h('div', { class: 'row', style: { marginTop: '10px' } }, link('donate', 'Donate', true))) : null,
@@ -7093,7 +7143,9 @@ function addWithBases(profile, bases) {
 /* ------------------------------------------------------------------ the gallery */
 
 /** Profiles others shared, in the gallery on GitHub: pick one, see what it does, add it. Apps
- * and games are listed apart; `kind` picks which shows first. */
+ * and games are listed apart; `kind` picks which shows first. Beside them are their groups, and on
+ * top the suggested ones: for what's installed here, and what needs no app. A search looks in
+ * both halves, the best match first. */
 async function browseGallery(kind = 'app') {
   const list = await fetched('Profile gallery', 'Couldn’t open the gallery', async () => {
     const got = await MH.call('galleryList');
@@ -7110,7 +7162,23 @@ async function browseGallery(kind = 'app') {
   // A gallery from before apps and games were apart lists everything as an app.
   const kindOf = (e) => (e.kind === 'game' ? 'game' : 'app');
   const count = (k) => list.filter((e) => kindOf(e) === k).length;
+  const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true });
+  const here = list.filter(entryApp).sort(byTitle);
+  const SUGGESTED = ' suggested';
+  const start = () => (here.some((e) => kindOf(e) === kind) ? SUGGESTED : '');
+  const inGroup = (l, g) => l.filter((e) => (e.group || 'More') === g);
+  /** How well `e` answers a search, 0 the best, or -1 when a word isn't there at all. */
+  const answers = (e, words) => {
+    const title = e.title.toLowerCase();
+    const said = words.join(' ');
+    const fields = [title, (e.apps || []).join(' ').toLowerCase(), e.about.toLowerCase(), (e.group || '').toLowerCase()];
+    if (title === said) return 0;
+    if (` ${title}`.includes(` ${said}`)) return 1;
+    const upTo = fields.findIndex((_, i) => words.every((w) => fields.slice(0, i + 1).some((f) => f.includes(w))));
+    return upTo < 0 ? -1 : upTo + 2;
+  };
   let q = '';
+  let group = start();
   await browse((place) => {
     const picked = modal({
       title: 'Profile gallery',
@@ -7119,43 +7187,54 @@ async function browseGallery(kind = 'app') {
       body: (done) => {
         const box = h('div', { class: 'gallery-list' });
         const tabs = h('div', { class: 'seg gallery-tabs', role: 'tablist' });
+        const side = h('div', { class: 'gallery-side', role: 'tablist', 'aria-orientation': 'vertical', 'aria-label': 'Groups' });
         const search = h('input', {
           type: 'search', class: 'lib-search', 'aria-label': 'Search the gallery', value: q,
-          oninput: (ev) => { q = ev.target.value; draw(); },
+          oninput: (ev) => { q = ev.target.value; box.scrollTop = 0; draw(); },
         });
         place.box = box;
+        const have = new Set(S.doc.profiles.map((p) => p.name));
         const card = (e) => galleryCard(place, e, done,
           h('div', { class: 'card-title' }, entryIcon(e), h('strong', null, e.title),
-            e.tested ? null : h('span', { class: 'badge', title: 'Made from the app’s documentation; nobody has tried it with the app yet' }, 'Untested')),
-          h('p', null, e.about));
+            have.has(e.name) ? h('span', { class: 'badge', title: 'You have a profile with this name' }, 'Added') : e.tested ? h('span', { class: 'badge', title: 'Somebody has tried it with the app' }, 'Tested') : null),
+          h('p', { title: e.about }, e.about));
         const draw = () => {
           keepFocus(tabs, () => tabs.replaceChildren(...[['app', 'Apps'], ['game', 'Games']].map(([k, label]) => h('button', {
             class: k === kind ? 'on' : '', role: 'tab', 'aria-selected': String(k === kind),
-            onclick: () => { if (k !== kind) { kind = k; box.scrollTop = 0; draw(); } },
+            onclick: () => { if (k !== kind) { kind = k; group = start(); box.scrollTop = 0; draw(); } },
           }, label, ' ', h('span', { class: 'n' }, count(k))))));
           oneStop(tabs);
-          search.placeholder = tr(kind === 'game' ? `Search ${count(kind)} games` : `Search ${count(kind)} apps`);
-          const words = q.trim().toLowerCase();
-          const matches = (e) => !words || `${e.title} ${e.about} ${(e.apps || []).join(' ')} ${e.group || ''}`.toLowerCase().includes(words);
-          const hits = list.filter((e) => kindOf(e) === kind && matches(e));
-          const parts = groups.flatMap((g) => {
-            const these = hits.filter((e) => (e.group || 'More') === g);
-            return these.length ? [h('h3', { class: 'gallery-group' }, g, h('span', { class: 'n' }, these.length),
-              g === 'Soundboards' ? h('button', { class: 'btn small', onclick: () => { done(null); soundboardMaker(); } }, 'Make your own…') : null), h('div', { class: 'gallery-grid' }, these.map(card))] : [];
-          });
-          // Nothing here, but the other half has it: say so rather than "no profile".
-          const other = kind === 'game' ? 'app' : 'game';
-          const elsewhere = words ? list.filter((e) => kindOf(e) === other && matches(e)).length : 0;
-          box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'lib-none' },
-            !count(kind) ? 'The gallery is empty for now.'
-              : elsewhere ? h('button', { class: 'btn small', onclick: () => { kind = other; draw(); } }, other === 'game' ? `Found in Games (${elsewhere})` : `Found in Apps (${elsewhere})`)
-                : 'No profile has that name.')]));
+          search.placeholder = tr(`Search ${list.length} profiles`);
+          const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+          const ours = list.filter((e) => kindOf(e) === kind).sort(byTitle);
+          const mine = here.filter((e) => kindOf(e) === kind);
+          // What needs no app: it has no logo of one. Every game's profile needs a game.
+          const first = groups.find((g) => inGroup(ours, g).length);
+          const rest = inGroup(ours, first).filter((e) => !mine.includes(e) && (kind === 'game' || !e.logo));
+          const at = words.length ? null : group;
+          keepFocus(side, () => side.replaceChildren(...[
+            [SUGGESTED, 'Suggested', mine.length && mine.length + rest.length], ['', 'All', ours.length],
+            ...groups.map((g) => [g, g, inGroup(ours, g).length]),
+          ].filter(([, , n]) => n).map(([g, label, n]) => h('button', {
+            class: g === at ? 'on' : '', role: 'tab', 'aria-selected': String(g === at),
+            onclick: () => { group = g; q = ''; search.value = ''; box.scrollTop = 0; draw(); },
+          }, label, h('span', { class: 'n' }, n)))));
+          oneStop(side);
+          const found = (k) => list.map((e) => [answers(e, words), e]).filter(([n, e]) => n >= 0 && kindOf(e) === k)
+            .sort(([a, x], [b, y]) => a - b || byTitle(x, y)).map(([, e]) => e);
+          const shown = words.length ? (kind === 'game' ? ['game', 'app'] : ['app', 'game']).map((k) => [k === 'game' ? 'Games' : 'Apps', found(k)])
+            : at === SUGGESTED ? [['On this PC', mine], [first, rest]]
+              : (at ? [at] : groups).map((g) => [g, inGroup(ours, g)]);
+          const parts = shown.filter(([, these]) => these.length).flatMap(([g, these]) => [
+            h('h3', { class: 'gallery-group' }, g, h('span', { class: 'n' }, these.length),
+              g === 'Soundboards' ? h('button', { class: 'btn small', onclick: () => { done(null); soundboardMaker(); } }, 'Make your own…') : null),
+            h('div', { class: 'gallery-grid' }, these.map(card))]);
+          box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'lib-none' }, words.length ? 'No profile has that name.' : 'The gallery is empty for now.')]));
         };
         draw();
         return h('div', { class: 'gallery' },
-          tabs,
-          h('div', { class: 'lib-find' }, icon('search'), search),
-          box);
+          h('div', { class: 'gallery-head' }, tabs, h('div', { class: 'lib-find' }, icon('search'), search)),
+          h('div', { class: 'gallery-body' }, side, box));
       },
     });
     keptPlace(place);
@@ -7514,6 +7593,7 @@ function banner(text, kind = 'error', actions = null, name = 'problem') {
 
 function startRecording(input, done) {
   stopRecording();
+  readKeyboard();
   S.recording = { input, done, before: input.value };
   input.classList.add('recording');
   input.value = '';
@@ -7530,11 +7610,25 @@ function stopRecording(combo = null) {
   if (combo) r.done(combo); else r.input.value = r.before;
 }
 
+/** Whether the Esc that stopped a recording is still down. Held, it repeats, and that's not for
+ * the dialog behind to take as “close”. */
+let escapeDown = false;
+function leaveEscape() { escapeDown = true; }
+
 // A drag is over by the next press, also one whose key went away with its page.
 document.addEventListener('pointerdown', () => { S.drag = null; }, true);
 
 for (const type of ['keydown', 'keyup', 'keypress']) {
   window.addEventListener(type, (e) => {
+    if (escapeDown && type !== 'keypress') {
+      if (e.key === 'Escape' && (e.repeat || type === 'keyup')) {
+        if (type === 'keyup') escapeDown = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      escapeDown = false;
+    }
     if (!S.macroRec) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -7546,18 +7640,12 @@ window.addEventListener('keydown', (e) => {
   if (S.recording) {
     e.preventDefault();
     e.stopPropagation();
-    if (['Control', 'Shift', 'Alt', 'Meta', 'OS'].includes(e.key)) return;
-    const mods = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
-    if (e.key === 'Escape' && !mods) { stopRecording(); return; }
+    if (['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'OS'].includes(e.key)) return;
+    const mods = Object.entries(modsOf(e)).filter(([, on]) => on).map(([m]) => m);
+    if (e.key === 'Escape' && !mods.length) { leaveEscape(); stopRecording(); return; }
     const name = keyName(e);
     if (!name) return;
-    const parts = [];
-    if (e.ctrlKey) parts.push('ctrl');
-    if (e.shiftKey) parts.push('shift');
-    if (e.altKey) parts.push('alt');
-    if (e.metaKey) parts.push('win');
-    parts.push(name);
-    stopRecording(parts.join('+'));
+    stopRecording([...mods, name].join('+'));
     return;
   }
   // Find goes to the search there is: a dialog's, or the list's.

@@ -25,7 +25,8 @@ use crate::claude::{ClaudeDo, Sessions, State, Which};
 use crate::config::{
     Action, Color, Config, FaderNo, FaderSets, Follow, Gauge, ImageFit, KeyDisplay, KeyStyle,
     KnobPos, LabelPosition, LedEffect, LedModule, Level, Light, LightSwitch, LightingOver, Live,
-    LookNow, MenuDo, Orientation, Profile, SaverShow, Screen, Screensaver, Turn, WheelSide, When,
+    LookNow, MenuDo, MenuItem, Orientation, Profile, SaverShow, Screen, Screensaver, Turn,
+    WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -561,14 +562,63 @@ impl Attached {
     }
 }
 
-/// A control, and the profile and page it's on.
-type Origin = (String, usize, Pressable);
+/// Where a macro was started, to know it by when it's to stop.
+#[derive(Debug, Clone, PartialEq)]
+struct Origin {
+    /// The profile and page: a key is another one elsewhere.
+    place: (String, usize),
+    by: Started,
+}
+
+/// What starts a macro on the hub.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Started {
+    /// A press, and the line of the dial's menu that it ran.
+    Press(Pressable, Option<usize>),
+    /// A turn, and whether it was clockwise, or down.
+    Turn(Turned, bool),
+}
+
+/// What turns on the hub.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Turned {
+    Dial,
+    Knob(KnobPos),
+    Wheel(WheelSide),
+}
+
+impl Started {
+    /// Whether `c` is what was pressed, or turned.
+    fn is(self, c: Pressable) -> bool {
+        match self {
+            Self::Press(p, _) => p == c,
+            Self::Turn(Turned::Dial, _) => c == Pressable::Dial,
+            Self::Turn(Turned::Knob(pos), _) => c == Pressable::Knob(pos),
+            Self::Turn(Turned::Wheel(_), _) => false,
+        }
+    }
+
+    /// The module it's on.
+    fn on(self) -> Option<Model> {
+        match self {
+            Self::Press(Pressable::Key(_), _) => Some(Model::Keypad15),
+            Self::Press(Pressable::Dial, _) | Self::Turn(Turned::Dial, _) => {
+                Some(Model::DialEncoder)
+            }
+            Self::Press(Pressable::Knob(_), _) | Self::Turn(Turned::Knob(_), _) => {
+                Some(Model::Knob3)
+            }
+            Self::Turn(Turned::Wheel(_), _) => Some(Model::Roller),
+            Self::Press(Pressable::Sound | Pressable::Macro, _) => None,
+        }
+    }
+}
 
 /// A macro's step still to run.
 struct Step {
     /// The control whose macro it is, while that's on show: what goes wrong is said there.
     by: Option<Pressable>,
-    /// The same, wherever it is by now: pressed again, it stops the macro.
+    /// Where it was started, if that was on the hub: pressed again, it stops the macro.
     of: Option<Origin>,
     /// What to do. `None` ends the macro: the keys it holds down go up.
     action: Option<Action>,
@@ -612,6 +662,10 @@ pub struct Service {
     steps_wait: Option<Instant>,
     /// Whether the action being run is a macro's step.
     stepping: bool,
+    /// What on the hub the action being run was started by.
+    started: Option<Started>,
+    /// A module went away, and what was started on it can't be stopped there any more.
+    module_gone: bool,
     /// The control whose action is being run, and whether it's held down as that happens.
     acting: Option<Pressable>,
     held_down: bool,
@@ -811,6 +865,8 @@ impl Service {
             steps: VecDeque::new(),
             steps_wait: None,
             stepping: false,
+            started: None,
+            module_gone: false,
             acting: None,
             held_down: false,
             asked: HashMap::new(),
@@ -1138,9 +1194,7 @@ impl Service {
         self.saver = None;
         crate::guard::tell("dark");
         self.start_keys_over();
-        self.steps.clear();
-        self.steps_wait = None;
-        self.runner.let_go(Pressable::Macro);
+        self.stop_macros(|_| true);
         self.fader_queue = FaderQueue::default();
         self.let_go_of_plugins();
         for a in &mut self.mods {
@@ -1224,6 +1278,14 @@ impl Service {
         self.runner.let_go_controls();
     }
 
+    /// A module went away: what's held down on it is never heard of again, and a macro that was
+    /// started on it is stopped, as nothing there can stop it any more.
+    fn let_go_of_module(&mut self) {
+        self.let_go();
+        self.let_go_of_plugins();
+        self.module_gone = true;
+    }
+
     /// The keys do something else from now on: what was pressed, asked or marked on them is
     /// over, and no trouble from before is put on them.
     fn start_keys_over(&mut self) {
@@ -1265,9 +1327,7 @@ impl Service {
             Need::Remove => {
                 self.on_screen.shared.unplug();
                 self.mods.retain(|a| !a.module.is_page());
-                // What was held on it is never heard of again.
-                self.let_go();
-                self.let_go_of_plugins();
+                self.let_go_of_module();
             }
         }
         for ask in self.on_screen.asks() {
@@ -1450,6 +1510,7 @@ impl Service {
                 self.home = home.unwrap_or_else(|| cfg.start_profile());
                 self.active = same_profile(&self.cfg, &cfg, active).unwrap_or(self.home);
                 keep_pages(&self.cfg, &mut cfg);
+                self.follow_macros(&cfg);
                 let now = cfg.profiles[self.active].page;
                 if now != page
                     && let Some(w) = &self.watchers
@@ -1572,9 +1633,7 @@ impl Service {
                     log!("setting up {}: {e:#}", a.label());
                 } else {
                     self.failed(a, &e);
-                    // What's held down on it now is never heard of again.
-                    self.let_go();
-                    self.let_go_of_plugins();
+                    self.let_go_of_module();
                 }
                 keep
             }
@@ -1607,9 +1666,7 @@ impl Service {
             Ok(()) => true,
             Err(e) if device_trouble(&e) => {
                 self.failed(a, &e.context(what.to_owned()));
-                // What's held down on it now is never heard of again.
-                self.let_go();
-                self.let_go_of_plugins();
+                self.let_go_of_module();
                 false
             }
             Err(e) => {
@@ -2242,7 +2299,13 @@ impl Service {
                 let action = menu[at].action.clone();
                 self.menu_pressed = Some(Instant::now());
                 self.menu_changed = true;
-                action.map_or(Ok(()), |a| self.try_act(&a))
+                let before = self.started;
+                if let Some(Started::Press(c, _)) = before {
+                    self.started = Some(Started::Press(c, Some(at)));
+                }
+                let done = action.map_or(Ok(()), |a| self.try_act(&a));
+                self.started = before;
+                done
             }
         }
     }
@@ -2460,10 +2523,15 @@ impl Service {
                     }
                 };
                 if how == How::Press && self.has_plugin(place) {
+                    self.stop_macro(control);
                     let mut redraw = self.deck.press(place, true);
                     redraw.extend(self.deck.press(place, false));
                     self.redraw_places(&redraw);
                     return Ok(json!({ "ran": "the plugin action" }));
+                }
+                // As on the hub: pressed again while its macro runs, it stops that.
+                if how == How::Press && self.stop_macro(control) {
+                    return Ok(json!({ "stopped": "the macro" }));
                 }
                 let Some(action) = action else {
                     let what = match how {
@@ -2486,8 +2554,10 @@ impl Service {
                     ));
                 };
                 self.acting = Some(control);
+                self.started = Some(Started::Press(control, None));
                 let done = self.try_act(&action);
                 self.acting = None;
+                self.started = None;
                 done.map_err(|e| format!("{e:#}"))?;
                 Ok(json!({ "ran": format!("{action:?}") }))
             }
@@ -2496,6 +2566,7 @@ impl Service {
                 self.try_act(&action).map_err(|e| format!("{e:#}"))?;
                 Ok(json!({ "ran": format!("{action:?}") }))
             }
+            Call::Stop => Ok(json!({ "stopped": self.stop_macros(|_| true) })),
             Call::Message(m) => {
                 let shown = m.text.is_some();
                 self.messages[m.key as usize] = m.text.map(|text| KeyMessage {
@@ -3425,8 +3496,7 @@ impl Service {
             }
         }
         if !lost.is_empty() {
-            self.let_go();
-            self.let_go_of_plugins();
+            self.let_go_of_module();
         }
         for i in lost.into_iter().rev() {
             self.mods.remove(i);
@@ -3452,8 +3522,25 @@ impl Service {
             let mut by = None;
             self.held_down = false;
             let action = match input {
-                Input::Act(a) => Some(a),
+                Input::Turn(t, forward, a) => {
+                    if self.turn_goes_on(t, forward) {
+                        self.started = Some(Started::Turn(t, forward));
+                        if let Some(a) = a {
+                            self.act(None, &a);
+                        }
+                        self.started = None;
+                    }
+                    None
+                }
                 Input::Plugin(place, down) => {
+                    if down {
+                        // As with a turn: see below.
+                        self.stop_macro(match place {
+                            Place::Key(k) => Pressable::Key(k),
+                            Place::Dial => Pressable::Dial,
+                            Place::Knob(pos) => Pressable::Knob(pos),
+                        });
+                    }
                     // Only a press it was told of is let go: not one that woke the screens.
                     let told = if down {
                         self.told_down.insert(place);
@@ -3468,13 +3555,18 @@ impl Service {
                     None
                 }
                 Input::PluginTurn(place, ticks) => {
+                    // A macro it started where it was no plugin's is stopped all the same.
+                    match place {
+                        Place::Dial => self.turn_goes_on(Turned::Dial, ticks > 0),
+                        Place::Knob(pos) => self.turn_goes_on(Turned::Knob(pos), ticks > 0),
+                        Place::Key(_) => true,
+                    };
                     self.deck.turn(place, ticks);
                     None
                 }
                 Input::Fader(..) => None,
                 // Pressed again while its macro runs, it stops that and does nothing else.
                 Input::Press(c) if self.stop_macro(c) => {
-                    log!("macro stopped");
                     self.gestures.press(c, now, Binding::default())
                 }
                 Input::Press(c) => {
@@ -3514,6 +3606,13 @@ impl Service {
     fn run_steps(&mut self) {
         const AT_ONCE: Duration = Duration::from_millis(100);
         let since = Instant::now();
+        if std::mem::take(&mut self.module_gone) {
+            let there: Vec<Model> = self.mods.iter().map(|a| a.module.model).collect();
+            self.stop_macros(|of| {
+                let on = of.and_then(|o| o.by.on());
+                on.is_some_and(|m| !there.contains(&m))
+            });
+        }
         // The press that stops a long one has to be noticed, so the hub gets its turn, too.
         while since.elapsed() < AT_ONCE {
             if let Some(until) = self.steps_wait {
@@ -3535,39 +3634,140 @@ impl Service {
         }
     }
 
-    /// Where `c` is now, to know it by later: a key is another one on another page or profile.
-    fn origin(&self, c: Pressable) -> Origin {
+    /// Where `by` is now, to know it by later: a key is another one on another page or profile.
+    fn place(&self, by: Started) -> (String, usize) {
         let p = self.profile();
-        let page = if let Pressable::Key(_) = c { p.page } else { 0 };
-        (p.name.clone(), page, c)
+        let page = match by {
+            Started::Press(Pressable::Key(_), _) => p.page,
+            _ => 0,
+        };
+        (p.name.clone(), page)
     }
 
-    /// Stop the macro that `c` started and that still runs, or waits for its turn. Whether there
-    /// was one.
+    /// `c` is pressed: stop the macros it started, by a press or a turn, that still run or wait
+    /// for their turn. Whether the press is over with that. It isn't where `c` is another control
+    /// by now, on another page or profile, which does what it does there; nor for another line of
+    /// the dial's menu, which leaves the first one's macro alone.
     fn stop_macro(&mut self, c: Pressable) -> bool {
         if self.steps.is_empty() {
             return false;
         }
-        let of = Some(self.origin(c));
+        let here = self.place(Started::Press(c, None));
+        let p = self.profile();
+        let menu = Binding::of(p, c).press == Some(&Action::Menu(MenuDo::Run));
+        let line = menu.then(|| self.menu_at.min(p.dial.menu.len().saturating_sub(1)));
+        let again = |o: &Origin| {
+            let other = |ran: usize| line.is_some_and(|l| l != ran);
+            let elsewhere = matches!(o.by, Started::Press(_, Some(ran)) if other(ran));
+            o.place == here && !elsewhere
+        };
+        let over = self.stop_macros(|of| of.is_some_and(|o| o.by.is(c) && again(o)));
+        self.stop_macros(|of| of.is_some_and(|o| o.by.is(c) && o.place != here));
+        over
+    }
+
+    /// `t` is turned a notch: whether that does what it's set to. Not while the macro of the
+    /// notch before runs, or they'd pile up; the other way, it only stops that one.
+    fn turn_goes_on(&mut self, t: Turned, forward: bool) -> bool {
+        let here = self.place(Started::Turn(t, forward));
+        let same = Origin {
+            place: here,
+            by: Started::Turn(t, forward),
+        };
+        if self.steps.iter().any(|s| s.of.as_ref() == Some(&same)) {
+            return false;
+        }
+        let back = Origin {
+            by: Started::Turn(t, !forward),
+            ..same.clone()
+        };
+        if self.stop_macros(|of| of == Some(&back)) {
+            return false;
+        }
+        self.stop_macros(|of| {
+            of.is_some_and(|o| {
+                o.place != same.place && matches!(o.by, Started::Turn(x, _) if x == t)
+            })
+        });
+        true
+    }
+
+    /// Stop the macros whose origin is one `which` says, whether they run or wait for their
+    /// turn. Whether there was one.
+    fn stop_macros(&mut self, which: impl Fn(Option<&Origin>) -> bool) -> bool {
         // The first step is of the one that runs.
-        let running = self.steps.front().is_some_and(|s| s.of == of);
+        let running = (self.steps.front()).is_some_and(|s| which(s.of.as_ref()));
         let before = self.steps.len();
-        self.steps.retain(|s| s.of != of);
+        self.steps.retain(|s| !which(s.of.as_ref()));
         if running {
             self.steps_wait = None;
             self.runner.let_go(Pressable::Macro);
         }
-        self.steps.len() < before
+        let any = self.steps.len() < before;
+        if any {
+            log!("macro stopped");
+        }
+        any
+    }
+
+    /// The profiles are about to be those of `new`: a macro of one that has another name there
+    /// is known by that, as is one of a line of the dial's menu that moved. One whose profile or
+    /// line is gone is stopped.
+    fn follow_macros(&mut self, new: &Config) {
+        let old = &self.cfg;
+        let now = |o: &Origin| -> Option<Origin> {
+            let i = old.index_of(&o.place.0)?;
+            let j = same_profile(old, new, i)?;
+            let mut by = o.by;
+            if let Started::Press(_, Some(line)) = &mut by {
+                let (was, is) = (&old.profiles[i].dial.menu, &new.profiles[j].dial.menu);
+                let ran = was.get(*line)?;
+                let same = |m: &MenuItem| m.action == ran.action && m.label == ran.label;
+                *line = match is.get(*line) {
+                    Some(m) if same(m) => *line,
+                    // Moved, or else changed where it was.
+                    at => (is.iter().position(same))
+                        .or(at.filter(|_| is.len() == was.len()).map(|_| *line))?,
+                };
+            }
+            Some(Origin {
+                place: (new.profiles[j].name.clone(), o.place.1),
+                by,
+            })
+        };
+        let moved: Vec<Option<Option<Origin>>> =
+            self.steps.iter().map(|s| s.of.as_ref().map(now)).collect();
+        // The first step is of the one that runs.
+        let first_gone = matches!(moved.first(), Some(Some(None)));
+        let mut moved = moved.into_iter();
+        self.steps.retain_mut(|s| match moved.next().flatten() {
+            Some(None) => false,
+            Some(at) => {
+                s.of = at;
+                true
+            }
+            None => true,
+        });
+        if first_gone {
+            self.steps_wait = None;
+            self.runner.let_go(Pressable::Macro);
+            log!("macro stopped: what started it is gone");
+        }
     }
 
     /// Do `action`, which `by` asked for. What goes wrong is said there.
     fn act(&mut self, by: Option<Pressable>, action: &Action) {
         let before = std::mem::replace(&mut self.acting, by);
+        let started = self.started;
+        if let Some(c) = by {
+            self.started = Some(Started::Press(c, None));
+        }
         if let Err(e) = self.try_act(action) {
             // Not what it types or runs: that could be a password.
             self.failed_at(by, &action.kind(), &format!("{e:#}"));
         }
         self.acting = before;
+        self.started = started;
     }
 
     /// Something `by` asked for didn't work: mark the key, and say why in the log and in
@@ -3832,7 +4032,10 @@ impl Service {
             }
             Effect::Steps(steps) => {
                 let by = self.acting;
-                let of = by.map(|c| self.origin(c));
+                let of = self.started.map(|by| Origin {
+                    place: self.place(by),
+                    by,
+                });
                 let steps = steps.into_iter().map(Some).chain([None]);
                 self.steps.extend(steps.map(|action| Step {
                     by,
@@ -4698,7 +4901,8 @@ fn key_frames_with(
 /// What one input event means: turns act at once; presses and releases go through
 /// [`Gestures`], which decides between press, hold and double press.
 enum Input {
-    Act(Action),
+    /// Something turned (true: clockwise, or down), and what that does, if anything.
+    Turn(Turned, bool, Option<Action>),
     Press(Pressable),
     Release(Pressable),
     /// A control with a plugin action went down (true) or up.
@@ -4840,6 +5044,11 @@ fn menu_step(at: usize, n: usize, next: bool) -> usize {
     (at + if next { 1 } else { n - 1 }) % n
 }
 
+/// `t` was turned a notch, `forward` or back, where turning does what `turn` says.
+fn turned(t: Turned, forward: bool, turn: Option<&Turn>) -> Input {
+    Input::Turn(t, forward, turn.map(|t| t.action(forward)))
+}
+
 fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
     let mut out = Vec::new();
     match e {
@@ -4865,12 +5074,11 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
         Event::DialRelease if p.dial.plugin.is_some() => {
             out.push(Input::Plugin(Place::Dial, false))
         }
-        Event::DialTurn(dir) => out.extend(
-            p.dial
-                .turn
-                .as_ref()
-                .map(|t| Input::Act(t.action(*dir == Dir::Right))),
-        ),
+        Event::DialTurn(dir) => out.push(turned(
+            Turned::Dial,
+            *dir == Dir::Right,
+            p.dial.turn.as_ref(),
+        )),
         Event::DialPress => out.push(Input::Press(Pressable::Dial)),
         Event::DialRelease => out.push(Input::Release(Pressable::Dial)),
         Event::KnobTurn { index, dir } if knob_plugin(p, *index).is_some() => {
@@ -4885,11 +5093,10 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
             out.extend(knob_plugin(p, *index).map(|pos| Input::Plugin(Place::Knob(pos), false)));
         }
         Event::KnobTurn { index, dir } => {
-            let knob = KnobPos::from_index(*index).and_then(|pos| p.knobs.get(&pos));
-            out.extend(
-                knob.and_then(|k| k.turn.as_ref())
-                    .map(|t| Input::Act(t.action(*dir == Dir::Right))),
-            );
+            out.extend(KnobPos::from_index(*index).map(|pos| {
+                let turn = p.knobs.get(&pos).and_then(|k| k.turn.as_ref());
+                turned(Turned::Knob(pos), *dir == Dir::Right, turn)
+            }));
         }
         Event::KnobPress { index } => {
             out.extend(KnobPos::from_index(*index).map(|pos| Input::Press(Pressable::Knob(pos))));
@@ -4898,12 +5105,10 @@ fn bindings(p: &Profile, a: &mut Attached, e: &Event) -> Vec<Input> {
             out.extend(KnobPos::from_index(*index).map(|pos| Input::Release(Pressable::Knob(pos))));
         }
         Event::Wheel { index, down } => {
-            let wheel = WheelSide::from_index(*index).and_then(|s| p.wheels.get(&s));
-            out.extend(
-                wheel
-                    .and_then(|w| w.turn.as_ref())
-                    .map(|t| Input::Act(t.action(*down))),
-            );
+            out.extend(WheelSide::from_index(*index).map(|side| {
+                let turn = p.wheels.get(&side).and_then(|w| w.turn.as_ref());
+                turned(Turned::Wheel(side), *down, turn)
+            }));
         }
         Event::Sliders(now) => {
             out.extend(moved_sliders(&mut a.faders, *now, Instant::now()));
@@ -5136,6 +5341,7 @@ mod tests {
         s: Service,
         shared: Arc<crate::on_screen::sheet::Shared>,
         pad: Sender<Event>,
+        dial: Sender<Event>,
         dir: PathBuf,
     }
 
@@ -5162,7 +5368,7 @@ mod tests {
         .unwrap();
         let (shared, _asks) = crate::on_screen::sheet::Shared::new();
         let (pad, from_pad) = std::sync::mpsc::channel();
-        let (_dial, from_dial) = std::sync::mpsc::channel();
+        let (dial, from_dial) = std::sync::mpsc::channel();
         for (model, events) in [(Model::Keypad15, from_pad), (Model::DialEncoder, from_dial)] {
             s.mods
                 .push(Attached::new(Port::page(model, shared.clone(), events)));
@@ -5172,6 +5378,7 @@ mod tests {
             s,
             shared,
             pad,
+            dial,
             dir,
         }
     }
@@ -5458,6 +5665,9 @@ mod tests {
         action = { macro = [{ wait = 300 }, { stopwatch = "start" }] }
         [[profiles]]
         name = "Second"
+        [[profiles.keys]]
+        key = 0
+        action = { stopwatch = "start" }
     "##;
 
     /// Press key `k` and let it go.
@@ -5503,14 +5713,168 @@ mod tests {
         assert!(b.s.runner.holding().is_empty());
         until(&mut b, |b| b.s.steps.is_empty());
         assert!(b.s.stopwatch.since.is_some());
-        // The same key of another profile is another one; back on its own, it stops it.
+        // On another profile it stops it, too, and does what it does there; other keys don't.
         tap(&mut b, 0);
         b.s.switch_profile("Second");
-        tap(&mut b, 0);
+        tap(&mut b, 1);
         assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
-        b.s.switch_profile("First");
+        let since = b.s.stopwatch.since;
         tap(&mut b, 0);
         assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+        assert_ne!(b.s.stopwatch.since, since);
+    }
+
+    #[cfg(windows)]
+    const DIAL_MACROS: &str = r##"
+        [[profiles]]
+        name = "turns"
+        [profiles.dial]
+        turn = { clockwise = { macro = [{ hold_keys = "f23" }, { wait = 10000 }] }, anticlockwise = { stopwatch = "start" } }
+        press = { stopwatch = "start" }
+        [[profiles]]
+        name = "menu"
+        [[profiles.dial.menu]]
+        label = "A"
+        action = { macro = [{ hold_keys = "f23" }, { wait = 10000 }] }
+        [[profiles.dial.menu]]
+        label = "B"
+        action = { macro = [{ hold_keys = "f24" }, { wait = 10000 }] }
+        [[profiles]]
+        name = "nothing"
+    "##;
+
+    #[cfg(windows)]
+    fn on_dial(b: &mut Bench, events: &[Event]) {
+        for e in events {
+            b.dial.send(e.clone()).unwrap();
+            b.read();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_macro_a_turn_started_can_be_stopped() {
+        let mut b = bench("turns", DIAL_MACROS);
+        let (on, back) = (Event::DialTurn(Dir::Right), Event::DialTurn(Dir::Left));
+        let push = [Event::DialPress, Event::DialRelease];
+        // More notches don't pile up.
+        on_dial(&mut b, &[on.clone(), on.clone(), on.clone()]);
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        assert_eq!(b.s.steps.len(), 1);
+        // The other way stops it, and does nothing else. The notch after that does.
+        on_dial(&mut b, std::slice::from_ref(&back));
+        assert!(b.s.steps.is_empty() && b.s.steps_wait.is_none());
+        assert!(b.s.runner.holding().is_empty() && b.s.stopwatch.since.is_none());
+        on_dial(&mut b, std::slice::from_ref(&back));
+        assert!(b.s.stopwatch.since.is_some());
+        // So does a press.
+        let since = b.s.stopwatch.since;
+        on_dial(&mut b, std::slice::from_ref(&on));
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        on_dial(&mut b, &push);
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+        assert_eq!(b.s.stopwatch.since, since);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_menu_line_stops_only_its_own_macro() {
+        let mut b = bench("menu-lines", DIAL_MACROS);
+        b.s.switch_profile("menu");
+        let push = [Event::DialPress, Event::DialRelease];
+        on_dial(&mut b, &push);
+        let a = b.s.runner.held_by(Pressable::Macro);
+        assert_eq!((a.len(), b.s.steps.len()), (1, 1));
+        // The second line's waits its turn; pressed again, it's taken out.
+        on_dial(&mut b, &[Event::DialTurn(Dir::Right)]);
+        on_dial(&mut b, &push);
+        assert_eq!(b.s.steps.len(), 4);
+        on_dial(&mut b, &push);
+        assert_eq!(b.s.steps.len(), 1);
+        assert_eq!(b.s.runner.held_by(Pressable::Macro), a);
+        // One that moves is still the same, and one that's gone ends.
+        let cfg = |menu: &str| {
+            let head = "[[profiles]]\nname = \"menu\"\n";
+            Config::parse(&format!("{head}{menu}")).unwrap()
+        };
+        let line = |n: &str, key: &str| {
+            format!(
+                "[[profiles.dial.menu]]\nlabel = \"{n}\"\naction = {{ macro = [{{ hold_keys = \"{key}\" }}, {{ wait = 10000 }}] }}\n"
+            )
+        };
+        let (first, second) = (line("A", "f23"), line("B", "f24"));
+        b.s.follow_macros(&cfg(&format!("{second}{first}")));
+        let at = b.s.steps[0].of.as_ref().unwrap().by;
+        assert_eq!(at, Started::Press(Pressable::Dial, Some(1)));
+        b.s.follow_macros(&cfg(&format!("{first}{second}")));
+        assert!(!b.s.steps.is_empty());
+        b.s.steps[0].of.as_mut().unwrap().by = Started::Press(Pressable::Dial, Some(0));
+        b.s.follow_macros(&cfg(&second));
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+        on_dial(&mut b, &[Event::DialTurn(Dir::Left)]);
+        on_dial(&mut b, &push);
+        assert_eq!(b.s.runner.held_by(Pressable::Macro), a);
+        on_dial(&mut b, &[Event::DialTurn(Dir::Right)]);
+        on_dial(&mut b, &push);
+        // Back on the first, a press stops that one, and the second's gets its turn.
+        on_dial(&mut b, &[Event::DialTurn(Dir::Left)]);
+        on_dial(&mut b, &push);
+        until(&mut b, |b| b.s.runner.is_holding(Pressable::Macro));
+        assert_ne!(b.s.runner.held_by(Pressable::Macro), a);
+        on_dial(&mut b, &[Event::DialTurn(Dir::Right)]);
+        on_dial(&mut b, &push);
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+        // Where turning does nothing, it still stops what it started elsewhere.
+        b.s.switch_profile("turns");
+        on_dial(&mut b, &[Event::DialTurn(Dir::Right)]);
+        assert!(b.s.runner.is_holding(Pressable::Macro));
+        b.s.switch_profile("nothing");
+        on_dial(&mut b, &[Event::DialTurn(Dir::Right)]);
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_macro_nothing_can_stop_any_more_ends() {
+        let mut b = bench("unplugged", HOLDING_MACRO);
+        // Another module that goes away is none of its business; its own is.
+        tap(&mut b, 0);
+        b.s.mods.retain(|a| a.module.model != Model::DialEncoder);
+        b.s.let_go_of_module();
+        b.s.run_steps();
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        let pad = b.s.mods.pop().unwrap();
+        b.s.let_go_of_module();
+        b.s.run_steps();
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+        b.s.mods.push(pad);
+        // Renamed, it's still the same profile; gone, its macro is over.
+        tap(&mut b, 0);
+        let renamed = HOLDING_MACRO.replace("First", "Renamed");
+        let to = Config::parse(&renamed).unwrap();
+        b.s.follow_macros(&to);
+        b.s.cfg = to;
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        tap(&mut b, 0);
+        assert!(b.s.steps.is_empty());
+        tap(&mut b, 0);
+        assert!(!b.s.steps.is_empty());
+        b.s.follow_macros(&Config::parse("[[profiles]]\nname = \"Second\"").unwrap());
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+        // One a program ran stops when a program says so.
+        let steps = Action::Macro(vec![Action::HoldKeys("f23".into()), Action::Wait(10000)]);
+        b.s.answer(Call::Run(steps)).unwrap();
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        assert_eq!(b.s.answer(Call::Stop).unwrap()["stopped"], true);
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+        assert_eq!(b.s.answer(Call::Stop).unwrap()["stopped"], false);
+        // One it pressed a key for stops when that is pressed again.
+        for (n, held) in [(1, 1), (2, 0)] {
+            let control = Pressable::Key(0);
+            let how = How::Press;
+            b.s.answer(Call::Press { control, how }).unwrap();
+            assert_eq!(b.s.runner.holding().len(), held, "press {n}");
+        }
     }
 
     #[cfg(windows)]

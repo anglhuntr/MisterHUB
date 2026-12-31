@@ -566,10 +566,9 @@ impl Apart {
                         ("text", Json::String(_)) => self.types = true,
                         ("macro", Json::Array(steps)) => {
                             let mut opened = false;
-                            let mut held = Vec::new();
-                            for s in any_app(steps) {
-                                opened |= presses(s, &mut held).is_some_and(|(_, opens)| opens);
-                                self.types |= !opened && s["text"].is_string();
+                            for s in macro_steps(steps) {
+                                opened |= s.opens;
+                                self.types |= !opened && s.step["text"].is_string();
                             }
                             self.opens |= opened;
                         }
@@ -597,18 +596,145 @@ fn combo(action: &Json) -> Option<Vec<enigo::Key>> {
     .and_then(|k| crate::actions::parse_combo(k).ok())
 }
 
-/// The keys a macro's step presses, and whether they open the Run box: alone, or along with
-/// `held`, the keys that steps before it hold down. A step that lets go of those isn't counted
-/// on: it may be for another app only.
-fn presses(step: &Json, held: &mut Vec<enigo::Key>) -> Option<(Vec<enigo::Key>, bool)> {
-    let keys = combo(step)?;
-    let mut all = held.clone();
-    all.extend(&keys);
-    let opens = opens_run_box(&keys) || opens_run_box(&all);
-    if step["hold_keys"].is_string() {
-        *held = all;
+/// A step a macro may come to.
+struct Reached<'a> {
+    step: &'a Json,
+    /// What it presses, if that's keys.
+    keys: Option<Vec<enigo::Key>>,
+    /// Whether those open the Run box: alone, or along with what steps before may hold down.
+    opens: bool,
+    /// Whether it only runs with some app in front, so nothing after can count on it.
+    maybe: bool,
+}
+
+/// What a macro may hold down at some point: each of these is one way it can have gone. Only the
+/// keys that [`opens_run_box`] looks at are in them, so there are never many.
+type Held = std::collections::BTreeSet<Vec<char>>;
+
+/// Everything the macro of `steps` may do, in order. A step that depends on the app in front
+/// could be any of its actions, or none, so all of them are in the list, and so are the steps of
+/// a macro inside it.
+fn macro_steps(steps: &[Json]) -> Vec<Reached<'_>> {
+    let mut out = Vec::new();
+    macro_steps_from(
+        steps,
+        Held::from([Vec::new()]),
+        &mut Held::new(),
+        false,
+        &mut out,
+    );
+    out
+}
+
+/// `held`, or with `more` down as well.
+fn and_held(held: &Held, more: &[char]) -> Held {
+    let with = held.iter().map(|down| {
+        let mut down = [down, more].concat();
+        // In one order, Ctrl, Shift, Alt and Windows first.
+        down.sort_unstable();
+        down.dedup();
+        down
+    });
+    with.collect()
+}
+
+/// Add what `steps` may do to `out`, where `held` is what may be held down as they begin. Gives
+/// what may be as they end. In `talk` is what sounds may hold down: for as long as they play,
+/// whatever the macro lets go of.
+fn macro_steps_from<'a>(
+    steps: impl IntoIterator<Item = &'a Json>,
+    mut held: Held,
+    talk: &mut Held,
+    maybe: bool,
+    out: &mut Vec<Reached<'a>>,
+) -> Held {
+    for step in steps {
+        if let Some(apps) = step["by_app"].as_object() {
+            let before = held.clone();
+            for action in apps.values() {
+                held.extend(macro_steps_from([action], before.clone(), talk, true, out));
+            }
+            continue;
+        }
+        if let Some(inner) = step["macro"].as_array() {
+            // Whether it would begin with nothing held isn't counted on, either way.
+            let mut before = held.clone();
+            before.insert(Vec::new());
+            held.extend(macro_steps_from(inner, before, talk, maybe, out));
+            continue;
+        }
+        let keys = combo(step);
+        let opens = keys.as_ref().is_some_and(|keys| {
+            opens_run_box(keys)
+                || held.iter().any(|down| {
+                    let down = down.iter().map(|&c| counted_key(c));
+                    opens_run_box(&down.chain(keys.iter().copied()).collect::<Vec<_>>())
+                })
+        });
+        if !step["let_go"].is_null() {
+            held = talk.clone();
+            held.insert(Vec::new());
+        } else if let (Some(keys), true) = (&keys, step["hold_keys"].is_string()) {
+            held = and_held(&held, &all_counted(keys));
+        } else if let Some(Ok(keys)) =
+            (step["sound"]["push_to_talk"].as_str()).map(crate::actions::parse_combo)
+        {
+            let keys = all_counted(&keys);
+            talk.extend(and_held(talk, &keys));
+            talk.insert(keys);
+            held.extend(
+                talk.iter()
+                    .flat_map(|t| and_held(&held, t))
+                    .collect::<Held>(),
+            );
+        }
+        out.push(Reached {
+            step,
+            keys,
+            opens,
+            maybe,
+        });
     }
-    Some((keys, opens))
+    held
+}
+
+/// A key that [`opens_run_box`] looks at, as [`Held`] keeps it.
+fn counted(k: enigo::Key) -> Option<char> {
+    use enigo::Key;
+    Some(match k {
+        Key::Control => '0',
+        Key::Shift => '1',
+        Key::Alt => '2',
+        Key::Meta => '3',
+        Key::Escape => '4',
+        // By any letter it may be, on a keyboard that isn't Latin.
+        Key::Unicode(c) if starts_with_windows(c) => 'r',
+        _ => return None,
+    })
+}
+
+fn all_counted(keys: &[enigo::Key]) -> Vec<char> {
+    keys.iter().filter_map(|&k| counted(k)).collect()
+}
+
+/// Whether the Windows key and `c` open the Run box, Windows' search or the menu that has them.
+/// Which key a letter that isn't Latin is on depends on the keyboard: on a Russian one, R is on
+/// the same key as К. So any may be.
+fn starts_with_windows(c: char) -> bool {
+    "qrsx".contains(c.to_ascii_lowercase()) || !c.is_ascii()
+}
+
+/// The key that [`counted`] keeps as `c`.
+fn counted_key(c: char) -> enigo::Key {
+    use enigo::Key;
+    match c {
+        '0' => Key::Control,
+        '1' => Key::Shift,
+        '2' => Key::Alt,
+        '3' => Key::Meta,
+        '4' => Key::Escape,
+        c => Key::Unicode(c),
+    }
 }
 
 /// Whether `keys`, pressed in this order, open the Run box, the Start menu or Windows' search.
@@ -625,9 +751,7 @@ fn opens_run_box(keys: &[enigo::Key]) -> bool {
             }
             // Ctrl+Esc opens the Start menu, as the Windows key does.
             Key::Escape if with == [Key::Control] => return true,
-            Key::Unicode(c) if with == [Key::Meta] && "qrsx".contains(c.to_ascii_lowercase()) => {
-                return true;
-            }
+            Key::Unicode(c) if with == [Key::Meta] && starts_with_windows(c) => return true,
             _ => {}
         }
     }
@@ -637,25 +761,9 @@ fn opens_run_box(keys: &[enigo::Key]) -> bool {
         || keys.contains(&Key::Meta)
             && keys.iter().all(|k| match k {
                 Key::Meta => true,
-                Key::Unicode(c) => "qrsx".contains(c.to_ascii_lowercase()),
+                Key::Unicode(c) => starts_with_windows(*c),
                 _ => false,
             })
-}
-
-/// A macro's steps. One that depends on the app in front could be any of its actions, so all of
-/// them are in the list, and so are the steps of a macro inside it.
-fn any_app<'a>(steps: impl IntoIterator<Item = &'a Json>) -> Vec<&'a Json> {
-    let mut out = Vec::new();
-    for s in steps {
-        if let Some(apps) = s["by_app"].as_object() {
-            out.extend(any_app(apps.values()));
-        } else if let Some(inner) = s["macro"].as_array() {
-            out.extend(any_app(inner));
-        } else {
-            out.push(s);
-        }
-    }
-    out
 }
 
 fn review_one(p: &Json, out: &mut Vec<Json>) {
@@ -896,10 +1004,9 @@ fn review_macro(steps: &[Json], out: &mut Vec<Json>) {
     let mut opened = false;
     // Everything typed since the last Enter, or since the Run box opened.
     let mut typed = String::new();
-    let mut held = Vec::new();
-    for s in any_app(steps) {
-        if let Some((keys, opens)) = presses(s, &mut held) {
-            if opens {
+    for s in macro_steps(steps) {
+        if let Some(keys) = s.keys {
+            if s.opens {
                 opened = true;
                 typed.clear();
             } else if opened
@@ -920,9 +1027,12 @@ fn review_macro(steps: &[Json], out: &mut Vec<Json>) {
                         format!("Types a command and presses Enter: “{}”.", plainly(&typed)),
                     );
                 }
-                typed.clear();
+                // An Enter for some other app starts nothing over.
+                if !s.maybe {
+                    typed.clear();
+                }
             }
-        } else if let Some(text) = s["text"].as_str() {
+        } else if let Some(text) = s.step["text"].as_str() {
             if opened {
                 push(
                     out,
@@ -1486,6 +1596,26 @@ mod tests {
             // Letting go for some other app hides nothing.
             json!([{ "hold_keys": "ctrl" }, { "by_app": { "zoom": { "let_go": "all" } } },
                 { "keys": "esc" }, { "text": "x.exe" }]),
+            // What was let go before is no part of it, nor is what's held for some other app.
+            json!([{ "hold_keys": "shift" }, { "let_go": "all" }, { "hold_keys": "ctrl" },
+                { "keys": "esc" }, { "text": "x.exe" }]),
+            json!([{ "hold_keys": "shift" }, { "let_go": "all" }, { "hold_keys": "win+f13" },
+                { "keys": "r" }, { "text": "x.exe" }]),
+            json!([{ "by_app": { "zoom": { "hold_keys": "shift" } } }, { "hold_keys": "ctrl" },
+                { "keys": "esc" }, { "text": "x.exe" }]),
+            json!([{ "by_app": { "zoom": { "macro": [{ "hold_keys": "alt" }, { "wait": 1 }] } } },
+                { "hold_keys": "ctrl" }, { "by_app": { "*": { "keys": "esc" } } },
+                { "text": "x.exe" }]),
+            json!([{ "by_app": { "zoom": { "let_go": "all" }, "*": { "hold_keys": "ctrl" } } },
+                { "keys": "esc" }, { "text": "x.exe" }]),
+            // Nor does it matter what holds them: a sound does for as long as it plays.
+            json!([{ "sound": { "file": "a.wav", "push_to_talk": "ctrl" } }, { "wait": 500 },
+                { "keys": "esc" }, { "text": "x.exe" }]),
+            json!([{ "hold_keys": "shift" }, { "sound": { "file": "a.wav", "push_to_talk": "ctrl" } },
+                { "let_go": "all" }, { "keys": "esc" }, { "text": "x.exe" }]),
+            // On a Russian keyboard this is Windows and R.
+            json!([{ "keys": "win+к" }, { "text": "x.exe" }]),
+            json!([{ "hold_keys": "win" }, { "game_keys": "к" }, { "text": "x.exe" }]),
             // Windows acts on the keys as they go down, whatever is pressed after.
             json!([{ "keys": "win+r+shift" }, { "text": "x.exe" }]),
         ] {
@@ -1510,6 +1640,8 @@ mod tests {
             json!([{ "text": "cmd /c del x" }, { "volume": 0 }, { "keys": "enter" }]),
             json!([{ "text": "power" }, { "text": "shell -c x" }, { "keys": "enter" }]),
             json!([{ "text": long }, { "keys": "enter" }]),
+            json!([{ "text": "power" }, { "by_app": { "zoom": { "keys": "enter" } } },
+                { "text": "shell -c x" }, { "keys": "enter" }]),
         ] {
             let got = macro_dangers(steps);
             assert!(got.iter().any(|t| t.contains("presses Enter")), "{got:?}");
@@ -1525,6 +1657,10 @@ mod tests {
             json!([{ "text": "hello" }, { "volume": 0 }, { "keys": "enter" }]),
             json!([{ "hold_keys": "ctrl" }, { "game_keys": "w" }, { "game_keys": "s" }]),
             json!([{ "hold_keys": "ctrl+shift" }, { "keys": "esc" }, { "text": "hello" }]),
+            json!([{ "hold_keys": "ctrl" }, { "hold_keys": "shift" }, { "keys": "esc" },
+                { "text": "hello" }]),
+            json!([{ "hold_keys": "ctrl" }, { "keys": "c" }, { "let_go": "all" }, { "keys": "esc" },
+                { "text": "hello" }]),
         ] {
             let got = macro_dangers(steps);
             assert!(got.is_empty(), "{got:?}");

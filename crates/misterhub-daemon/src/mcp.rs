@@ -99,6 +99,11 @@ fn tools() -> Json {
             },
         },
         {
+            "name": "stop_macros",
+            "description": "Stop every macro that runs or waits for its turn, and let go of the keys it holds down.",
+            "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
             "name": "show_message",
             "description": "Show short text on a key for a while, over what it shows; empty text takes the message down.",
             "inputSchema": {
@@ -212,6 +217,7 @@ fn call_tool(config: &Path, name: &str, args: &Json) -> Json {
         "follow_apps" => Some(("POST", "/api/follow", Some(pick(&["on"])))),
         "press" => Some(("POST", "/api/press", Some(pick(&["control", "how"])))),
         "run_action" => Some(("POST", "/api/action", Some(pick(&["action"])))),
+        "stop_macros" => Some(("POST", "/api/stop", Some(json!({})))),
         "show_message" => Some((
             "POST",
             "/api/message",
@@ -350,7 +356,7 @@ mod tests {
             .is_none()
         );
         let list = handle(p, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 9);
         let call = handle(
             p,
             &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_status","arguments":{}}}),

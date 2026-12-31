@@ -42,9 +42,9 @@ the answer No keeps them for next time.
 **Updates.** Once a day MisterHUB asks GitHub's public list of releases whether there's a
 newer version. Nothing about you or the PC is sent (only what any web request carries, such
 as its address). When there is one, the tray menu and Settings say so. **Check for
-updates** in Settings › General, and on its About page, asks right away. **Update now**
+updates** in Settings › About asks right away. **Update now**
 downloads the new setup from GitHub, checks it against the SHA-256 GitHub lists for it, and
-runs it quietly; MisterHUB restarts by itself. Turn the check off in Settings › General ›
+runs it quietly; MisterHUB restarts by itself. Turn the check off in Settings › About ›
 Updates, or with `update_check = false` in the config. The last answer is kept in
 `%LOCALAPPDATA%\MisterHUB\update.json`.
 
@@ -96,10 +96,14 @@ from a terminal, it prints its log there too.
   left out. In Settings the steps are **Keys held down** and **Let go of the keys**. Many online
   games don't allow macros: check the game's rules first.
 - Stopping a macro: press the same key, knob or dial again while its macro runs. The rest of it
-  is dropped, and the keys it holds go up. The press after that starts it from the beginning.
+  is dropped, and the keys it holds go up. The press after that starts it from the beginning. On
+  another page or profile the same key stops it too, and does what it does there. A macro that
+  turning started stops when you turn the other way, or press that knob or dial; until it's over,
+  more notches don't start it again. A line of the dial's menu stops only its own. A macro also
+  ends when the part of the hub it was started on is unplugged.
 - Making a macro in Settings: pick **Several steps**, then **Record…** and press the keys. Esc
-  stops. Keys held down for others are held in the macro too, and the pauses between them are
-  kept unless you turn that off. It hears keys only in that window while it says it's recording,
+  stops. Keys held down for others, or for long, are held in the macro too, and the pauses between
+  them are kept unless you turn that off. Keys go by what they type on your keyboard. It hears keys only in that window while it says it's recording,
   and not the ones Windows keeps for itself, such as those with the Windows key. **Keys in a
   row…** makes steps from a list you type, such as `w s d a w`, with a key held down meanwhile if
   you like. Turn on **For a game** to have the keys pressed as game hotkeys.
@@ -344,9 +348,9 @@ from a terminal, it prints its log there too.
   follows.
 - **Apps from the gallery…** and **Games from the gallery…** in the same menu list ready-made
   profiles in [MisterHUB-profiles](https://github.com/anglhuntr/MisterHUB-profiles) on GitHub,
-  apps and games apart, each in groups: Media, Video calls, Gaming and Desktop and editing for
-  any app or game, and ones for popular apps and games. A search that finds nothing in one
-  half offers what it found in the other. Picking one
+  apps and games apart, each from A to Z in groups down the side. **Suggested**, where it opens
+  if something in it is installed here, has those and the ones that need no app. A search looks through all
+  of them, with the best match first. **Added** marks the ones you have a profile named after. Picking one
   shows its keys and everything it would do besides pressing keys (programs it starts, text it
   types), with anything risky in red, before **Add**. A profile it's built on comes too, if you
   don't have one by that name, and so do the sounds of a soundboard, into a folder of its own under
@@ -483,7 +487,8 @@ where ours came from.
   again under the same name replaces it. **Add a program…** on Apps adds one the Start menu
   doesn't have. All of this is kept in `[library]` in the config, never in a profile.
 - A profile that follows an app shows that app's icon beside its name (in the Profile menu, the
-  top bar and the gallery) where it's installed, and its own `icon` where it isn't.
+  top bar and the gallery) where it's installed, and its own `icon` where it isn't. One that
+  follows a page or window by its title (`chrome: YouTube`) shows its own `icon` if it has one.
 - Profiles: the apps each follows, with the programs open now offered as suggestions.
 - **Based on** (Profile settings) builds a profile on another: keys, knobs, wheels, dial and
   lighting it leaves empty come from that one, so shared keys (volume, mute, the clock) live in
@@ -574,6 +579,7 @@ restarts. Requests addressed to any other host name are refused, so web pages ca
 | `POST /api/follow`     | `{"on": false}` (profiles that follow the app in front)      |
 | `POST /api/press`      | `{"control": "key:3", "how": "hold"}`: what that control does |
 | `POST /api/action`     | `{"action": {"media": "play_pause"}}`: any config action     |
+| `POST /api/stop`       | (stops every macro that runs, or waits for its turn)         |
 | `POST /api/message`    | `{"key": 3, "text": "Build done", "seconds": 10, "color": "#2E7D32"}`; `"text": ""` clears it |
 | `GET /api/config`      | (the whole config as JSON)                                   |
 | `PUT /api/config`      | `{"config": {...}}`: the whole config, changed; refused if invalid |
@@ -596,7 +602,7 @@ Invoke-RestMethod -Method Post "http://127.0.0.1:$($api.port)/api/message" `
 
 `MisterHUB --mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin/stdout that
 passes its tools (`get_status`, `switch_profile`, `follow_apps`, `press`, `run_action`,
-`show_message`, `get_config`, `set_config`) to the running MisterHUB through this API. To
+`stop_macros`, `show_message`, `get_config`, `set_config`) to the running MisterHUB through this API. To
 connect Claude Code:
 
 ```powershell

@@ -1065,6 +1065,8 @@ fn recorded(steps: &Json) -> Option<Json> {
 
 /// A key held this long is held on purpose, not just pressed.
 const HELD_MS: u64 = 500;
+/// Ctrl and the like, held for another key, are held a while by anyone who takes their time.
+const HELD_FOR_ANOTHER_MS: u64 = 1500;
 
 /// A key pressed while recording: when, as the number of the event and in milliseconds.
 struct Pressed<'a> {
@@ -1116,13 +1118,23 @@ fn as_steps(events: &[(String, bool, u64)], game: bool, pauses: bool) -> Vec<Jso
     let covers = |p: &Pressed, q: &Pressed| p.covers(q);
     // Those pressed for themselves, not to go with another.
     let own = |p: &Pressed| !pressed.iter().any(|q| covers(p, q));
-    let held = |p: &Pressed| {
-        if own(p) {
-            p.until - p.at >= HELD_MS
-        } else {
-            pressed.iter().filter(|q| covers(p, q) && own(q)).count() > 1
-        }
+    // Those held for long, which is then part of what they do.
+    let long = |p: &Pressed| {
+        let slow = p.modifier() && !own(p);
+        p.until - p.at >= if slow { HELD_FOR_ANOTHER_MS } else { HELD_MS }
     };
+    // Let go long before the key it was held for is, so that's only held with it until then.
+    let before = |p: &Pressed| {
+        pressed
+            .iter()
+            .any(|q| covers(p, q) && long(q) && p.until + HELD_MS <= q.until)
+    };
+    let held = |p: &Pressed| {
+        let several = || pressed.iter().filter(|q| covers(p, q) && own(q)).count() > 1;
+        long(p) || before(p) || several()
+    };
+    // Whether how long things take counts at event `n`.
+    let timed = |n: usize| pauses || pressed.iter().any(|p| p.down < n && n <= p.up && long(p));
 
     let mut out: Vec<Json> = Vec::new();
     let mut holding: Vec<&str> = Vec::new();
@@ -1149,11 +1161,11 @@ fn as_steps(events: &[(String, bool, u64)], game: bool, pauses: bool) -> Vec<Jso
             if !own && !held {
                 continue;
             }
-            if pauses {
+            if timed(n) {
                 wait(&mut out, since, p.at);
             }
             let mut keys: Vec<&str> = Vec::new();
-            if own {
+            if own || long(p) {
                 let with = pressed.iter().filter(|q| covers(q, p));
                 keys.extend(with.map(|q| q.key).filter(|k| !holding.contains(k)));
             }
@@ -1173,11 +1185,10 @@ fn as_steps(events: &[(String, bool, u64)], game: bool, pauses: bool) -> Vec<Jso
                 kept = out.len();
             }
         } else if let Some(p) = pressed.iter().find(|p| p.up == n && held(p)) {
-            let own = own(p);
-            if pauses || own {
+            if timed(n) {
                 wait(&mut out, since, p.until);
             }
-            if own {
+            if long(p) {
                 kept = out.len();
             }
             // All of them go up, so those still down are held again.
@@ -1200,10 +1211,7 @@ fn as_steps(events: &[(String, bool, u64)], game: bool, pauses: bool) -> Vec<Jso
         }
     }
     // Held to the very end.
-    if let Some(p) = pressed
-        .iter()
-        .rfind(|p| p.up == usize::MAX && own(p) && held(p))
-    {
+    if let Some(p) = pressed.iter().rfind(|p| p.up == usize::MAX && long(p)) {
         wait(&mut out, since, p.until);
         kept = out.len();
     }

@@ -12,6 +12,7 @@
 //! | POST   | /api/follow    | `{"on": true}`                                |
 //! | POST   | /api/press     | `{"control": "key:3", "how": "hold"}`         |
 //! | POST   | /api/action    | `{"action": {"media": "play_pause"}}`         |
+//! | POST   | /api/stop      | (macros that run, or wait for their turn)     |
 //! | POST   | /api/message   | `{"key": 3, "text": "Done", "seconds": 10}`   |
 //! | GET    | /api/config    |                                               |
 //! | PUT    | /api/config    | `{"config": {...}}`, the whole config         |
@@ -55,6 +56,8 @@ pub enum Call {
         how: How,
     },
     Run(Action),
+    /// Stop every macro.
+    Stop,
     Message(Message),
     /// Something happened in a Claude Code session.
     Claude(Box<News>),
@@ -335,6 +338,7 @@ fn route(ctx: &Ctx, method: &str, path: &str, body: &Json) -> Result<Reply, Stri
             },
         },
         ("POST", "/api/action") => Call::Run(parse_action(&body["action"])?),
+        ("POST", "/api/stop") => Call::Stop,
         ("POST", "/api/message") => Call::Message(parse_message(body)?),
         ("POST", CLAUDE) => match body["answer_for"].as_u64() {
             Some(id) => Call::ClaudeAnswer(id),
