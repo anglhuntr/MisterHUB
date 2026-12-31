@@ -43,6 +43,10 @@ const MOST_WAITING_EACH: usize = 3;
 const MOST_VIEWERS: usize = 12;
 /// A page says something every two seconds; one not heard from for this long is gone.
 const SILENT: Duration = Duration::from_secs(8);
+/// One not heard from for this long isn't holding anything down any more, as far as is known: a
+/// key that repeats mustn't go on when a phone drops off the network. Two of what it says may be
+/// late, as they can be on Wi-Fi, without a key held to talk going up.
+const LETS_GO: Duration = Duration::from_secs(5);
 /// How long someone has to send a request, or to prove who they are.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -657,6 +661,11 @@ fn show(line: &mut Line, who: &Who, ctx: &Ctx, held: &mut Vec<On>) {
         if heard.elapsed() > SILENT {
             return;
         }
+        if heard.elapsed() > LETS_GO {
+            for on in held.drain(..) {
+                ctx.shared.press(on, false);
+            }
+        }
         if checked.elapsed() > Duration::from_secs(2) {
             checked = Instant::now();
             if let Who::Phone(k) = who
@@ -965,6 +974,22 @@ mod tests {
         // Gone without letting go: the key comes up.
         drop(ws);
         assert_eq!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+    }
+
+    #[test]
+    fn a_page_gone_quiet_holds_nothing_down() {
+        let (s, shared) = server(Some("k"));
+        let (pad, _dial) = shared.plug_in();
+        let mut ws = connect(s.port, &format!("http://127.0.0.1:{}", s.port)).unwrap();
+        assert_eq!(prove(&mut ws, "k")["t"], "in");
+        ws.say(r#"{"down":"key:2"}"#);
+        let wait = LETS_GO * 2;
+        assert_ne!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+        assert_eq!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
+        // It may be back: letting go then is nothing new, and pressing works.
+        ws.say(r#"{"up":"key:2"}"#);
+        ws.say(r#"{"down":"key:2"}"#);
+        assert_ne!(pad.recv_timeout(wait).unwrap(), Event::Keys([false; 15]));
     }
 
     #[test]

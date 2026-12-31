@@ -34,6 +34,7 @@ static STORE: Store = Store::Secret(secrets::DISCORD);
 
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Seen {
+    connected: bool,
     muted: bool,
     deafened: bool,
     push_to_talk: bool,
@@ -59,6 +60,11 @@ pub fn muted() -> bool {
 
 pub fn deafened() -> bool {
     seen().deafened
+}
+
+/// Whether there's a connection to Discord, so what's said here is so.
+pub fn connected() -> bool {
+    seen().connected
 }
 
 pub fn in_voice() -> bool {
@@ -251,7 +257,10 @@ impl Conn {
             wire,
             buf: Vec::new(),
             next_id: 0,
-            state: Seen::default(),
+            state: Seen {
+                connected: true,
+                ..Seen::default()
+            },
             changed: true,
         };
         c.send(HELLO, &json!({ "v": 1, "client_id": client_id }))?;

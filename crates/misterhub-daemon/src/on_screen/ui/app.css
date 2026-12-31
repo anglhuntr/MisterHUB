@@ -82,6 +82,10 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 /* On its side, the keys and the rest stand next to each other, and the rest scrolls by itself. */
 .wide #hub { flex-direction: row; justify-content: center; overflow: visible; padding-top: 4px; mask-image: none; }
 .wide #controls { width: 264px; max-height: 100%; overflow-y: auto; scrollbar-width: none; padding: 3px 0; }
+/* What doesn't fit fades out at the edge it goes on past. */
+.wide #controls.below { mask-image: linear-gradient(#000 calc(100% - 34px), #0000); }
+.wide #controls.above { mask-image: linear-gradient(#0000, #000 34px); }
+.wide #controls.above.below { mask-image: linear-gradient(#0000, #000 34px calc(100% - 34px), #0000); }
 
 #dial, #knobs { display: flex; justify-content: center; gap: 12px 18px; flex-wrap: wrap; }
 #dial, #knobs, #faders { flex: none; }
@@ -95,7 +99,7 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 .round .mark { position: absolute; inset: 12%; border-radius: 50%; pointer-events: none; background: repeating-conic-gradient(#0a0a0c 0 3deg, #55555c 5deg 7deg, #0a0a0c 9deg); box-shadow: 0 3px 7px #000b; }
 .round::after { content: ""; position: absolute; inset: 20%; border-radius: 50%; pointer-events: none; background: conic-gradient(from 20deg, #8f8f96, #3a3a3f 12%, #77777d 22%, #2f2f33 34%, #6a6a70 45%, #a9a9b0 52%, #3c3c41 63%, #7d7d83 73%, #303034 85%, #8f8f96); box-shadow: 0 0 0 2px #0c0c0e; }
 #dial .round { width: min(60vw, 170px * var(--big)); height: min(60vw, 170px * var(--big)); }
-.wide #dial .round { width: clamp(90px, 32vh, 170px); height: clamp(90px, 32vh, 170px); }
+.wide #dial .round { width: calc(clamp(90px, 32vh, 170px) * var(--big)); height: calc(clamp(90px, 32vh, 170px) * var(--big)); }
 .wide #dial, .wide #knobs { gap: 10px 8px; }
 /* The dial: a ribbed rim round black glass, with the screen in it. */
 #dial .round { background: radial-gradient(circle closest-side, #050506 0 83%, #3d3d43 84%, #0a0a0c 86%, #1d1d20 86.5%); }

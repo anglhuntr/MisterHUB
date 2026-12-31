@@ -354,6 +354,13 @@ impl Renderer {
         } else {
             LabelPosition::Middle
         });
+        // Over a darkened picture or icon, a title nobody chose a colour for is white, whatever
+        // the key's own colour is.
+        let on_dark = match f.skin {
+            Some(s) if s.text.is_none() => Color([255, 255, 255]),
+            _ => f.fg,
+        };
+        let on_picture = if f.image.is_some() { on_dark } else { f.fg };
         // The part of the key the icon has: all of it, or what the label's band leaves.
         let mut icon_area = (0.0, hf);
         let mut middle_label = None;
@@ -382,7 +389,7 @@ impl Renderer {
                 if f.image.is_some() {
                     darken(&mut img, y0 as u32, y1 as u32);
                 }
-                self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, f.fg);
+                self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, on_picture);
             }
         }
         if let Some(art) = f.icon {
@@ -420,7 +427,7 @@ impl Renderer {
         if let Some(text) = middle_label {
             let max_px = f.size.map_or(40.0, f32::from) * f.scale;
             let px = self.fit_px(text, wf - 2.0 * pad, hf - 2.0 * pad, max_px);
-            self.draw_text_at(&mut img, text, wf / 2.0, hf / 2.0, px, f.fg);
+            self.draw_text_at(&mut img, text, wf / 2.0, hf / 2.0, px, on_picture);
         }
         if let Some(text) = over_label {
             // Over the icon, on a darkened band so it reads.
@@ -433,7 +440,7 @@ impl Renderer {
                 (hf - band, hf)
             };
             darken(&mut img, y0 as u32, y1 as u32);
-            self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, f.fg);
+            self.draw_text_at(&mut img, text, wf / 2.0, (y0 + y1) / 2.0, px, on_dark);
         }
         if let Some(dot) = f.dot {
             draw_dot(&mut img, dot);
@@ -579,7 +586,16 @@ impl Renderer {
                     // As Settings lays it out: the number 64 px and the caption 15 px (CSS
                     // font sizes), stacked 6 px apart and centred together.
                     let em = self.css_px(s);
-                    self.draw_text_in(&mut img, value, cx, cy - 12.0 * s, 128.0 * s, 64.0 * em, fg);
+                    // A long one, such as 1:30:00, is as large as leaves the arc free: its top
+                    // corners are what comes near it. Digits are 0.72 of their font size high.
+                    let mut size = 64.0;
+                    while size > 20.0
+                        && (self.measure(value, size * em).0 / 2.0 / s).hypot(12.0 + 0.36 * size)
+                            > ARC_OUTER - ARC_WIDTH - 3.0
+                    {
+                        size -= 1.0;
+                    }
+                    self.draw_text_in(&mut img, value, cx, cy - 12.0 * s, 128.0 * s, size * em, fg);
                     self.draw_text_in(
                         &mut img,
                         &crate::i18n::tr(caption),
@@ -747,7 +763,7 @@ impl Renderer {
         let (cx, wf, hf) = (w as f32 / 2.0, w as f32, h as f32);
         let pad = wf / 12.0;
         let k = wf / KEY_PX;
-        let dimmed = |c: Color| Color(c.0.map(|v| (v as u16 * 3 / 5) as u8));
+        let quiet = keystyle::quiet_on(bg, fg, 0.6);
         match view {
             View::Reading {
                 value,
@@ -756,7 +772,7 @@ impl Renderer {
                 dim,
                 ..
             } => {
-                let vfg = if *dim { dimmed(fg) } else { fg };
+                let vfg = if *dim { quiet } else { fg };
                 let bar_h = if level.is_some() { 5.0 * k } else { 0.0 };
                 let wide = wf - 2.0 * pad;
                 // Smaller rather than cut short: "12:59 PM" needs its last letters.
@@ -769,13 +785,19 @@ impl Renderer {
                     hf - pad - bar_h - 9.0 * k,
                     wide,
                     13.0 * k,
-                    dimmed(fg),
+                    quiet,
                 );
                 if let Some(level) = level {
                     let (x0, x1) = (pad, wf - pad);
                     let (y0, y1) = (hf - pad - bar_h, hf - pad);
                     let split = x0 + (x1 - x0) * (*level as f32 / 100.0);
-                    let fill = if *dim { Rgb(dimmed(fg).0) } else { ACCENT };
+                    let fill = if *dim {
+                        Rgb(quiet.0)
+                    } else if keystyle::stands_out(Color(ACCENT.0), bg) {
+                        ACCENT
+                    } else {
+                        Rgb(fg.0)
+                    };
                     for (x, y, p) in img.enumerate_pixels_mut() {
                         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                         if fx >= x0 && fx < x1 && fy >= y0 && fy < y1 {
@@ -806,7 +828,7 @@ impl Renderer {
                         pause_bars(&mut img, cx, hf / 2.0, 22.0 * k);
                     }
                 } else {
-                    let tfg = if *playing { fg } else { dimmed(fg) };
+                    let tfg = if *playing { fg } else { quiet };
                     let (w, h) = (wf - 2.0 * pad, hf - 2.0 * pad);
                     self.draw_text_fit(&mut img, title, w, h, 18.0 * k, tfg);
                 }
@@ -900,6 +922,59 @@ impl Renderer {
             shown = c.into_iter().collect::<String>().trim_end().to_owned() + "…";
         }
         self.draw_text_at(img, &shown, cx, cy, px, fg);
+    }
+
+    /// A note on the computer's screen: see [`crate::notice`]. `wide` × `tall` at a `scale` of 1.
+    pub fn notice(
+        &self,
+        (wide, tall): (f32, f32),
+        scale: f32,
+        n: &crate::notice::Notice,
+    ) -> RgbaImage {
+        let (w, h) = ((wide * scale).round(), (tall * scale).round());
+        let mut img = RgbImage::from_pixel(w as u32, h as u32, Rgb([27, 27, 31]));
+        let side = 18.0 * scale;
+        let px = 15.0 * self.css_px(scale);
+        let bar = n.level.is_some();
+        let mid = if bar { h * 0.38 } else { h * 0.5 };
+        let fg = if n.dim { GREY } else { Color([255, 255, 255]) };
+        let value = self.line_width(&n.value, px);
+        let room = w
+            - 2.0 * side
+            - if value > 0.0 {
+                value + 12.0 * scale
+            } else {
+                0.0
+            };
+        let title = self.shorten(&n.title, room, px);
+        let from = side + self.line_width(&title, px) / 2.0;
+        self.draw_text_at(&mut img, &title, from, mid, px, Color([214, 214, 222]));
+        self.draw_text_at(&mut img, &n.value, w - side - value / 2.0, mid, px, fg);
+        if let Some(level) = n.level {
+            let (y, r) = (h * 0.74, 2.5 * scale);
+            let end = side + (w - 2.0 * side) * f32::from(level) / 100.0;
+            let fill = if n.dim {
+                Rgb([120, 124, 132])
+            } else {
+                ARC_FILL
+            };
+            pill(&mut img, (side, w - side), y, r, ARC_TRACK);
+            if level > 0 {
+                pill(&mut img, (side, end.max(side + 2.0 * r)), y, r, fill);
+            }
+        }
+        // Rounded corners, with a thin lighter edge to tell it from a dark window.
+        let (round, edge) = (14.0 * scale, scale.max(1.0));
+        RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let out = |p: f32, most: f32| (round - p).max(p - (most - round)).max(0.0);
+            let far = round - out(px, w).hypot(out(py, h));
+            let far = far.min(px).min(w - px).min(py).min(h - py);
+            let on_edge = (edge - far + 0.5).clamp(0.0, 1.0);
+            let c = blend(*img.get_pixel(x, y), Rgb([74, 74, 82]), on_edge).0;
+            let solid = (far + 0.5).clamp(0.0, 1.0) * 245.0;
+            image::Rgba([c[0], c[1], c[2], solid as u8])
+        })
     }
 
     /// Draw `text` centred on (`cx`, `cy`), each line centred horizontally.
@@ -1136,6 +1211,19 @@ fn disc(img: &mut RgbImage, (cx, cy): (f32, f32), r: f32, fill: Rgb<u8>) {
         for x in span(cx, w) {
             let away = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
             let p = img.get_pixel_mut(x, y);
+            *p = blend(*p, fill, r - away + 0.5);
+        }
+    }
+}
+
+/// A bar with round ends, `r` either side of `y`.
+fn pill(img: &mut RgbImage, (from, to): (f32, f32), y: f32, r: f32, fill: Rgb<u8>) {
+    let rows = (y - r - 1.0).max(0.0) as u32..((y + r + 2.0) as u32).min(img.height());
+    for py in rows {
+        for px in from as u32..(to.ceil() as u32).min(img.width()) {
+            let x = (px as f32 + 0.5).clamp(from + r, (to - r).max(from + r));
+            let away = (px as f32 + 0.5 - x).hypot(py as f32 + 0.5 - y);
+            let p = img.get_pixel_mut(px, py);
             *p = blend(*p, fill, r - away + 0.5);
         }
     }
@@ -1422,6 +1510,79 @@ mod tests {
         };
         assert_eq!(r.live_screen((240, 240), &long).dimensions(), (240, 240));
         assert_ne!(reading.signature(), long.signature());
+    }
+
+    #[test]
+    fn what_a_reading_says_can_be_read_on_any_key() {
+        let Some(r) = renderer() else { return };
+        let white = Color([255, 255, 255]);
+        // As before on a dark key.
+        let on_black = keystyle::quiet_on(Color([0, 0, 0]), white, 0.6);
+        assert!(
+            on_black.0.iter().all(|v| (152..=154).contains(v)),
+            "{on_black:?}"
+        );
+        // On orange, its name is lighter than the grey that was lost there.
+        let orange = Color([181, 91, 0]);
+        assert!(keystyle::quiet_on(orange, white, 0.6).0[1] > 215);
+        // A bar as blue as the key is drawn as the title is.
+        let reading = |value: &str| View::Reading {
+            value: value.into(),
+            caption: "TIMER".into(),
+            level: Some(100),
+            dim: false,
+            art: Art::Plain,
+        };
+        let key = r.live_key((72, 72), Color(ACCENT.0), white, &reading("65%"));
+        assert_eq!(*key.get_pixel(12, 72 - 9), Rgb([255; 3]));
+        // Nothing comes near the dial's arc, however long the time left is.
+        for value in ["100", "25:00", "1:30:00"] {
+            let img = r.live_screen((240, 240), &reading(value));
+            let s = 240.0 / 152.0;
+            for (x, y, p) in img.enumerate_pixels() {
+                let far = (x as f32 - 119.5).hypot(y as f32 - 119.5) / s;
+                if far > ARC_OUTER - ARC_WIDTH - 2.5 && far < ARC_OUTER - ARC_WIDTH - 1.0 {
+                    assert!(p.0[1] < 60, "{value} at {x}, {y}: {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_over_a_picture_is_white_on_a_light_key_too() {
+        let Some(r) = renderer() else { return };
+        let white = Color([255, 255, 255]);
+        let picture = DynamicImage::ImageRgb8(RgbImage::from_pixel(72, 72, Rgb([20, 20, 30])));
+        for style in [KeyStyle::Classic, KeyStyle::Gradient] {
+            let skin = Skin {
+                style,
+                color: Some(white),
+                text: None,
+                icon: None,
+            };
+            let face = |image| {
+                r.face(
+                    (72, 72),
+                    &Face {
+                        image,
+                        label: Some("Title"),
+                        position: Some(LabelPosition::Bottom),
+                        skin: Some(skin),
+                        ..Face::plain(white, skin.fg())
+                    },
+                )
+            };
+            let light = |img: &RgbImage| img.pixels().filter(|p| p[1] > 200).count();
+            assert!(
+                light(&face(Some(&picture))) > 20,
+                "{style:?}: gone on the picture"
+            );
+            let on_key = face(None);
+            assert!(
+                on_key.pixels().any(|p| p[1] < 60),
+                "{style:?}: gone on the key"
+            );
+        }
     }
 
     #[test]

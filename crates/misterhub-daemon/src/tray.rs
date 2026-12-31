@@ -79,11 +79,14 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
     menu.append(&follow)?;
     menu.append(&pin)?;
     menu.append(&lights)?;
-    menu.append(&reload)?;
-    menu.append(&edit)?;
-    menu.append(&open_log)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&autostart_item)?;
+    // What hardly anyone needs, out of the way.
+    let advanced = Submenu::new("Advanced", true);
+    advanced.append(&reload)?;
+    advanced.append(&edit)?;
+    advanced.append(&open_log)?;
+    menu.append(&advanced)?;
     menu.append(&PredefinedMenuItem::separator())?;
     menu.append(&quit)?;
 
@@ -141,6 +144,7 @@ pub fn run(ctl: TrayCtl) -> anyhow::Result<()> {
             for (s, item) in &switch {
                 item.set_text(tr(light_word(*s)));
             }
+            advanced.set_text(tr("Advanced"));
             reload.set_text(tr("Reload config"));
             edit.set_text(tr("Edit config…"));
             open_log.set_text(tr("Open log"));

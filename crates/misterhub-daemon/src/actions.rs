@@ -349,7 +349,9 @@ impl Runner {
             | Action::Stopwatch(_)
             | Action::Claude(_)
             | Action::Pin(_)
+            | Action::LastProfile(_)
             | Action::Menu(_)
+            | Action::NextJob(_)
             | Action::Plugin(_) => {}
             Action::HubBrightness(n) => return Ok(Effect::HubBrightness(*n)),
             Action::Page(to) => return Ok(Effect::Page(*to)),

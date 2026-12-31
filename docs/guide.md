@@ -7,7 +7,8 @@ documented in [`examples/config.toml`](../examples/config.toml).
 ## Tray menu
 
 `MisterHUB.exe` runs in the notification area. Started by hand it opens the settings window too;
-at sign-in and after an update it starts with `--background` and stays in the tray. Left-click
+at sign-in it starts with `--background` and stays in the tray, and so it does after an update,
+unless Settings was open: then that opens again, on the page it was on. Left-click
 its icon to open the settings window, which opens where it was last, at the same size.
 The right-click menu shows how many modules are connected and has:
 
@@ -18,10 +19,10 @@ The right-click menu shows how many modules are connected and has:
   the menu shows which program it is for.
 - **Stay on this profile**: keeps the hub on the profile it's on, whatever app is in front,
   until you untick it or MisterHUB restarts.
-- **Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
+- **Advanced › Reload config** and **Edit config…** (opens the file in Notepad). Saved changes are also
   picked up on their own within a second; a config with errors is ignored and the old one kept,
   with the reason in the log.
-- **Open log**: `%LOCALAPPDATA%\MisterHUB\MisterHUB.log` (or `--log <file>`).
+- **Advanced › Open log**: `%LOCALAPPDATA%\MisterHUB\MisterHUB.log` (or `--log <file>`).
 - **Start with Windows** (in Settings › General too): adds or removes `MisterHUB` under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the exe it was ticked from
   (with `--background`).
@@ -44,7 +45,7 @@ newer version. Nothing about you or the PC is sent (only what any web request ca
 as its address). When there is one, the tray menu and Settings say so. **Check for
 updates** in Settings › About asks right away. **Update now**
 downloads the new setup from GitHub, checks it against the SHA-256 GitHub lists for it, and
-runs it quietly; MisterHUB restarts by itself. Turn the check off in Settings › About ›
+runs it quietly; MisterHUB restarts by itself, and Settings opens again if it was open. Turn the check off in Settings › About ›
 Updates, or with `update_check = false` in the config. The last answer is kept in
 `%LOCALAPPDATA%\MisterHUB\update.json`.
 
@@ -83,6 +84,25 @@ from a terminal, it prints its log there too.
   (`double`). A control with only a press action still fires the moment it goes down; with a
   hold, a short press fires on release; with a double press, a short press waits a moment
   (300 ms) for a second one. `[timing]` sets `hold_ms` and `double_ms`.
+- MisterHUB can do things by itself, with no key pressed: `[[automatic]]` has a `when` (as for looks
+  and status lights, or `"locked"`: the PC is locked, on Windows only), and an action for
+  when that `starts`, one for when it `ends`, or both:
+
+  ```toml
+  [[automatic]]
+  when = "locked"
+  starts = { lights = "off" }
+  ends = { lights = "on" }
+  ```
+
+  They go on in every profile and aren't part of one, so a profile you add from someone else does
+  nothing unasked. What's so already when MisterHUB starts doesn't count as starting. Each rests two
+  seconds after it did something, and none can answer Claude Code. In Settings they're under
+  **Automatic**.
+- A key can do its press action again and again while it's held: `repeat = 100`, every 100
+  milliseconds (30 to 10000), for volume, undo or scrolling. It starts after a moment, stops when you
+  let go or when it doesn't work, and waits for its own macro to end. A key with a `hold`, `double`,
+  `toggle` or `confirm`, or one for Claude Code, doesn't repeat. In Settings it's under More options.
 - Push to talk: `{ hold_keys = "f13" }` holds keys down for as long as you hold the key, the
   knob or the dial. Give the app the same keys. They go up when you let go, and also when the
   profile or page changes, the module is unplugged, the hub goes dark or MisterHUB stops, so
@@ -120,6 +140,13 @@ from a terminal, it prints its log there too.
   action = { profile = "Work" } }]` under `[profiles.dial]`, up to 30 lines. It takes the place
   of the dial's turn, press and screen; `hold` and `double` still work. A profile built on
   another has its menu too, unless its own dial does something or has `menu = []`.
+- Several jobs for one knob: under **More jobs**, add what else a knob or the dial should turn. A
+  press then goes on to the next, round and round, and turning adjusts it; a hold or a double press
+  still does what it's set to. Each job can light the knob in a color of its own, or show another
+  reading on the dial's screen, so you can see which is on. In a config:
+  `jobs = [{ label = "Hardness", color = "#00C853", turn = { clockwise = { keys = "shift+]" },
+  anticlockwise = { keys = "shift+[" } } }]` under `[profiles.knobs.left]`, or with `screen = "mic"`
+  in place of a color under `[profiles.dial]`; up to 8, after the control's own `turn`.
 - Live keys and dial: a key with `show = "..."`, or the dial's `screen`, shows a reading that
   keeps itself up to date: `clock` (in Windows' own time and date format), `volume`,
   `app_volume` (the app in front), `mic`, `cpu`, `ram`, `gpu`, `timer`, `weather`, `cpu_temp`,
@@ -183,6 +210,10 @@ from a terminal, it prints its log there too.
   `brightness` and the `lights` it's for (`all`, `base`, `knobs`, `sliders`) if wanted, goes over
   the profile's lighting. The same again takes it off, and so do `{ lighting = "profile" }` and
   switching profiles.
+- On Windows, a key for an app (one with `running`) brings the app's window forward when it's open,
+  and goes on to the app's next window when pressed again; otherwise it starts the app.
+  `start_again = true` (**Bring it forward when it's open**, off) starts it on every press. So does
+  a key that hands the app something to open, such as `run = ["chrome.exe", "https://…"]`.
 - A key with `running = "Spotify"` has a green dot in its corner while that app has a window
   open. Keys dragged from Settings' **Apps** list have it, and close the app when held; both can
   be turned off under the key's action.
@@ -234,6 +265,12 @@ from a terminal, it prints its log there too.
 - Home Assistant: `{ home_assistant = { service = "light.toggle", entity = "light.desk" } }`
   calls a service, with any extra `data = { brightness_step_pct = 10 }`. `[home_assistant]`
   gives its address (`url = "http://homeassistant.local:8123"`).
+  Keys show how things are, read every two seconds while they're on the hub: a key with
+  `show = "home"` and `entity = "sensor.living_room"` shows that reading, a light's brightness or a
+  state such as Open, with its name or the key's label under it. A key that switches something has a
+  green dot while it's on (`dot = false` leaves it out). Looks and status lights can use
+  `when = { home = { entity = "light.desk" } }`, for on, open, unlocked, playing or home, or one state
+  as Home Assistant writes it: `{ entity = "climate.hall", is = "heat" }`.
 - The OBS password and the Home Assistant token are set in **Settings › Connections**. MisterHUB
   keeps them encrypted for your Windows account in `%LOCALAPPDATA%\MisterHUB\secrets.bin`,
   never in the config, so sharing a config or a profile never shares them. **Test** tries what's
@@ -346,7 +383,7 @@ from a terminal, it prints its log there too.
 - The hub and Settings show the same profile: picking, adding or importing one in Settings
   puts it on the hub (a new one once it's saved), and when the hub changes profile, Settings
   follows.
-- **Apps from the gallery…** and **Games from the gallery…** in the same menu list ready-made
+- **From the gallery…** in the same menu, or **Gallery** at the top of the action list, shows ready-made
   profiles in [MisterHUB-profiles](https://github.com/anglhuntr/MisterHUB-profiles) on GitHub,
   apps and games apart, each from A to Z in groups down the side. **Suggested**, where it opens
   if something in it is installed here, has those and the ones that need no app. A search looks through all
@@ -373,6 +410,8 @@ from a terminal, it prints its log there too.
   beats a plain one. Picking a profile by hand (tray, a key, settings) makes it the one to go
   back to, and it stays put until you change to another program. Each app belongs to one
   profile.
+- `{ last_profile = true }` (**Back to the last profile**) goes to the profile that was on before
+  this one, whatever brought this one up; pressed there, it comes back.
 - To keep the hub on a profile whatever app is in front, pin it: the pin beside the profile's
   name in Settings, **Stay on this profile** in the tray menu, or a key with
   `{ pin = "toggle" }` (`"on"`, `"off"`), which has a green dot meanwhile. You can still pick
@@ -404,12 +443,12 @@ away, the list of ready-made actions and the PC's apps.
 - Drag a key onto another to swap them, or onto the panel to clear it. Hold it over a page's tab
   on the way to drop it on that page.
 - Clicking a key, knob, wheel, fader or the dial opens its settings; an empty key opens the list,
-  which stays for the next one. The panel shows the title and where it goes, the icon, background and action up front; hold
-  and press twice, title size, pictures, toggle states, looks and plugins are under
+  which stays for the next one. The panel shows what a press does first, then the title and where it
+  goes, the icon and the background; hold and press twice, repeating while held, title size, pictures, toggle states, looks and plugins are under
   **More options**. Drag the panel's left edge to make it wider.
-- The gear opens Settings (General, Profile, Lighting, Connections, Phone & Screen,
-  Plugins, Advanced, About)
-  over the hub; **Done** goes back. Colors are one click on a swatch, or any color from the
+- The gear opens Settings (General, Profile, Lighting, Automatic, Connections, Phone & Screen,
+  Plugins, Advanced, About) over the hub; **Find a setting** looks through all of them, and
+  **Done** goes back. Colors are one click on a swatch, or any color from the
   rainbow swatch.
 - **Language** (General › Appearance) sets the language of Settings, the tray menu and the words
   MisterHUB draws on the hub: like Windows, English, Español, Français, Deutsch, 日本語 or 简体中文
@@ -418,10 +457,10 @@ away, the list of ready-made actions and the PC's apps.
   and key labels stay as you wrote them. The hub draws Chinese, Japanese and Korean letters with
   a Windows font that has them.
 - The first time Settings opens, a short tour points out the hub, the action list, the panel,
-  the modules' gears, profiles and Settings. **Show the tour again** is under General › Start-up.
+  the modules' gears, profiles and Settings. **Show the tour again** is under About › Help and ideas.
 - Click the light bulb on the base, the knobs or the faders for the LEDs. The **Profile** dropdown switches profiles; the ★ marks the one
-MisterHUB starts in. Modules that aren't plugged in are hidden; **Show … modules that aren't
-connected** under the hub brings them back, dimmed, to set them up ahead. Point at a dimmed one to
+MisterHUB starts in. Modules that aren't plugged in are hidden; **Show unplugged
+modules** under the hub brings them back, dimmed, to set them up ahead. Point at a dimmed one to
 see its name.
 
 The board is laid out the way your modules sit on the base, turned the way they are turned, and
@@ -442,6 +481,15 @@ so the monitors never turn off and it never sleeps; lying flat, the reports stop
 stops them otherwise. MisterHUB notices and says so in the tray and across the top of Settings.
 For a hub that stays on a stand, **Don't warn me again** on that message, or General › **Hub**,
 turns the warning off (`tilt_warning = false` in the config).
+
+On Windows, a small note near the bottom of the computer's screen shows the level a knob, wheel,
+dial or fader just set, or which way one with a name of its own was turned ("Brush size →"). It
+stays away while a game or a talk fills the screen. General › **Hub** › **Show on this PC's screen**
+adds the profile that comes up, or turns it off (`notices = "all"` or `"off"`).
+
+While the PC is locked (on Windows), the keys, knobs and dial do nothing, on the hub and on a phone: a key
+pressed then shows that it didn't work. General › **Hub** › **Rest while the PC is locked** turns
+that off (`rest_while_locked = false`), for a hub that should keep playing music or switching lights.
 
 Settings is light or dark like Windows, or always one or the other (General › **Appearance**,
 kept as `theme` in the config). Only the window changes: the picture of the hub stays black,

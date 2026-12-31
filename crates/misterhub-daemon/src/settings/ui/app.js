@@ -48,6 +48,9 @@ const T = { lang: 'en', machine: false, words: new Map(), patterns: new Map(), l
 /** Text the person wrote (a name, a label): shown as it is, in any language. */
 const raw = (s) => document.createTextNode(s == null ? '' : String(s));
 
+/** How dates are written: as this computer does, in the language in use. */
+const dates = () => navigator.languages.find((l) => l.split('-')[0] === T.lang.split('-')[0]) || T.lang;
+
 /** `s` in the language in use. */
 function tr(s) {
   if (T.lang === 'en' || typeof s !== 'string') return s;
@@ -156,7 +159,7 @@ function h(tag, attrs, ...kids) {
     } else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
     else if (v === true) el.setAttribute(k, '');
-    else if (k === 'title' || k === 'placeholder' || k === 'aria-label' || k === 'alt') el.setAttribute(k, tr(v));
+    else if (k === 'title' || k === 'placeholder' || k === 'aria-label' || k === 'alt') el.setAttribute(k, v instanceof Node ? v.textContent : tr(v));
     else el.setAttribute(k, v);
   }
   const titled = T.lang === 'en' && isLabel(tag, el.className);
@@ -210,7 +213,7 @@ function titleWords(s, atStart = true, atEnd = true) {
     if (prev && /^\d[\d.,]*%?$/.test(prev) && UNITS.has(core)) return; // “100 ms”, “3 x 5”
     const next = words[n + 1]?.t;
     const last = (atEnd && n === words.length - 1) || /^[/(]/.test(next || '') || /[:/)]$/.test(w.t);
-    if ((n > 0 || !atStart) && !last && SMALL_WORDS.has(core.toLowerCase())) return;
+    if ((n > 0 || !atStart) && !last && !w.t.startsWith('(') && SMALL_WORDS.has(core.toLowerCase())) return;
     // Each part of a hyphenated word: “Start-Up”, “Ready-Made”.
     tokens[w.i] = w.t.replace(/(^|[^\p{L}\p{N}’'])(\p{Ll})/gu, (m, before, c) => before + c.toUpperCase());
   });
@@ -236,8 +239,13 @@ const ICONS = {
   warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
   error: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
+  grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
+  up: '<path d="m6 15 6-6 6 6"/>',
+  grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  turn: '<path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 3v5h-5"/>',
+  turnBack: '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 3v5h5"/>',
   press: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
   key: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
 };
@@ -484,6 +492,11 @@ function finalDoc() {
     }
     // An empty menu, too, stays where it keeps a base's off the dial.
     if (own?.dial?.menu && !own.dial.menu.length && base && partOf(base, 'dial')?.menu?.length) (p.dial ||= {}).menu = [];
+    // So does having no more jobs.
+    if (own?.dial?.jobs && !own.dial.jobs.length && base && partOf(base, 'dial')?.jobs?.length) (p.dial ||= {}).jobs = [];
+    for (const [pos, k] of Object.entries(own?.knobs || {})) {
+      if (k.jobs && !k.jobs.length && base && partOf(base, 'knobs')?.[pos]?.jobs?.length) ((p.knobs ||= {})[pos] ||= {}).jobs = [];
+    }
   }
   return d;
 }
@@ -598,7 +611,7 @@ const LIGHT_SWITCH = [['on', 'On'], ['dim', 'Dim'], ['off', 'Off']];
 
 const ACTIONS = [
   ['', 'Nothing'], ['keys', 'Keyboard shortcut'], ['hold_keys', 'Keys held down'], ['text', 'Type text'], ['media', 'Media key'],
-  ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['page', 'Turn the page'], ['pin', 'Stay on this profile'],
+  ['volume', 'Change volume'], ['scroll', 'Scroll'], ['run', 'Open a program'], ['profile', 'Switch profile'], ['last_profile', 'Back to the last profile'], ['page', 'Turn the page'], ['pin', 'Stay on this profile'],
   ['app_volume', 'App volume'], ['mic', 'Microphone'], ['output', 'Playback device'], ['input', 'Recording device'],
   ['brightness', 'Monitor brightness'], ['monitor_input', 'Monitor input'], ['hub_brightness', 'Hub screen brightness'], ['game_keys', 'Game hotkey'], ['app_keys', 'Shortcut in another app'],
   ['seek', 'Seek in media'], ['timer', 'Timer'], ['stopwatch', 'Stopwatch'], ['lights', 'Lights switch'], ['lighting', 'Change the lighting'],
@@ -677,10 +690,14 @@ const LIVE = [
   ['cpu_temp', 'CPU temperature', '54\u00b0', 'CPU TEMP'], ['gpu_temp', 'GPU temperature', '48\u00b0', 'GPU TEMP'],
   ['net_down', 'Download speed', '12.4', '\u2193 MB/s'], ['net_up', 'Upload speed', '860', '\u2191 KB/s'], ['disk', 'Disk', '12%', 'DISK'],
   ['battery', 'Battery', '82%', 'BATTERY'], ['stopwatch', 'Stopwatch', '1:23', 'STOPWATCH'],
-  ['claude', 'Claude Code session', 'Working', 'Claude'],
+  ['claude', 'Claude Code session', 'Working', 'Claude'], ['home', 'Home Assistant', '21.5\u00b0', 'Living room'],
 ];
+/** Readings that need a key to say what of: they aren't for the dial. */
+const KEYS_ONLY = ['home'];
 /** What names a live key: for a Claude Code session, which one it is. */
 const liveLabel = (k) => (k?.show === 'claude' ? claudeName(k.session) : k?.label);
+/** What a live key is of: a clock's time zone, or something of Home Assistant's. */
+const liveOfWhat = (k) => (k?.show === 'home' ? k.entity : k?.zone);
 /** Readings with a history, which a key can show as a line. */
 const LOADS = ['cpu', 'ram', 'gpu', 'disk'];
 /** A made-up history, for pictures of keys that aren't on the hub. */
@@ -692,7 +709,7 @@ const LEVELS = new Set(['volume', 'app_volume', 'cpu', 'ram', 'gpu', 'mic', 'tim
 /** What a live reading might show, for a picture of a key that isn't on the hub. */
 function madeUp(name, dial) {
   const [, , value, caption] = liveOf(name);
-  const level = /[%\u00b0]$/.test(value) && name !== 'weather' ? parseInt(value, 10) : null;
+  const level = /[%\u00b0]$/.test(value) && name !== 'weather' && name !== 'home' ? parseInt(value, 10) : null;
   return {
     value: dial && value.endsWith('%') ? String(level) : value, caption: dial && name === 'volume' ? 'VOLUME' : caption, level, dim: false,
     ...(LOADS.includes(name) ? { was: MADE_UP } : {}), ...(name === 'weather' ? { code: 2 } : {}), ...(name === 'now_playing' ? { playing: true } : {}),
@@ -712,6 +729,12 @@ function liveNow(name, dial, zone, label, starts) {
     const named = (label || '').split('\n')[0];
     if (!z) return { value: '12:34', caption: named || zone.replace(/ Standard Time$/, ''), level: null, dim: !S.extra };
     return { value: z.time, caption: named || (dial ? z.dial : z.key), level: null, dim: false };
+  }
+  // As it was when Home Assistant was last asked, from here.
+  if (name === 'home') {
+    loadHaEntities(false, true);
+    const e = (S.haEntities || []).find((x) => x.id === zone);
+    return e ? { value: tr(e.value), caption: label || e.name, level: e.level, dim: false } : { value: '\u2013', caption: label || 'Home Assistant', level: null, dim: true };
   }
   // What the sessions are doing is only on the hub: here it's the key at rest.
   if (name === 'claude') return { value: 'Ready', caption: label || 'Claude', level: null, dim: false, state: 'idle' };
@@ -861,7 +884,7 @@ function keyAsk(k, pad, { css, at, sample = false }) {
   const ask = { keypad: only(pad, ['style', 'key_color', 'text_color']), key: only(k, DRAWN), scale: picScale(css, 72) };
   const live = liveOf(k?.show)?.[0];
   if (live) {
-    const v = sample ? madeUp(live, false) : liveNow(live, false, k.zone, liveLabel(k), minutesOf(k.action));
+    const v = sample ? madeUp(live, false) : liveNow(live, false, liveOfWhat(k), liveLabel(k), minutesOf(k.action));
     return [{ ...ask, live: reading(live, v, k.gauge) }, v.cover];
   }
   if (at !== undefined && pad?.scene && !k?.image && !k?.color) {
@@ -1195,6 +1218,9 @@ const STEP_ONLY = [['wait', 'Wait'], ['let_go', 'Let go of the keys']];
 const STEP_ACTIONS = [...ACTIONS.filter(([t]) => !['macro', 'by_app'].includes(t)), ...STEP_ONLY];
 /** For one app's action inside a 'Depends on the app'. */
 const INNER_ACTIONS = ACTIONS.filter(([t]) => t !== 'by_app');
+/** For what's done by itself: there's no key to let go of, nor a place on the hub for a plugin. */
+const AUTO_ACTIONS = ACTIONS.filter(([t]) => !['hold_keys', 'plugin'].includes(t));
+const AUTO_INNER = AUTO_ACTIONS.filter(([t]) => t !== 'by_app');
 const MACRO_STEPS = 100;
 const MENU_MAX = 30;
 const MAX_PAGES = 10;
@@ -1434,12 +1460,17 @@ function partOf(p, part) {
   let out;
   for (const q of chainOf(p).reverse()) {
     // A menu or a plugin has the whole dial: a base's goes once the dial gets something of its own.
-    if (part === 'dial' && out && DIAL_OWN.some((f) => q.dial?.[f] !== undefined)) { out = { ...out }; delete out.menu; delete out.plugin; }
+    if (part === 'dial' && out && DIAL_OWN.some((f) => q.dial?.[f] !== undefined)) { out = { ...out }; delete out.menu; delete out.jobs; delete out.plugin; }
+    // So do a base knob's further jobs.
+    if (part === 'knobs' && out) {
+      out = clone(out);
+      for (const [pos, k] of Object.entries(q.knobs || {})) if (out[pos] && ['turn', 'press', 'plugin'].some((f) => k[f] !== undefined)) delete out[pos].jobs;
+    }
     out = over(q[part], out, depth);
   }
   return out;
 }
-const DIAL_OWN = ['turn', 'press', 'screen', 'menu', 'plugin'];
+const DIAL_OWN = ['turn', 'press', 'screen', 'menu', 'jobs', 'plugin'];
 /** `p` as the hub sees it on page `n` (default: the page open): every part and key with its
     bases filled in, that page's keys as `keys`. Only for reading. */
 function view(p, n = pageOpen(p)) {
@@ -1599,12 +1630,13 @@ function closeOf(a) {
 const appName = (name) => (/^([a-z]:)?[\\/]/i.test(name) ? name.split(/[\\/]/).pop().replace(/\.[^.]+$/, '') : name);
 
 /** What a key says it shows: “Shows clock”, but “Shows CPU”. */
-const shows = (what) => `Shows ${T.lang === 'en' ? what.replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase()) : what}`;
+const shows = (what) => `Shows ${T.lang === 'en' && !/^(Claude|Home Assistant)/.test(what) ? what.replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase()) : what}`;
 
 function describeAction(a) {
   if (!a) return 'Nothing';
   if (a.keys !== undefined) return a.keys || 'Shortcut';
   if (a.hold_keys !== undefined) return a.hold_keys ? `Hold ${a.hold_keys}` : 'Keys held down';
+  if (a.last_profile) return 'Back to the last profile';
   if (a.pin) return a.pin === 'off' ? 'Follow apps again' : 'Stay on this profile';
   if (a.stopwatch) return a.stopwatch === 'reset' ? 'Reset the stopwatch' : 'Start or pause the stopwatch';
   if (a.monitor_input) {
@@ -1817,7 +1849,7 @@ const LIBRARY = [
 const LIVE_ICONS = {
   clock: 'clock', volume: 'volume', app_volume: 'music', cpu: 'bolt', ram: 'bolt', gpu: 'monitor', now_playing: 'music',
   mic: 'mic', timer: 'stopwatch', weather: 'cloud', cpu_temp: 'bolt', gpu_temp: 'bolt',
-  net_down: 'down', net_up: 'up', disk: 'save', battery: 'bolt', stopwatch: 'stopwatch', claude: 'robot',
+  net_down: 'down', net_up: 'up', disk: 'save', battery: 'bolt', stopwatch: 'stopwatch', claude: 'robot', home: 'home',
 };
 /** What people also call the things in the list, for its search. */
 const ALSO = {
@@ -1863,6 +1895,10 @@ const ALSO = {
   'Record': 'recording capture video',
   'Stream': 'go live broadcast',
   'A Claude Code session': 'ai agent assistant coding robot',
+  'Switch something on or off': 'home assistant light lamp plug smart',
+  'What something reads': 'home assistant sensor temperature humidity state smart',
+  'Brighter or dimmer': 'home assistant light lamp dim smart',
+  'Turn on a scene': 'home assistant light mood smart',
   'Allow what Claude asks': 'ai agent permission yes approve',
   'Deny what Claude asks': 'ai agent permission no refuse',
 };
@@ -1885,6 +1921,7 @@ function libraryGroups() {
   }
   const profiles = groups.find(([g]) => g === 'Profiles') || ['Profiles', []];
   if (!groups.includes(profiles)) groups.push(profiles);
+  if (others.length) profiles[1].push({ name: 'Back to the last profile', icon: 'undo', label: 'Back', action: { last_profile: true } });
   profiles[1].push({ name: 'Stay on this profile', icon: 'pin', label: 'Pin', action: { pin: 'toggle' } });
   groups.push(['Lights', [
     { name: 'Lights off / on', icon: 'light', label: 'Lights', action: { lights: 'toggle' } },
@@ -1912,8 +1949,8 @@ function libraryGroups() {
     groups.push(['Streamlabs Desktop', [
       { name: 'Record', icon: 'record', label: 'Record', action: { streamlabs: 'record' } },
       { name: 'Stream', icon: 'stream', label: 'Stream', action: { streamlabs: 'stream' } },
-      ...(S.slLists?.scenes || []).map(({ name }) => ({ name: `Scene ${name}`, icon: 'image', label: name, action: { streamlabs: { scene: name } } })),
-      { name: 'Switch scene', icon: 'image', label: 'Scene', action: { streamlabs: { scene: '' } } },
+      ...(S.slLists?.scenes || []).map(({ name }) => ({ name: `Scene ${name}`, icon: 'tabler:slideshow', label: name, action: { streamlabs: { scene: name } } })),
+      { name: 'Switch scene', icon: 'tabler:slideshow', label: 'Scene', action: { streamlabs: { scene: '' } } },
       { name: 'Show or hide a source', icon: 'video', label: 'Source', action: { streamlabs: { source: '' } } },
       { name: 'Mute or unmute a source', icon: 'mute', label: 'Mute', action: { streamlabs: { mute: '' } } },
       { name: 'Save the replay buffer', icon: 'save', label: 'Replay', action: { streamlabs: 'replay' } },
@@ -1951,12 +1988,23 @@ function libraryGroups() {
       ] : []),
     ]]);
   }
+  if (S.doc.home_assistant) {
+    groups.push(['Home Assistant', [
+      { name: 'Switch something on or off', icon: 'light', label: 'Lamp', action: { home_assistant: { service: 'homeassistant.toggle' } } },
+      { name: 'What something reads', icon: 'home', show: 'home' },
+      { name: 'Brighter or dimmer', icon: 'brightness', turn: {
+        clockwise: { home_assistant: { service: 'light.turn_on', data: { brightness_step_pct: 5 } } },
+        anticlockwise: { home_assistant: { service: 'light.turn_on', data: { brightness_step_pct: -5 } } },
+      } },
+      { name: 'Turn on a scene', icon: 'star', label: 'Scene', action: { home_assistant: { service: 'scene.turn_on' } } },
+    ]]);
+  }
   groups.push(['Pages', [
     { name: 'Next page', icon: 'forward', label: 'More', action: { page: 'next' } },
     { name: 'Previous page', icon: 'back', label: 'Back', action: { page: 'previous' } },
     { name: 'Turn pages', icon: 'forward', turn: { clockwise: { page: 'next' }, anticlockwise: { page: 'previous' } }, press: { page: 1 } },
   ]]);
-  groups.push(['Live tiles', LIVE.filter(([n]) => n !== 'claude').map(([n, name]) => ({ name, icon: LIVE_ICONS[n] || 'info', show: n }))]);
+  groups.push(['Live tiles', LIVE.filter(([n]) => n !== 'claude' && n !== 'home').map(([n, name]) => ({ name, icon: LIVE_ICONS[n] || 'info', show: n }))]);
   const plugins = (S.plugins?.plugins || []).flatMap((p) => p.actions
     .filter((a) => a.keys || a.dials)
     .map((a) => ({ name: a.name, plugin: a.uuid, keys: a.keys, dials: a.dials, img: a.icon, from: p.name })));
@@ -2105,7 +2153,7 @@ function fits(a, t) {
   if (t === 'key') return !!(a.action || a.show);
   if (t === 'wheel') return !!a.turn;
   if (t === 'knob') return !!(a.turn || a.press || a.action);
-  if (t === 'dial') return !!(a.turn || a.press || a.action || a.show);
+  if (t === 'dial') return !!(a.turn || a.press || a.action || (a.show && !KEYS_ONLY.includes(a.show)));
   return false;
 }
 
@@ -2316,6 +2364,10 @@ function applyAction(a, sel) {
     toast(sel.t === 'wheel' ? 'Scroll wheels only roll: pick something that turns (↻).' : `“${a.name}” can’t go on ${ON_WHAT[sel.t]}.`);
     return;
   }
+  if (!a.turn && !a.plugin && !a.show && !menu.length && (sel.t === 'dial' ? partOf(P(), 'dial') : partOf(P(), 'knobs')?.[sel.pos])?.jobs?.length && sel.t !== 'key' && sel.t !== 'wheel') {
+    toast('A press goes on to its next job already. Remove its jobs first.');
+    return;
+  }
   commit(() => {
     const p = P();
     if (sel.t === 'key') {
@@ -2333,12 +2385,12 @@ function applyAction(a, sel) {
       o.menu = [];
     }
     if (a.plugin) {
-      for (const f of ['turn', 'press', 'hold', 'double', 'screen', 'zone', 'menu']) delete o[f];
+      for (const f of ['turn', 'press', 'hold', 'double', 'screen', 'zone', 'menu', 'jobs']) delete o[f];
       o.plugin = { action: a.plugin, id: newId() };
       return;
     }
     delete o.plugin;
-    if (a.show) { o.screen = a.show; if (a.show !== 'clock') delete o.zone; return; }
+    if (a.show && !KEYS_ONLY.includes(a.show)) { o.screen = a.show; if (a.show !== 'clock') delete o.zone; return; }
     if (a.turn) o.turn = clone(a.turn);
     const press = a.press || (a.turn ? null : a.action);
     if (press && sel.t !== 'wheel') o.press = clone(press);
@@ -2444,8 +2496,11 @@ function renderLibrary() {
   h('span', { class: 'lib-name' }, a.mine !== undefined || a.id?.startsWith('app:') ? raw(a.name) : a.name, a.from ? h('small', null, a.from) : null),
   a.turn ? h('span', { class: 'lib-turn', title: 'Turns on a knob, wheel or the dial' }, '↻') : null,
   editing ? h('span', { class: 'lib-ctls' }, ctls(a)) : null);
-  const ideas = appsTab || q || editing ? null : h('button', { class: 'lib-ideas', onclick: () => browseIdeas() },
-    icon('light'), h('span', null, h('b', null, 'Ideas'), h('small', null, 'Ready-made sets of keys')));
+  const ideas = appsTab || q || editing ? null : h('div', { class: 'lib-ready' },
+    h('button', { class: 'lib-ideas', onclick: () => browseIdeas() },
+      icon('light'), h('span', null, h('b', null, 'Ideas'), h('small', null, 'Sets of keys'))),
+    h('button', { class: 'lib-ideas', onclick: () => browseGallery() },
+      icon('grid'), h('span', null, h('b', null, 'Gallery'), h('small', null, 'Whole profiles'))));
   const none = (text) => [h('div', { class: 'lib-none' }, text)];
   const list = lib.querySelector('.lib-list');
   keepFocus(list, () => list.replaceChildren(tools || '', ideas || '', ...(appsTab
@@ -2565,14 +2620,13 @@ function profileMenu(anchor) {
   ].filter(Boolean));
 }
 
-/** Ways to add a profile: a blank one, an app's or a game's from the gallery, or from a file. */
+/** Ways to add a profile: a blank one, one from the gallery, or from a file. */
 function addProfileMenu(anchor) {
   showMenu(anchor, [
     ['New profile…', () => newProfile(false)],
     ['New profile from an idea…', () => browseIdeas(true)],
     ['Make a soundboard…', () => soundboardMaker()],
-    ['Apps from the gallery…', () => browseGallery('app')],
-    ['Games from the gallery…', () => browseGallery('game')],
+    ['From the gallery…', () => browseGallery()],
     '-',
     ['Import profiles…', () => importProfiles('importProfiles')],
     S.masterHubApp ? ['Import from MasterHUB on this PC', () => importProfiles('importMasterHubApp')] : null,
@@ -2786,6 +2840,7 @@ const isSel = (t, k, v) => S.sel.t === t && (k === undefined || S.sel[k] === v);
 
 function renderStage() {
   if (!S.doc) return;
+  noteAt();
   const p = view(P());
   const stage = $('#stage');
   const pad = p.keypad || {};
@@ -2817,7 +2872,7 @@ function renderStage() {
       ondragleave: (e) => e.currentTarget.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from) dropKey(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
-      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, liveLabel(k), minutesOf(k.action)).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': liveLabel(k) || null, 'data-starts': minutesOf(k.action) }, liveKeyKids(liveOf(k.show)[0], k.zone, liveLabel(k), minutesOf(k.action)))
+      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, liveOfWhat(k), liveLabel(k), minutesOf(k.action)).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': liveOfWhat(k) || null, 'data-label': liveLabel(k) || null, 'data-starts': minutesOf(k.action) }, liveKeyKids(liveOf(k.show)[0], liveOfWhat(k), liveLabel(k), minutesOf(k.action)))
       : face.kids, k?.plugin ? null : pic(`key:${i}`, () => keyAsk(k, pad, { css: KEY_PX * (S.boardScale || 1), at: i }))));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders
@@ -2929,9 +2984,8 @@ function renderStage() {
   }, h('div', { class: 'pool', style: { left: `${plate.left}px`, top: `${plate.top}px`, width: `${plate.width}px`, height: `${plate.height}px` } }, lit(baseLook)), baseCard, parts);
   const off = Object.values(at).some((b) => !b.onBase);
   const awayToggle = away.length && S.devices.some((d) => MODULES[d.kind]) ? h('button', {
-    class: 'link-btn', onclick: () => { setShowAway(hideAway); renderStage(); },
-  }, hideAway ? (away.length === 1 ? 'Show the module that isn’t connected' : `Show ${away.length} modules that aren’t connected`)
-    : 'Hide modules that aren’t connected') : null;
+    class: 'btn small', onclick: () => { setShowAway(hideAway); renderStage(); },
+  }, hideAway ? 'Show unplugged modules' : 'Hide unplugged modules') : null;
   // Nothing plugged in, or nothing found: what to look at.
   const none = S.devices && !S.devices.length ? h('div', { class: 'stage-hint' }, h('div', { class: 'no-hub', role: 'status' },
     h('b', null, 'Your hub isn’t connected.'),
@@ -3220,6 +3274,7 @@ function pick(sel) {
 function select(sel, side = 'edit') {
   if (sel.t === 'lighting' && sel.m) S.lightModule = sel.m;
   S.side = sel.t === 'none' ? 'list' : side;
+  S.find = '';
   const was = S.sel;
   const inPanel = $('#panel').contains(document.activeElement);
   if (isSheet(sel) && !isSheet(was)) S.sheetFrom = focusBack();
@@ -3331,6 +3386,7 @@ function defaultAction(t) {
     case 'keys': return { keys: '' };
     case 'hold_keys': return { hold_keys: '' };
     case 'pin': return { pin: 'toggle' };
+    case 'last_profile': return { last_profile: true };
     case 'stopwatch': return { stopwatch: 'start' };
     case 'monitor_input': return { monitor_input: { input: ['dp1', 'hdmi1'] } };
     case 'text': return { text: '' };
@@ -3387,7 +3443,7 @@ const joinArgs = (a) => a.map((x) => (/\s/.test(x) || x === '' ? `"${x}"` : x)).
  * Edits one action. `get()` reads it; `set(action, structural)` stores it (undefined clears).
  * `turning` tells the hints that this action runs on a turn.
  */
-function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false, inner = false, press = false }) {
+function actionEditor({ caption, captionIcon, get, set, tag, turning = false, step = false, inner = false, press = false, itself = false }) {
   const a = get();
   /** The action as it is by now: what's typed is stored without drawing the panel again. */
   const now = () => get() || {};
@@ -3396,7 +3452,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   const typeSel = h('select', {
     'aria-label': `${caption || 'Step'}: action`,
     onchange: (e) => set(defaultAction(e.target.value), true),
-  }, (step ? STEP_ACTIONS : inner ? INNER_ACTIONS : ACTIONS).filter(([v]) => v !== 'plugin' || t === 'plugin' || pluginSteps().length).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
+  }, (step ? STEP_ACTIONS : inner && itself ? AUTO_INNER : inner ? INNER_ACTIONS : itself ? AUTO_ACTIONS : ACTIONS).filter(([v]) => v !== 'plugin' || t === 'plugin' || pluginSteps().length).map(([v, label]) => h('option', { value: v, selected: v === t }, label)));
   kids.push(h('div', { class: 'field' }, typeSel));
 
   if (t === 'keys' || t === 'game_keys' || t === 'hold_keys') {
@@ -3581,7 +3637,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     }[kind] || 'Works while Discord’s desktop app is open, whatever is in front.'));
   } else if (t === 'claude') {
     // Allowing is only for a key's own press: it shows what's asked first.
-    const can = CLAUDE_DO.filter(([k]) => k !== 'allow' || press || a.claude === 'allow');
+    const can = CLAUDE_DO.filter(([k]) => (k !== 'allow' || press || a.claude === 'allow') && !(k === 'deny' && itself && a.claude !== 'deny'));
     kids.push(h('div', { class: 'field' }, h('select', {
       'aria-label': 'What to do with a Claude Code session', onchange: (e) => set({ claude: e.target.value }, true),
     }, can.map(([k, label]) => h('option', { value: k, selected: k === a.claude }, label)))));
@@ -3605,7 +3661,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     field('Entity', h('input', {
       type: 'text', class: 'mono', value: v.entity || '', list: 'ha-entities', placeholder: 'light.desk', spellcheck: 'false', 'aria-label': 'Entity',
       oninput: (e) => store({ entity: e.target.value.trim() || undefined }),
-    }), h('datalist', { id: 'ha-entities' }, (S.haEntities || []).map((x) => h('option', { value: x.id }, x.name)))),
+    }), h('datalist', { id: 'ha-entities' }, (S.haEntities || []).map((x) => h('option', { value: x.id }, raw(x.name))))),
     field('Extra data', h('input', {
       type: 'text', class: 'mono', value: v.data ? JSON.stringify(v.data) : '', placeholder: '{"brightness_pct": 50}', spellcheck: 'false', 'aria-label': 'Extra data',
       oninput: (e) => {
@@ -3742,7 +3798,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       field('Which LEDs', h('select', {
         'aria-label': 'Which LEDs', onchange: (e) => store({ lights: e.target.value }, true),
       }, LIGHTS.map(([v, label]) => h('option', { value: v, selected: v === (l.lights || 'all') }, label)))),
-      hint('Goes over the profile’s lighting. The same key again takes it off, and so does switching profiles.'));
+      hint(itself ? 'Goes over the profile’s lighting, until the profile changes or it goes back to the profile’s.' : 'Goes over the profile’s lighting. The same key again takes it off, and so does switching profiles.'));
     }
   } else if (t === 'sound') {
     const stop = a.sound === 'stop';
@@ -3803,6 +3859,8 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     }, [['next', 'Next page'], ['previous', 'Previous page'], ...Array.from({ length: n }, (_, i) => [String(i + 1), `Page ${i + 1}`])]
       .map(([v, l]) => h('option', { value: v, selected: String(a.page) === v }, l)))),
     hint(pageCount(P()) > 1 ? 'Next and previous go round from the last page to the first.' : 'This profile has one page: add one with + above the hub.'));
+  } else if (t === 'last_profile') {
+    kids.push(hint('To the profile that was on the hub before this one. Pressed there, a key like this comes back here.'));
   } else if (t === 'pin') {
     kids.push(h('div', { class: 'field' }, seg(PIN_TO, a.pin, (v) => set({ pin: v }, true))),
       hint('While it stays, the hub doesn’t change profile by itself, whatever app is in front. The key has a green dot then. It’s over when MisterHUB restarts.'));
@@ -3912,9 +3970,9 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   } else if (t === 'plugin') {
     kids.push(pluginStepEditor(a.plugin, set));
   } else if (t === 'macro') {
-    kids.push(macroEditor({ get, set, tag }));
+    kids.push(macroEditor({ get, set, tag, itself }));
   } else if (t === 'by_app') {
-    kids.push(byAppEditor({ get, set, tag, turning }));
+    kids.push(byAppEditor({ get, set, tag, turning, itself }));
   }
   return h('div', { class: step ? 'action step' : 'action' },
     caption ? h('div', { class: 'cap' }, captionIcon ? icon(captionIcon) : null, caption) : null, kids);
@@ -3933,7 +3991,7 @@ function deviceField(kind, value, set) {
       .catch(() => {});
   }
   const names = S.audio[kind].map((d) => d.name);
-  const options = [['next', kind === 'input' ? 'The next microphone, in turn' : 'The next speakers or headphones, in turn'],
+  const options = [['next', kind === 'input' ? 'Next microphone' : 'Next speakers or headphones'],
     ...names.map((n) => [n, n])];
   if (value !== 'next' && !names.includes(value)) options.push([value, `${value} (not plugged in now)`]);
   return [h('div', { class: 'field' }, h('select', {
@@ -3983,7 +4041,7 @@ function soundOutput(value, set, own = false) {
 }
 
 /** The steps of a macro, each with its own editor, in order. */
-function macroEditor({ get, set, tag }) {
+function macroEditor({ get, set, tag, itself }) {
   const steps = () => [...(get()?.macro || [])];
   const store = (list, structural, t) => set(list.length ? { macro: list } : undefined, structural, t);
   const move = (j, by) => { const l = steps(); const [s] = l.splice(j, 1); l.splice(j + by, 0, s); store(l, true); };
@@ -3997,10 +4055,10 @@ function macroEditor({ get, set, tag }) {
     if (all.length > MACRO_STEPS) toast(`A macro has up to ${MACRO_STEPS} steps, so the last ones were left out.`);
   };
   return h('div', { class: 'steps' },
-    list.map((s, j) => h('div', { class: 'step-row' },
-      h('div', { class: 'step-n' }, `${j + 1}`),
+    list.map((s, j) => h('div', { class: 'step-row', ...dropRow(j, move) },
+      stepGrip(j, list.length),
       h('div', { class: 'grow' }, actionEditor({
-        caption: null, step: true, tag: `${tag}:${j}`,
+        caption: null, step: true, itself, tag: `${tag}:${j}`,
         get: () => steps()[j],
         set: (a, structural, t) => {
           const l = steps();
@@ -4009,8 +4067,8 @@ function macroEditor({ get, set, tag }) {
         },
       })),
       h('div', { class: 'step-tools' },
-        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move step ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, '↑'),
-        h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move step ${j + 1} down`, disabled: j === list.length - 1, onclick: () => move(j, 1) }, '↓'),
+        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move step ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, icon('up')),
+        h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move step ${j + 1} down`, disabled: j === list.length - 1, onclick: () => move(j, 1) }, icon('chevron')),
         h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove step ${j + 1}`, onclick: () => { const l = steps(); l.splice(j, 1); store(l, true); } }, icon('x'))))),
     h('div', { class: 'row wrap' },
       h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => store([...steps(), { keys: '' }], true) }, 'Add step'),
@@ -4267,7 +4325,7 @@ function flip(a) {
 
 const OTHER_APP = '*';
 /** A different action for each app in front: a row per app, and one for any other app. */
-function byAppEditor({ get, set, tag, turning }) {
+function byAppEditor({ get, set, tag, turning, itself }) {
   const map = () => ({ ...(get()?.by_app || {}) });
   const store = (m, structural, t) => set(Object.keys(m).length ? { by_app: m } : undefined, structural, t);
   const rows = Object.entries(map()).sort(([x], [y]) => (x === OTHER_APP) - (y === OTHER_APP));
@@ -4297,7 +4355,7 @@ function byAppEditor({ get, set, tag, turning }) {
             onchange: (e) => { e.target.value = rename(app, e.target.value.trim()) || app; },
           }),
         actionEditor({
-          caption: null, inner: true, turning, tag: `${tag}:${app}`,
+          caption: null, inner: true, turning, itself, tag: `${tag}:${app}`,
           get: () => map()[app],
           set: (x, s, t) => { const m = map(); if (x === undefined) delete m[app]; else m[app] = x; store(m, s || x === undefined, t); },
         })),
@@ -4310,7 +4368,7 @@ function byAppEditor({ get, set, tag, turning }) {
 }
 
 /** Edits `obj().turn` (the object is looked up fresh on every change). */
-function turnEditor({ id, obj, ensure, labels, pressMute = false }) {
+function turnEditor({ id, obj, ensure, labels, pressMute = false, brief = false }) {
   const turn = obj()?.turn;
   // A turn that is set decides the mode; the remembered choice only covers an empty one.
   const modeKey = `${S.p}:${id}`;
@@ -4320,7 +4378,7 @@ function turnEditor({ id, obj, ensure, labels, pressMute = false }) {
     fn(o);
     if (o.turn && typeof o.turn === 'object' && !Object.keys(o.turn).length) delete o.turn;
   }, { panel: structural, tag });
-  const out = [seg([['same', 'Same action both ways'], ['split', 'One for each way']], mode, (m) => {
+  const out = [seg([['same', 'Same both ways'], ['split', 'One for each way']], mode, (m) => {
     S.turnMode[modeKey] = m;
     const shown = obj()?.turn;
     store((o) => {
@@ -4346,12 +4404,12 @@ function turnEditor({ id, obj, ensure, labels, pressMute = false }) {
         if (!sameJson(was, now) && (o.press === undefined || sameJson(o.press, was))) setOrDel(o, 'press', now ? clone(now) : undefined);
       }, structural, tag),
     }));
-    out.push(hint('Volume, app volume and scroll follow the direction you turn. Anything else happens on every notch.'));
+    if (!brief) out.push(hint('Volume, app volume and scroll follow the direction you turn. Anything else happens on every notch.'));
   } else {
     out.push(h('div', { style: { height: '10px' } }));
     for (const [dir, label] of [['clockwise', labels[0]], ['anticlockwise', labels[1]]]) {
       out.push(actionEditor({
-        caption: label, captionIcon: 'turn', tag: `${id}:${dir}`,
+        caption: label, captionIcon: dir === 'clockwise' ? 'turn' : 'turnBack', tag: `${id}:${dir}`,
         get: () => obj()?.turn?.[dir],
         set: (a, structural, tag) => store((o) => {
           if (!o.turn || !isSplit(o.turn)) { const shown = obj()?.turn; o.turn = isSplit(shown) ? clone(shown) : {}; }
@@ -4360,7 +4418,7 @@ function turnEditor({ id, obj, ensure, labels, pressMute = false }) {
       }));
     }
     const t = obj()?.turn;
-    if (!t || !t.clockwise || !t.anticlockwise) out.push(hint('Set both directions, or choose “Same action both ways”.', true));
+    if (!t || !t.clockwise || !t.anticlockwise) out.push(hint('Set both directions, or choose “Same both ways”.', true));
   }
   return out;
 }
@@ -4421,9 +4479,83 @@ function panelHead(title, sub, extra) {
 /* ------------------------------------------------------------------ panels */
 
 /** What opens as a sheet over the hub, like a settings window, rather than under it. */
-const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['connections', 'Connections'], ['screens', 'Phone & Screen'], ['plugins', 'Plugins'], ['advanced', 'Advanced'], ['about', 'About']];
+const SHEETS = [['general', 'General'], ['profile', 'Profile'], ['lighting', 'Lighting'], ['automatic', 'Automatic'], ['connections', 'Connections'], ['screens', 'Phone & Screen'], ['plugins', 'Plugins'], ['advanced', 'Advanced'], ['about', 'About']];
 
 const isSheet = (sel) => SHEETS.some(([t]) => t === sel.t);
+
+/** What the search in Settings knows: a page, one of its sections, and what's said in it. */
+const FINDS = [
+  ['general', 'Start-up', 'Profile when MisterHUB starts', 'Start with Windows', 'Start at sign-in'],
+  ['general', 'Appearance', 'This window', 'Light', 'Dark', 'Language', 'Font for key titles'],
+  ['general', 'Screensaver', 'When the hub is left alone', 'Dim', 'Clock', 'Picture'],
+  ['general', 'Presses', 'Hold after', 'Second press within'],
+  ['general', 'Hub', 'Rest while the PC is locked', 'Show on this PC’s screen', 'Warn when the base keeps the PC awake'],
+  ['general', 'Sounds', 'Sounds play on', 'Keys to hold while a sound plays'],
+  ['general', 'Weather', 'Place', 'Units'],
+  ['profile', 'Profile', 'Name', 'Icon', 'Start MisterHUB in this profile', 'Delete profile'],
+  ['profile', 'Follows these apps', 'During a call'],
+  ['profile', 'Based on'],
+  ['profile', 'Keys'],
+  ['profile', 'In this profile'],
+  ['lighting', 'Applies to', 'Every profile'],
+  ['lighting', 'Effect', 'Breathing', 'Rainbow'],
+  ['lighting', 'Color'],
+  ['lighting', 'Brightness'],
+  ['lighting', 'Status lights'],
+  ['automatic', 'With no key pressed', 'When it starts', 'When it ends', 'The PC is locked', 'An app is using a microphone', 'Add an automatic action'],
+  ['connections', 'OBS Studio', 'Address', 'Password'],
+  ['connections', 'Streamlabs Desktop'],
+  ['connections', 'Twitch'],
+  ['connections', 'Discord'],
+  ['connections', 'Home Assistant', 'Address'],
+  ['connections', 'MIDI'],
+  ['connections', 'Claude Code'],
+  ['screens', 'On this screen'],
+  ['screens', 'On a phone'],
+  ['plugins', 'Installed', 'Browse plugins…', 'Add from a file…'],
+  ['advanced', 'Scripts and AI assistants'],
+  ['advanced', 'Backups'],
+  ['advanced', 'Modules'],
+  ['advanced', 'Config file', 'Open in Notepad', 'Reload from file'],
+  ['about', 'Updates', 'Check for updates'],
+  ['about', 'Help and ideas', 'Report a problem', 'Project page', 'Show the tour again'],
+  ['about', 'License', 'Third-party notices'],
+];
+
+/** The settings that answer what's typed in the search, in place of the page. */
+function showFound() {
+  const panel = $('#panel');
+  const q = isSheet(S.sel) ? (S.find || '').trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
+  panel.classList.toggle('finding', q.length > 0);
+  panel.querySelector('.found')?.remove();
+  if (!q.length) return;
+  // In the window's language, and in English, which guides and forums use.
+  const said = (t) => `${tr(t)} ${t}`.toLowerCase();
+  const page = Object.fromEntries(SHEETS);
+  const hits = FINDS.map(([t, title, ...more]) => {
+    const all = [title, page[t], ...more].map(said).join(' ');
+    if (!q.every((w) => all.includes(w))) return null;
+    return { t, title, what: more.find((m) => q.some((w) => said(m).includes(w))), best: q.every((w) => said(title).includes(w)) ? 0 : 1 };
+  }).filter(Boolean).sort((a, b) => a.best - b.best);
+  panel.append(h('div', { class: 'found', role: 'region', 'aria-label': 'Settings found' }, hits.length ? hits.map((x) => h('button', { class: 'found-row', onclick: () => goToSetting(x.t, x.title) },
+    h('b', null, x.title), h('small', null, page[x.t], x.what ? [' · ', x.what] : null)))
+    : h('div', { class: 'lib-none' }, 'No setting has that name.')));
+  panel.scrollTop = 0;
+}
+
+/** Open page `t` of Settings at its section `title`. */
+function goToSetting(t, title) {
+  select({ t });
+  if (t === 'plugins') loadPlugins();
+  // Headings are drawn in title case.
+  const head = [...document.querySelectorAll('#panel .section > h3')].find((x) => x.textContent.toLowerCase() === tr(title).toLowerCase());
+  const at = head?.parentElement;
+  if (!at) return;
+  at.scrollIntoView({ block: 'center' });
+  at.classList.add('spot');
+  setTimeout(() => at.classList.remove('spot'), 1800);
+  at.querySelector('button, input, select, textarea, a[href]')?.focus({ preventScroll: true });
+}
 
 function renderPanel(reset = false) {
   const panel = $('#panel');
@@ -4441,6 +4573,7 @@ function renderPanel(reset = false) {
     case 'fader': kids = faderPanel(sel.n); break;
     case 'lighting': kids = lightingPanel(); break;
     case 'general': kids = generalPanel(); break;
+    case 'automatic': kids = automaticPanel(); break;
     case 'connections': kids = connectionsPanel(); break;
     case 'screens': kids = screensPanel(); break;
     case 'plugins': kids = pluginsPanel(); break;
@@ -4460,15 +4593,25 @@ function renderPanel(reset = false) {
   renderSide();
   if (sheet) {
     const [head, ...rest] = [kids].flat(Infinity).filter(Boolean);
+    S.find ||= '';
     if (!lights) kids = [h('div', { class: 'sheet-body' }, head, h('div', { class: 'sheet-cols' }, rest))];
     kids = [oneStop(h('div', { class: 'sheet-tabs', role: 'tablist' },
       SHEETS.map(([t, label]) => h('button', {
         role: 'tab', 'aria-selected': String(t === sel.t), class: t === sel.t ? 'on' : '',
         onclick: () => { select({ t }); if (t === 'plugins') loadPlugins(); },
       }, label)),
-      h('button', { class: 'btn small sheet-done', onclick: () => select({ t: 'none' }) }, 'Done'))), kids];
+      h('div', { class: 'sheet-end' }, h('div', { class: 'lib-find set-find' }, icon('search'), h('input', {
+        type: 'search', class: 'lib-search', placeholder: 'Find a setting', 'aria-label': 'Find a setting', spellcheck: 'false', value: S.find,
+        oninput: (e) => { S.find = e.target.value; showFound(); },
+        onkeydown: (e) => {
+          if (e.key === 'Escape' && S.find) { e.stopPropagation(); e.target.value = S.find = ''; showFound(); }
+          if (e.key === 'Enter' || e.key === 'ArrowDown') { const first = $('#panel .found button'); if (first) { e.preventDefault(); if (e.key === 'Enter') first.click(); else first.focus(); } }
+        },
+      })),
+      h('button', { class: 'btn small sheet-done', onclick: () => select({ t: 'none' }) }, 'Done')))), kids];
   }
   keepFocus(panel, () => panel.replaceChildren(...[kids].flat(Infinity).filter(Boolean)));
+  showFound();
   panel.scrollTop = reset ? 0 : top;
   if (resized) fitBoard();
 }
@@ -4482,6 +4625,7 @@ function selName(s) {
 
 /** Beside the hub: the selected control's settings, or the list of actions or apps. */
 function renderSide() {
+  noteAt();
   const name = isSheet(S.sel) ? null : selName(S.sel);
   const list = !name || S.side === 'list';
   document.body.classList.toggle('listing', list);
@@ -4508,7 +4652,7 @@ function basePanel() {
     section('How it sits',
       field(null, seg([['horizontal', 'Lying flat'], ['vertical', 'Standing up']], orientation(), (v) => commit((d) => setOrDel(d, 'orientation', v === 'vertical' ? v : undefined), { panel: true }))),
       hint('The pictures on its keys and dial turn to match.')),
-    section('Light', h('button', { class: 'btn small', onclick: () => select({ t: 'lighting', m: 'base' }) }, icon('light'), ' Base lighting')),
+    section('Lighting', h('button', { class: 'btn small', onclick: () => select({ t: 'lighting', m: 'base' }) }, icon('light'), ' Base lighting')),
   ];
 }
 
@@ -4572,10 +4716,16 @@ function keyPanel(i) {
   }));
   const look = k.plugin ? null : live
     ? section('Live tile',
-      liveField(live[0], (v) => edit((kk) => { kk.show = v; if (v === 'claude') kk.action ||= { claude: 'open' }; tidySession(kk); if (v !== 'clock') delete kk.zone; if (!LEVELS.has(v) || (kk.gauge === 'graph' && !LOADS.includes(v))) delete kk.gauge; }),
+      liveField(live[0], (v) => edit((kk) => { kk.show = v; if (v === 'claude') kk.action ||= { claude: 'open' }; tidySession(kk); if (v !== 'clock') delete kk.zone; if (v !== 'home') delete kk.entity; if (!LEVELS.has(v) || (kk.gauge === 'graph' && !LOADS.includes(v))) delete kk.gauge; }),
         k.zone, (z) => edit((kk) => setOrDel(kk, 'zone', z))),
       gaugeField(live[0], k.gauge, pad, (v) => edit((kk) => setOrDel(kk, 'gauge', v))),
       live[0] === 'claude' ? sessionField(k, i, edit) : null,
+      live[0] === 'home' ? [
+        entityField(k.entity, 'light.desk', (v) => edit((kk) => setOrDel(kk, 'entity', v))),
+        field('Name', h('input', {
+          type: 'text', value: k.label || '', placeholder: S.haEntities?.find((x) => x.id === k.entity)?.name || 'As Home Assistant calls it', 'aria-label': 'Name',
+          oninput: (e) => edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`),
+        }))] : null,
       k.zone ? field('Place name', h('input', {
         type: 'text', value: k.label || '', placeholder: k.zone.replace(/ Standard Time$/, ''), 'aria-label': 'Place name',
         oninput: (e) => edit((kk) => setOrDel(kk, 'label', e.target.value), false, `key${i}:label`),
@@ -4584,7 +4734,7 @@ function keyPanel(i) {
         label: 'Background', value: k.color, inherit: pad.key_color || '#000000', tag: `key${i}:color`,
         set: (v, structural, tag) => edit((kk) => setOrDel(kk, 'color', v), structural, tag),
       }),
-      h('button', { class: 'btn small', onclick: () => edit((kk) => { delete kk.show; delete kk.zone; tidySession(kk); }) }, 'Show a title instead'))
+      h('button', { class: 'btn small', onclick: () => edit((kk) => { delete kk.show; delete kk.zone; delete kk.entity; tidySession(kk); }) }, 'Show a title instead'))
     : section('Look',
       field('Title', h('textarea', {
         rows: 2, value: k.label || '', placeholder: 'Text on the key', 'aria-label': 'Title',
@@ -4605,17 +4755,22 @@ function keyPanel(i) {
       }));
   const action = k.plugin ? plugin : section('When pressed', actionEditor({
     caption: null, tag: `key${i}:action`,
-    get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => { setOrDel(kk, 'action', a); if (a?.claude === 'allow') delete kk.confirm; tidySession(kk); }, s, t),
+    get: () => keyOf(P(), i)?.action, set: (a, s, t) => edit((kk) => {
+      // Again and again was for what it did: not every action should be.
+      if (actionType(a) !== actionType(kk.action)) delete kk.repeat;
+      setOrDel(kk, 'action', a);
+      if (a?.claude === 'allow') delete kk.confirm; tidySession(kk); }, s, t),
     press: !k.toggle,
   }), live ? null : markFields(k, edit), live?.[0] === 'claude' ? null : sessionField(k, i, edit), (k.action || k.confirm) && k.action?.claude !== 'allow' ? h('div', { class: 'field' },
     toggle('Ask before it does it', !!k.confirm, (on) => edit((kk) => setOrDel(kk, 'confirm', on ? true : undefined))),
     hint('The first press only shows “Press again”; a second one within 4 seconds does it. For things such as ending a stream.')) : null);
   return [
-    head, note, failed, look, action,
+    head, note, failed, action, look,
     moreOptions([
       k.plugin ? null : section('Hold and press twice', holdEditors({
         id: `key${i}`, get: () => keyOf(P(), i),
         set: (f, a, s, t) => edit((kk) => { setOrDel(kk, f, a); tidySession(kk); }, s, t),
+        first: repeatField(k, edit),
       })),
       k.plugin || k.show ? null : section('Title and picture',
         field('Title size', h('select', {
@@ -4653,9 +4808,23 @@ function gaugeField(name, value, pad, set) {
 }
 
 /** Hold and press-twice editors for something that can be pressed. */
-function holdEditors({ id, get, set }) {
+/** How often a key does its action again while it's held, in milliseconds. */
+const REPEATS = [['', 'It acts once'], ['500', 'Again and again, slowly'], ['200', 'Again and again'], ['75', 'Again and again, fast']];
+/** Whether a key acts again while it's held: only one with nothing else to do then. */
+function repeatField(k, edit) {
+  const a = k.action;
+  if (!a || k.hold || k.double || k.toggle || k.confirm || a.hold_keys !== undefined || a.claude !== undefined) return null;
+  const own = k.repeat && !REPEATS.some(([v]) => v === String(k.repeat)) ? [[String(k.repeat), `Every ${k.repeat} ms`]] : [];
+  return field('While it’s down', dropdown('While it’s down', [...REPEATS, ...own], String(k.repeat ?? ''),
+    (v) => edit((kk) => setOrDel(kk, 'repeat', v ? Number(v) : undefined))),
+  hint('For louder and quieter, brightness, undo or scrolling: hold the key instead of pressing it over and over.'));
+}
+function holdEditors({ id, get, set, first }) {
   const b = get() || {};
+  // A key that repeats has nothing else for when it's held.
+  if (first && b.repeat) return [first];
   return [
+    first,
     actionEditor({
       caption: 'When held', captionIcon: 'press', tag: `${id}:hold`,
       get: () => get()?.hold, set: (a, s, t) => set('hold', a, s, t),
@@ -4840,10 +5009,20 @@ function appIconField(k, edit) {
       h('button', { class: 'icon-btn', title: 'Don’t use the app’s icon', 'aria-label': 'Don’t use the app’s icon', onclick: () => edit((kk) => { delete kk.app_icon; }) }, icon('x'))));
 }
 
+/** Whether `run` has the app `name` itself open something, such as a page: it does that on each
+ * press. What only starts the app has words after it, too, but is another program. */
+function handsIt(run, name) {
+  if (!Array.isArray(run) || run.length < 2) return false;
+  const plain = (s) => String(s || '').split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
+  const app = (S.apps || []).find((a) => plain(a.name) === plain(name));
+  return [plain(name), plain(app?.program)].includes(plain(run[0]));
+}
+
 /** For a key that shows an app: whether it marks the app as open, and closes it when held.
  * For one that does something in OBS or the like: whether it marks that as on. */
 function markFields(k, edit) {
-  const does = Object.keys(FOLLOWED).map((s) => k.action?.[s]).find((v) => v !== undefined);
+  const home = k.action?.home_assistant;
+  const does = home ? (home.entity && !/^(scene|button|input_button)\./.test(home.entity) ? home : undefined) : Object.keys(FOLLOWED).map((s) => k.action?.[s]).find((v) => v !== undefined);
   if (does !== undefined && !k.running) {
     if (AT_ONCE.includes(twitchKind(does)) || k.looks?.length || k.toggle) return null;
     return h('div', { class: 'field' }, toggle('Dot while it’s on', k.dot !== false, (on) => edit((kk) => setOrDel(kk, 'dot', on ? undefined : false))),
@@ -4855,6 +5034,9 @@ function markFields(k, edit) {
   return [
     h('div', { class: 'field' }, toggle('Dot while it’s open', k.running, (on) => edit((kk) => setOrDel(kk, 'running', on ? name : undefined))),
       hint('A green dot in the corner of the key, on the hub.')),
+    S.os !== 'windows' || !k.running || k.action?.run === undefined || handsIt(k.action.run, k.running) ? null : h('div', { class: 'field' },
+      toggle('Bring it forward when it’s open', !k.start_again, (on) => edit((kk) => setOrDel(kk, 'start_again', on ? undefined : true))),
+      hint('Pressed again, it goes to the app’s next window. Off, each press starts the app again.')),
     k.hold && !closes ? null : toggle('Hold to close it', closes, (on) => edit((kk) => setOrDel(kk, 'hold', on ? { close: name } : undefined))),
   ];
 }
@@ -4957,7 +5139,7 @@ async function pickIcon(current, apps = true) {
           ...shown.map(([value, n]) => h('button', {
             class: `icon-choice${value === current ? ' on' : ''}`, title: n,
             onclick: () => done(value),
-          }, iconEl(value), h('small', null, n))),
+          }, iconEl(value), h('small', null, raw(n)))),
           hits.length > shown.length ? h('div', { class: 'more' }, `${hits.length - shown.length} more: type to narrow them down.`) : null,
           hits.length ? null : h('div', { class: 'more' }, 'No icon has that name.'),
         ].filter(Boolean));
@@ -4978,7 +5160,7 @@ async function pickIcon(current, apps = true) {
 /* ------------------------------------------------------------------ copying keys */
 
 /** What a key shows, as opposed to what it does. */
-const LOOK = ['label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'dot', 'zone', 'session'];
+const LOOK = ['entity', 'label', 'color', 'text_color', 'image', 'show', 'icon', 'icon_color', 'app_icon', 'display', 'label_position', 'label_size', 'image_fit', 'looks', 'running', 'start_again', 'dot', 'zone', 'session'];
 
 /** A key as it can go on another key: without its place, and its plugin actions with ids of
  * their own. */
@@ -5089,9 +5271,13 @@ function copyKeysFrom(name) {
 }
 
 /** Picks a live reading; a clock can be set to another time zone (`zone`, `setZone`). */
-function liveField(value, set, zone, setZone) {
+/** A drop-down of `options` ([value, title] each) with `now` picked. */
+const dropdown = (label, options, now, set) => h('select', { 'aria-label': label, onchange: (e) => set(e.target.value) },
+  options.map(([v, title]) => h('option', { value: v, selected: v === now }, title)));
+
+function liveField(value, set, zone, setZone, dial = false) {
   return [field('Reading', h('select', { 'aria-label': 'Live reading', onchange: (e) => set(e.target.value) },
-    LIVE.map(([v, label]) => h('option', { value: v, selected: v === value }, label)))),
+    LIVE.filter(([v]) => !dial || !KEYS_ONLY.includes(v)).map(([v, label]) => h('option', { value: v, selected: v === value }, label)))),
   value === 'clock' && setZone ? zoneField(zone, setZone) : null,
   hint({
     clock: 'The time and date, the way Windows shows them.',
@@ -5106,6 +5292,7 @@ function liveField(value, set, zone, setZone) {
     weather: 'The temperature and sky now at the place set under Settings › General, from Open-Meteo.',
     cpu_temp: 'Needs LibreHardwareMonitor running with its web server on (Options › Remote Web Server › Run).',
     claude: S.doc.claude?.enabled ? 'Blue while it works, amber when it needs you, green when it’s done, red when something went wrong.' : 'Connect Claude Code under Settings › Connections first.',
+    home: S.doc.home_assistant ? 'A temperature, how bright a light is, whether a door is open: read every two seconds.' : 'Set up Home Assistant under Settings › Connections first.',
     gpu_temp: 'From LibreHardwareMonitor\u2019s web server, or for an NVIDIA card from its own driver.',
   }[value] || '')];
 }
@@ -5172,7 +5359,7 @@ function keypadPanel() {
   const pad = partOf(P(), 'keypad') || {};
   const edit = (fn, structural = true, tag = null) => commit(() => { const p = P(); p.keypad ||= {}; fn(p.keypad); }, { panel: structural, tag });
   return [
-    panelHead('Keypad', `15 keys on one screen · profile ${P().name}`),
+    panelHead('Keypad', `15 keys on one screen · profile “${P().name}”`),
     baseNote(),
     styleSection(pad),
     section('Screen',
@@ -5189,14 +5376,57 @@ function keypadPanel() {
   ];
 }
 
+/** The number of row `j` of a list whose order can be changed, which drags the row. */
+function stepGrip(j, count) {
+  if (count < 2) return h('div', { class: 'step-n' }, `${j + 1}`);
+  return h('div', {
+    class: 'step-n grip', draggable: 'true', title: 'Drag to move',
+    ondragstart: (e) => {
+      const row = e.currentTarget.closest('.step-row');
+      e.stopPropagation();
+      S.dragRow = { j, list: row.parentElement };
+      e.dataTransfer.effectAllowed = 'move';
+      // Not as text: a box it's let go over would take that.
+      e.dataTransfer.setData('application/x-misterhub-row', `${j + 1}`);
+      e.dataTransfer.setDragImage(row, 10, 10);
+      row.classList.add('dragged');
+    },
+    ondragend: (e) => { S.dragRow = null; e.currentTarget.closest('.step-row')?.classList.remove('dragged'); },
+  }, `${j + 1}`, icon('grip'));
+}
+
+/** What makes row `j` take another of its list dropped on it: `move(from, by)` puts that one here. */
+function dropRow(j, move) {
+  const from = (e) => (S.dragRow && S.dragRow.list === e.currentTarget.parentElement && S.dragRow.j !== j ? S.dragRow.j : null);
+  return {
+    ondragover: (e) => {
+      const f = from(e);
+      if (f === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      e.currentTarget.classList.add(f < j ? 'drop-after' : 'drop-before');
+    },
+    ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove('drop-after', 'drop-before'); },
+    ondrop: (e) => {
+      const f = from(e);
+      if (f === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      S.dragRow = null;
+      move(f, j - f);
+    },
+  };
+}
+
 /** The lines of the dial's menu, each with its title, icon and action, in order. */
 function menuEditor(menu, set) {
   const lines = () => clone(partOf(P(), 'dial')?.menu || []);
   const change = (j, fn, structural, tag) => { const l = lines(); fn(l[j]); set(l, structural, tag); };
   const move = (j, by) => { const l = lines(); const [x] = l.splice(j, 1); l.splice(j + by, 0, x); set(l, true); };
   return h('div', { class: 'steps' },
-    menu.map((m, j) => h('div', { class: 'step-row' },
-      h('div', { class: 'step-n' }, `${j + 1}`),
+    menu.map((m, j) => h('div', { class: 'step-row', ...dropRow(j, move) },
+      stepGrip(j, menu.length),
       h('div', { class: 'grow' },
         h('div', { class: 'row menu-line' },
           h('button', {
@@ -5214,13 +5444,53 @@ function menuEditor(menu, set) {
           set: (a, structural, tag) => change(j, (x) => setOrDel(x, 'action', a), structural, tag),
         })),
       h('div', { class: 'step-tools' },
-        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move line ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, '↑'),
-        h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move line ${j + 1} down`, disabled: j === menu.length - 1, onclick: () => move(j, 1) }, '↓'),
+        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move line ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, icon('up')),
+        h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move line ${j + 1} down`, disabled: j === menu.length - 1, onclick: () => move(j, 1) }, icon('chevron')),
         h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove line ${j + 1}`, disabled: menu.length === 1, onclick: () => { const l = lines(); l.splice(j, 1); set(l, true); } }, icon('x'))))),
     h('div', { class: 'row' },
       h('button', { class: 'btn small', disabled: menu.length >= MENU_MAX, onclick: () => set([...lines(), { label: `Line ${menu.length + 1}`, action: { keys: '' } }], true) }, 'Add a line')),
     hint('Turn the dial to choose a line, and press it to run it. An action clicked in the list, or dragged onto the dial, becomes a new line.'));
 }
+/** How many more jobs a knob or the dial can have, besides its first. */
+const JOBS_MAX = 8;
+/** What a new job does: the first of these that isn't there yet. */
+const NEW_JOBS = [
+  { turn: { scroll: 1 } },
+  { label: 'Zoom', turn: { clockwise: { keys: 'ctrl+=' }, anticlockwise: { keys: 'ctrl+-' } } },
+  { label: 'Undo / redo', turn: { clockwise: { keys: 'ctrl+y' }, anticlockwise: { keys: 'ctrl+z' } } },
+  { turn: { volume: 2 } },
+  { turn: { app_volume: 2 } },
+];
+/**
+ * What else a knob or the dial turns: a press goes on to the next. `obj` is the control as it's
+ * seen, `ensure` the profile's own; `extra(job, change)` is what each job has besides its turn.
+ */
+function jobsSection({ id, obj, ensure, extra }) {
+  const jobs = obj()?.jobs || [];
+  const own = () => { const o = ensure(); o.jobs = o.jobs?.length ? o.jobs : clone(obj()?.jobs || []); return o.jobs; };
+  const change = (fn, panel = true, tag = null) => commit(() => fn(own()), { panel, tag });
+  const move = (j, by) => change((l) => { const [x] = l.splice(j, 1); l.splice(j + by, 0, x); });
+  const add = () => {
+    const there = [obj()?.turn, ...jobs.map((x) => x.turn)];
+    change((l) => l.push(clone(NEW_JOBS.find((n) => !there.some((t) => sameJson(t, n.turn))) || NEW_JOBS[0])));
+  };
+  return section('More jobs',
+    jobs.length ? h('div', { class: 'steps jobs' }, jobs.map((job, j) => h('div', { class: 'step-row', ...dropRow(j, move) },
+      stepGrip(j, jobs.length),
+      h('div', { class: 'grow' },
+        nameField(() => obj()?.jobs?.[j], () => own()[j], `${id}:job:${j}:label`),
+        turnEditor({ id: `${id}:job:${j}`, obj: () => obj()?.jobs?.[j], ensure: () => own()[j], labels: ['Clockwise', 'Counterclockwise'], brief: true }),
+        extra(job, (fn, panel = true, tag = null) => change((l) => fn(l[j]), panel, tag), `${id}:job:${j}`)),
+      h('div', { class: 'step-tools' },
+        h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move job ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, icon('up')),
+        h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move job ${j + 1} down`, disabled: j === jobs.length - 1, onclick: () => move(j, 1) }, icon('chevron')),
+        h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove job ${j + 1}`, onclick: () => change((l) => l.splice(j, 1)) }, icon('x')))))) : null,
+    hint('Let one knob adjust several things: press it for the next, turn it to adjust.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', disabled: jobs.length >= JOBS_MAX, onclick: add }, 'Add a job')));
+}
+/** What a press does where there are more jobs. */
+const nextJob = () => section('Press', hint('A press goes on to the next job, and after the last to the first again.'));
+
 /** What a new menu starts with. */
 const newMenu = () => [
   { label: 'Play / pause', icon: 'play', action: { media: 'play_pause' } },
@@ -5235,10 +5505,10 @@ function dialPanel() {
   const screenKind = !dial.screen ? 'own' : (liveOf(dial.screen) ? 'live' : 'image');
   const plugin = section('Plugin', pluginChooser({
     obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; }, forKeys: false,
-    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; delete x.menu; },
+    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.screen; delete x.menu; delete x.jobs; },
   }), dial.plugin ? hint('The plugin gets the turns and presses, and draws the screen.') : null);
   return [
-    panelHead('Dial', `Round screen, turn and press · profile ${P().name}`),
+    panelHead('Dial', `Round screen, turn and press · profile “${P().name}”`),
     baseNote(),
     dial.plugin ? plugin : null,
     dial.plugin ? null : section('What it does',
@@ -5251,7 +5521,12 @@ function dialPanel() {
       id: 'dial', obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
       labels: ['Clockwise', 'Counterclockwise'], pressMute: true,
     })),
-    dial.plugin || menu ? null : section('Press', pressEditor({
+    dial.plugin || menu ? null : jobsSection({
+      id: 'dial', obj: () => partOf(P(), 'dial'), ensure: () => { const p = P(); p.dial ||= {}; return p.dial; },
+      extra: (job, change) => field('The screen shows', dropdown('The screen shows', [['', 'The dial’s usual reading'], ...LIVE.filter(([v]) => v !== 'claude' && !KEYS_ONLY.includes(v))],
+        typeof job.screen === 'string' ? job.screen : '', (v) => change((o) => setOrDel(o, 'screen', v || undefined)))),
+    }),
+    dial.plugin || menu ? null : dial.jobs?.length ? nextJob() : section('Press', pressEditor({
       tag: 'dial:press', get: () => partOf(P(), 'dial'), set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
     section('Screen',
@@ -5262,7 +5537,7 @@ function dialPanel() {
         } else edit((o) => setOrDel(o, 'screen', k === 'live' ? 'volume' : undefined));
       })),
       screenKind === 'live' && !dial.plugin && !menu ? liveField(liveOf(dial.screen)[0], (v) => edit((o) => { o.screen = v; if (v !== 'clock') delete o.zone; }),
-        dial.zone, (z) => edit((o) => setOrDel(o, 'zone', z))) : null,
+        dial.zone, (z) => edit((o) => setOrDel(o, 'zone', z)), true) : null,
       screenKind === 'image' && !dial.plugin && !menu ? imageField({ label: 'Picture', value: dial.screen, set: (v) => edit((o) => setOrDel(o, 'screen', v)) }) : null,
       levelField({ label: 'Brightness', value: dial.backlight, def: 'unchanged', tag: 'dial:bl', set: (v, s, t) => edit((o) => setOrDel(o, 'backlight', v), s, t) })),
     moreOptions([
@@ -5279,17 +5554,24 @@ function knobPanel(pos) {
   const l = lightFor(P(), 'knobs');
   const plugin = section('Plugin', pluginChooser({
     obj: () => partOf(P(), 'knobs')?.[pos], ensure, forKeys: false,
-    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; },
+    clear: (x) => { delete x.turn; delete x.press; delete x.hold; delete x.double; delete x.jobs; },
   }), knob.plugin ? hint('The plugin gets the turns and presses. Knobs have no screen, so it can’t show anything here.') : null);
   return [
-    panelHead(KNOBS[pos], `Knob module · profile ${P().name}`),
+    panelHead(KNOBS[pos], `Knob module · profile “${P().name}”`),
     baseNote(),
     knob.plugin ? plugin : null,
     knob.plugin ? null : section('Turn', nameField(() => partOf(P(), 'knobs')?.[pos], ensure, `knob:${pos}:label`), turnEditor({ id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure, labels: ['Clockwise', 'Counterclockwise'], pressMute: true })),
-    knob.plugin ? null : section('Press', pressEditor({
+    knob.plugin ? null : jobsSection({
+      id: `knob:${pos}`, obj: () => partOf(P(), 'knobs')?.[pos], ensure,
+      extra: (job, change, tag) => colorField({
+        label: 'The knob’s color meanwhile', value: job.color, inherit: knob.color || l.color || null, tag: `${tag}:color`,
+        set: (v, s, t) => change((o) => setOrDel(o, 'color', v), s, t),
+      }),
+    }),
+    knob.plugin ? null : knob.jobs?.length ? nextJob() : section('Press', pressEditor({
       tag: `knob:${pos}:press`, get: () => partOf(P(), 'knobs')?.[pos], set: (a, s, t) => edit((o) => setOrDel(o, 'press', a), s, t),
     })),
-    section('Light',
+    section('Lighting',
       colorField({
         label: 'This knob’s color', value: knob.color, inherit: l.color || null, tag: `knob:${pos}:color`,
         set: (v, s, t) => edit((o) => setOrDel(o, 'color', v), s, t),
@@ -5306,7 +5588,7 @@ function knobPanel(pos) {
 function wheelPanel(side) {
   const ensure = () => { const p = P(); p.wheels ||= {}; p.wheels[side] ||= {}; return p.wheels[side]; };
   return [
-    panelHead(WHEELS[side], `Scroll wheel module · profile ${P().name}`),
+    panelHead(WHEELS[side], `Scroll wheel module · profile “${P().name}”`),
     baseNote(),
     section('Roll', nameField(() => partOf(P(), 'wheels')?.[side], ensure, `wheel:${side}:label`), turnEditor({ id: `wheel:${side}`, obj: () => partOf(P(), 'wheels')?.[side], ensure, labels: ['Roll down (towards you)', 'Roll up (away from you)'] })),
   ];
@@ -5394,21 +5676,21 @@ function faderPanel(n) {
     loadSlLists();
   } else if (kind === 'light') {
     kids.push(field(null, h('input', {
-      type: 'text', class: 'mono', value: s.light || '', list: 'ha-lights', placeholder: 'light.desk', spellcheck: 'false', 'aria-label': 'Light',
+      type: 'text', class: 'mono', value: s.light || '', list: 'ha-lights', placeholder: 'light.desk', spellcheck: 'false', 'aria-label': 'Home Assistant light',
       oninput: (e) => setSets({ light: e.target.value.trim() }, false, tag),
-    }), h('datalist', { id: 'ha-lights' }, (S.haEntities || []).filter((x) => x.id.startsWith('light.')).map((x) => h('option', { value: x.id }, x.name)))),
+    }), h('datalist', { id: 'ha-lights' }, (S.haEntities || []).filter((x) => x.id.startsWith('light.')).map((x) => h('option', { value: x.id }, raw(x.name))))),
     hint(S.doc.home_assistant ? 'Sets the light’s brightness; the bottom turns it off.' : 'Set up Home Assistant under Settings › Connections first.', !S.doc.home_assistant));
     loadHaEntities();
   }
   const at = S.faderAt?.[n - 1];
   const l = lightFor(P(), 'sliders');
   return [
-    panelHead(faderTitle(n), `Fader module · profile ${P().name}`),
+    panelHead(faderTitle(n), `Fader module · profile “${P().name}”`),
     baseNote(),
     section('Sets', nameField(get, ensure, `fader:${n}:label`), kids,
       kind ? hint('Sent only when you move the fader, so nothing jumps when MisterHUB starts or the profile changes.') : null,
       h('div', { class: 'hint', id: 'fader-now' }, at === undefined ? 'Move the fader to see where it stands.' : `Now at ${at} %`)),
-    section('Light',
+    section('Lighting',
       colorField({
         label: 'This fader’s color', value: f.color, inherit: l.color || null, tag: `fader:${n}:color`,
         set: (v, st, t) => edit((o) => setOrDel(o, 'color', v), st, t),
@@ -5730,6 +6012,37 @@ async function checkUpdate() {
   show();
 }
 
+/** Say where this window is, once it stays there a moment: after an update it opens there again. */
+function noteAt() {
+  clearTimeout(S.atTimer);
+  S.atTimer = setTimeout(() => sayAt().catch(() => {}), 300);
+}
+
+async function sayAt() {
+  clearTimeout(S.atTimer);
+  if (!S.doc) return;
+  const at = { profile: P().name, page: curPage(), sel: S.sel, side: S.side };
+  const text = JSON.stringify(at);
+  if (text === S.atSaid) return;
+  S.atSaid = text;
+  await MH.call('at', at);
+}
+
+/** Go where an earlier window was (`at`, from sayAt), as far as that's still there. */
+function goBackTo(at) {
+  const i = S.doc.profiles.findIndex((p) => p.name === at.profile);
+  if (i >= 0) {
+    S.p = i;
+    if (Number.isInteger(at.page) && at.page > 0) (S.pageOf ||= {})[at.profile] = at.page;
+  }
+  const s = at.sel || {};
+  const there = { key: s.i >= 0 && s.i < 15, keypad: true, base: true, dial: true, knob: s.pos in KNOBS, wheel: s.side in WHEELS, fader: Number.isInteger(s.n) }[s.t];
+  if (!there && !isSheet(s)) return;
+  S.sel = s;
+  S.side = at.side === 'list' ? 'list' : 'edit';
+  if (s.t === 'lighting' && s.m) S.lightModule = s.m;
+}
+
 async function installUpdate() {
   const v = S.update?.version;
   if (!v) return;
@@ -5743,9 +6056,10 @@ async function installUpdate() {
     if (!ok) return;
   }
   try {
+    await sayAt().catch(() => {}); // not worth stopping the update for
     await MH.call('updateInstall');
     setNotice('update', null);
-    toast(`Downloading MisterHUB ${v}… Settings closes when the setup starts.`);
+    toast(`Downloading MisterHUB ${v}… Settings closes for the update, then opens again.`);
   } catch (e) {
     toast(e.message);
   }
@@ -5786,13 +6100,12 @@ function generalPanel() {
     },
   });
   return [
-    panelHead('General', `MisterHUB ${S.version}`),
+    panelHead('General'),
     section('Start-up', field('Profile when MisterHUB starts', h('select', {
       'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
     }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, raw(p.name))))),
-    S.autostart === undefined ? null : toggle(S.os === 'windows' ? 'Start with Windows' : 'Start at sign-in', S.autostart, (on) => autostart(on)),
-    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
+    S.autostart === undefined ? null : toggle(S.os === 'windows' ? 'Start with Windows' : 'Start at sign-in', S.autostart, (on) => autostart(on))),
     section('Appearance', field('This window', seg(
       [['system', likeSystem()], ['light', 'Light'], ['dark', 'Dark']], theme(),
       (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
@@ -5824,7 +6137,15 @@ function generalPanel() {
           },
         })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms')));
     }), hint('For keys, knobs and the dial with something set for a hold or a double press. Empty means the usual time.')),
-    section('Hub', toggle('Warn when the base keeps the PC awake', S.doc.tilt_warning !== false,
+    section('Hub',
+    S.os !== 'windows' ? null : toggle('Rest while the PC is locked', S.doc.rest_while_locked !== false,
+      (on) => commit((d) => setOrDel(d, 'rest_while_locked', on ? undefined : false), { panel: true })),
+    S.os !== 'windows' ? null : hint('Keys, knobs and the dial do nothing until you unlock it, on the hub and on a phone.'),
+    S.os !== 'windows' ? null : field('Show on this PC’s screen', dropdown('Show on this PC’s screen', [
+      ['off', 'Nothing'], ['levels', 'Levels the hub changes'], ['all', 'Levels and profiles'],
+    ], S.doc.notices || 'levels', (v) => commit((d) => setOrDel(d, 'notices', v === 'levels' ? undefined : v), { panel: true }))),
+    S.os !== 'windows' ? null : hint('A small note near the bottom of the screen, as you turn a knob or move a slider. It never gets in the way of clicks, games or full-screen talks.'),
+    toggle('Warn when the base keeps the PC awake', S.doc.tilt_warning !== false,
       (on) => commit((d) => setOrDel(d, 'tilt_warning', on ? undefined : false), { panel: true })),
     hint('Standing at an angle, the base sends tilt reports that Windows counts as you using the PC, so it never sleeps. Lying flat, it stops. Turn this off if your hub stays on a stand.')),
     section('Sounds',
@@ -6021,11 +6342,44 @@ function loadWho(service, force = false) {
   MH.call(`${service}Who`, { client_id: id })
     .then((name) => { S.who[service] = name ?? null; if (!busy()) renderPanel(); }).catch(() => {});
 }
-function loadHaEntities(force = false) {
-  if (!S.doc.home_assistant?.url || (S.haAsked && !force)) return;
-  S.haAsked = true;
-  saveWaiting().then(() => MH.call('haEntities', { url: S.doc.home_assistant.url }))
-    .then((r) => { S.haEntities = r; renderPanel(); if (force) toast('Home Assistant answered. Its entities are suggested as you type.'); }).catch((e) => { if (force) toast(`Home Assistant: ${tr(e.message)}`); });
+/** Picks something of Home Assistant's by its id, from a list once that's known. */
+function entityField(value, example, set, who) {
+  loadHaEntities();
+  return field('Entity', h('input', {
+    type: 'text', class: 'mono', value: value || '', list: 'ha-entities-of', placeholder: example, spellcheck: 'false', 'aria-label': who ? `${who}: entity` : 'Entity',
+    onchange: (e) => {
+      const v = e.target.value.trim().toLowerCase();
+      if (v && !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(v)) { toast('Entities look like light.desk.'); e.target.value = value || ''; return; }
+      set(v || undefined);
+    },
+  }), h('datalist', { id: 'ha-entities-of' }, (S.haEntities || []).map((x) => h('option', { value: x.id }, raw(x.name)))));
+}
+/** Put what Home Assistant has in the lists of suggestions on show, without drawing the panel
+ * again under someone who's typing. */
+function fillEntities() {
+  for (const list of document.querySelectorAll('datalist[id^="ha-"]')) {
+    const all = (S.haEntities || []).filter((x) => list.id !== 'ha-lights' || x.id.startsWith('light.'));
+    list.replaceChildren(...all.map((x) => h('option', { value: x.id }, raw(x.name))));
+  }
+}
+/** How often Settings asks Home Assistant again, in milliseconds. */
+const HA_AGAIN = 20000;
+function loadHaEntities(force = false, again = false) {
+  if (!S.doc.home_assistant?.url) return;
+  // Again after a while: for the readings on keys, and when it couldn't be asked.
+  if (!force && (S.haAsking || Date.now() - (S.haAsked || 0) < (S.haEntities && !again ? Infinity : HA_AGAIN))) return;
+  S.haAsked = Date.now();
+  S.haAsking = true;
+  const first = !S.haEntities;
+  // The address has to be saved first; it is, once it answered.
+  (first ? saveWaiting() : Promise.resolve()).then(() => MH.call('haEntities', { url: S.doc.home_assistant.url }))
+    .then((r) => {
+      S.haEntities = r;
+      if (force || (first && !busy())) renderPanel(); else fillEntities();
+      refreshLive();
+      if (force) toast('Home Assistant answered. Its entities are suggested as you type.');
+    }).catch((e) => { if (force) toast(`Home Assistant: ${tr(e.message)}`); })
+    .finally(() => { S.haAsking = false; });
 }
 function loadMidiOutputs() {
   if (S.midiAsked) return;
@@ -6049,6 +6403,7 @@ function secretField(label, name, placeholder) {
       await MH.call('secretSet', { name, value });
       input.value = S.typed[name] = '';
       S.secrets[name] = !!value;
+      if (name === 'home_assistant') S.haAsked = 0;
       toast(value ? `${label} saved.` : `${label} forgotten.`);
       renderPanel();
     } catch (e) { toast(`Couldn’t save it: ${tr(e.message)}`); }
@@ -6262,7 +6617,7 @@ function screensPanel() {
     } else {
       kids.push(h('div', { class: 'row' }, h('button', { class: 'btn small primary', disabled: !listening || !address, onclick: () => invitePhone(address) }, 'Link a phone')));
     }
-    const day = (s) => new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
+    const day = (s) => new Date(s * 1000).toLocaleDateString(dates(), { dateStyle: 'medium' });
     kids.push(...phones.map((p) => h('div', { class: 'row backup' },
       h('div', { class: 'grow' }, p.name, h('span', { class: 'hint', style: { marginTop: 0, marginLeft: '8px' } }, `Last used ${day(p.seen)}`)),
       h('button', {
@@ -6308,11 +6663,11 @@ function aboutPanel() {
     class: `btn small${primary ? ' primary' : ''}`, onclick: () => MH.call('openLink', { name }).catch((e) => toast(e.message)),
   }, label);
   return [
-    panelHead('About', `MisterHUB ${S.version}`),
+    panelHead('About'),
     h('div', { class: 'about-head' },
       h('span', { class: 'logo big', 'aria-hidden': 'true' }),
       h('div', null,
-        h('div', { class: 'about-name' }, 'MisterHUB'),
+        h('div', { class: 'about-name' }, `MisterHUB ${S.version}`),
         h('div', { class: 'hint', style: { marginTop: '2px' } }, 'Open-source software for the Cooler Master MasterHUB. No account, and nothing about you is sent anywhere.'))),
     updatesSection(),
     S.donate ? section('Support MisterHUB',
@@ -6320,7 +6675,8 @@ function aboutPanel() {
       h('div', { class: 'row', style: { marginTop: '10px' } }, link('donate', 'Donate', true))) : null,
     section('Help and ideas',
       hint('Questions, problems and ideas are welcome on GitHub.'),
-      h('div', { class: 'row', style: { marginTop: '10px' } }, link('issues', 'Report a problem'), link('project', 'Project page'))),
+      h('div', { class: 'row', style: { marginTop: '10px' } }, link('issues', 'Report a problem'), link('project', 'Project page'),
+        h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
     section('License',
       hint('Free and open source: use, change and share it under the MIT license or the Apache License 2.0, whichever you prefer.'),
       h('div', { class: 'row', style: { marginTop: '10px' } }, link('license', 'License'),
@@ -6372,7 +6728,7 @@ function backupSection() {
     S.backups = [];
     MH.call('backups').then((list) => { S.backups = list || []; if (!busy()) renderPanel(); }).catch(() => {});
   }
-  const when = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const when = (ms) => new Date(ms).toLocaleString(dates(), { dateStyle: 'medium', timeStyle: 'short' });
   const rows = S.backups.slice(0, 8).map((b) => h('div', { class: 'row backup' },
     h('div', { class: 'grow' }, when(b.when), h('span', { class: 'hint', style: { marginTop: 0, marginLeft: '8px' } }, `${Math.max(1, Math.round(b.bytes / 1024))} KB`)),
     h('button', { class: 'btn small', onclick: () => restoreBackup(b) }, 'Put back')));
@@ -6387,7 +6743,7 @@ async function restoreBackup(b) {
   await saveWaiting();
   const ok = await modal({
     title: 'Put this backup back?',
-    text: `The config goes back to how it was on ${new Date(b.when).toLocaleString()}. The way it is now is kept as a backup too, so this can be undone the same way.`,
+    text: `The config goes back to how it was on ${new Date(b.when).toLocaleString(dates())}. The way it is now is kept as a backup too, so this can be undone the same way.`,
     list: dirty() ? ['Your last changes aren’t saved, and will be lost.'] : null,
     buttons: [{ label: 'Cancel', value: false }, { label: 'Put back', value: true, kind: 'primary' }],
   });
@@ -6405,15 +6761,16 @@ async function restoreBackup(b) {
 
 const WHEN = [
   ['mic_muted', 'The microphone is muted'], ['muted', 'The sound is muted'],
-  ['mic_in_use', 'An app is using a microphone (on air)'], ['camera_in_use', 'An app is using a camera'],
+  ['mic_in_use', 'An app is using a microphone'], ['camera_in_use', 'An app is using a camera'],
   ['playing', 'Something is playing'], ['timer_running', 'The timer is going'], ['timer_done', 'The timer just ran out'],
   ['obs_recording', 'OBS is recording'], ['obs_streaming', 'OBS is streaming'],
-  ['streamlabs_recording', 'Streamlabs Desktop is recording'], ['streamlabs_streaming', 'Streamlabs Desktop is streaming'],
-  ['discord_muted', 'You’re muted in Discord'], ['discord_deafened', 'You’re deafened in Discord'], ['discord_in_voice', 'You’re in a voice channel in Discord'],
-  ['app', 'An app is in front'], ['time', 'It’s a certain time of day'], ['pinned', 'The hub stays on its profile'],
+  ['streamlabs_recording', 'Streamlabs is recording'], ['streamlabs_streaming', 'Streamlabs is streaming'],
+  ['discord_muted', 'You’re muted in Discord'], ['discord_deafened', 'You’re deafened in Discord'], ['discord_in_voice', 'You’re in a Discord call'],
+  ['app', 'An app is in front'], ['time', 'It’s a certain time of day'], ['pinned', 'The hub stays on its profile'], ['locked', 'The PC is locked'],
   ['claude_needs_you', 'Claude Code needs you'], ['claude_working', 'Claude Code is working'], ['claude_done', 'Claude Code has finished'],
   ['cpu_over', 'The CPU is busy'], ['ram_over', 'Memory is filling up'], ['gpu_over', 'The GPU is busy'],
   ['cpu_temp_over', 'The CPU is hot'], ['gpu_temp_over', 'The GPU is hot'], ['battery_under', 'The battery is low'],
+  ['home', 'On in Home Assistant'],
   ['always', 'Always'],
 ];
 /** What those that go by something start out as: [value, least, most, unit]. */
@@ -6426,6 +6783,7 @@ const whenKind = (w) => (w && typeof w === 'object' ? Object.keys(w)[0] : w);
 function newWhen(kind) {
   if (kind === 'app') return { app: (P().apps || []).map(normalApp).find(Boolean) || 'spotify' };
   if (kind === 'time') return { time: '22:00-07:00' };
+  if (kind === 'home') return { home: { entity: S.haEntities?.find((x) => x.id.startsWith('light.'))?.id || 'light.desk' } };
   return WHEN_LEVELS[kind] ? { [kind]: WHEN_LEVELS[kind][0] } : kind;
 }
 
@@ -6442,6 +6800,15 @@ function whenFields(w, who, tag, set) {
         set({ app: rule }, true, null);
       },
     }), h('datalist', { id: 'open-apps-when' }, (S.openApps || []).map((x) => h('option', { value: x.exe }, x.title))));
+  }
+  if (kind === 'home') {
+    return [
+      entityField(w.home.entity, 'light.desk', (v) => { if (v) set({ home: { ...w.home, entity: v } }, true, null); else renderPanel(); }, who),
+      field('Its state', h('input', {
+        type: 'text', class: 'mono', value: w.home.is || '', placeholder: raw('on'), spellcheck: 'false', 'aria-label': `${who}: state`,
+        onchange: (e) => { const v = { ...w.home }; setOrDel(v, 'is', e.target.value.trim() || undefined); set({ home: v }, true, null); },
+      }), hint(S.doc.home_assistant ? 'Empty: whenever it’s on, open, playing or home. Or one state as Home Assistant writes it, such as heat or not_home.' : 'Set up Home Assistant under Settings › Connections first.', !S.doc.home_assistant)),
+    ];
   }
   if (kind === 'time') {
     const [from, to] = String(w.time).split('-').map((x) => x.trim().padStart(5, '0'));
@@ -6503,6 +6870,35 @@ function statusSection() {
     hint(list.length
       ? 'While one applies, its LEDs show it instead of the profile\u2019s lighting. For each module the first that applies wins, so put the most important first.'
       : 'LEDs can show what\u2019s going on: the knobs turn red while the mic is muted, say, or the base dims with the volume.'));
+}
+
+/** What's done with no key pressed, when something starts or ends. */
+function automaticPanel() {
+  const list = S.doc.automatic || [];
+  const edit = (fn, structural = true, tag = null) => commit((d) => {
+    d.automatic ||= [];
+    fn(d.automatic);
+    if (!d.automatic.length) delete d.automatic;
+  }, { panel: structural, tag });
+  const does = (j, part, caption) => actionEditor({
+    caption, captionIcon: part === 'starts' ? 'play' : 'stop', itself: true, tag: `auto${j}:${part}`,
+    get: () => S.doc.automatic?.[j]?.[part], set: (a, s, t) => edit((l) => setOrDel(l[j], part, a), s, t),
+  });
+  const cards = list.map((a, j) => section(WHEN.find(([v]) => v === whenKind(a.when))?.[1] || 'When',
+    h('div', { class: 'row field' },
+      h('div', { class: 'grow' }, h('select', { 'aria-label': `Automatic action ${j + 1}: when`, onchange: (e) => edit((l) => { l[j].when = newWhen(e.target.value); }) },
+        WHEN.filter(([v]) => v !== 'always').map(([v, label]) => h('option', { value: v, selected: v === whenKind(a.when) }, label)))),
+      h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove automatic action ${j + 1}`, onclick: () => edit((l) => l.splice(j, 1)) }, icon('x'))),
+    whenFields(a.when, `Automatic action ${j + 1}`, `auto${j}:when`, (w, structural, tag) => edit((l) => { l[j].when = w; }, structural, tag)),
+    does(j, 'starts', 'When it starts'), does(j, 'ends', 'When it ends')));
+  return [
+    panelHead('Automatic', 'What MisterHUB does by itself, when something starts or ends'),
+    section('With no key pressed',
+      hint(list.length ? 'These go on in every profile, for as long as MisterHUB runs. They aren’t part of a profile, so sharing one never shares them.'
+        : 'Turn the lights off when the PC is locked, start a macro when a call begins, or go to another profile in the evening. They go on in every profile, and sharing a profile never shares them.'),
+      h('button', { class: 'btn small', onclick: () => edit((l) => l.push(l.some((a) => a.when === 'locked') ? { when: 'mic_in_use' } : { when: 'locked', starts: { lights: 'off' }, ends: { lights: 'on' } })) }, 'Add an automatic action')),
+    cards,
+  ];
 }
 
 /** Copies `text`, or selects it in `el` for Ctrl+C when the clipboard is out of reach. */
@@ -6626,6 +7022,13 @@ function pluginsPanel() {
       update(p.uuid) ? h('button', { class: 'btn small primary', 'aria-label': `Update ${p.name}`, onclick: () => catalogPlugin(update(p.uuid)) }, 'Update…') : null,
       h('button', { class: 'btn small', 'aria-label': `Remove ${p.name}`, onclick: () => remove(p) }, 'Remove')))) : hint('None yet.'),
     L.broken.map((b) => hint(`${b.folder}: ${b.problem}`, true))));
+  // Some to begin with, right here.
+  const more = (S.catalog || []).filter((e) => e.installed == null);
+  if (more.length) {
+    kids.push(section('Free to add',
+      h('div', { class: 'gallery-grid plugin-more' }, more.slice(0, PLUGINS_SHOWN).map((e) => h('button', { class: 'gallery-card', onclick: () => catalogPlugin(e) }, pluginCard(e)))),
+      more.length > PLUGINS_SHOWN ? h('button', { class: 'btn small', onclick: browseCatalog }, `All ${S.catalog.length} plugins…`) : null));
+  }
   if (L.needsNode || L.node) {
     kids.push(section('Node.js',
       L.node ? hint(`Node.js ${L.node.version} runs the plugins written in JavaScript (${L.node.path}).`)
@@ -6633,6 +7036,19 @@ function pluginsPanel() {
   }
   kids.push(hint('Other plugins come as .streamDeckPlugin files from their makers’ sites or GitHub. Plugins are programs: add only ones you trust. Protected plugins from Elgato’s Marketplace only run in Elgato’s own app.'));
   return kids;
+}
+
+/** How many of the catalog's plugins the Plugins page shows by itself. */
+const PLUGINS_SHOWN = 6;
+
+/** What a card says of a plugin of the catalog. */
+function pluginCard(e) {
+  return [
+    h('div', { class: 'card-title' }, e.icon ? h('span', { class: 'card-icon gallery-icon' }, iconEl(e.icon)) : letterTile(e.name, 'card-icon gallery-icon'), h('strong', null, raw(e.name)),
+      e.installed == null ? null : h('span', { class: 'badge' }, e.newer ? 'Update' : 'Added')),
+    h('p', null, e.about),
+    h('p', { class: 'hint' }, [raw(e.author), ' · ', raw(e.license)]),
+  ];
 }
 
 /** Pick a plugin from the catalog, then look it over before it's added. */
@@ -6657,11 +7073,7 @@ async function browseCatalog() {
           oninput: (ev) => { q = ev.target.value; draw(); },
         });
         place.box = box;
-        const card = (e) => galleryCard(place, e, done,
-          h('div', { class: 'card-title' }, e.icon ? h('span', { class: 'card-icon gallery-icon' }, iconEl(e.icon)) : letterTile(e.name, 'card-icon gallery-icon'), h('strong', null, raw(e.name)),
-            e.installed == null ? null : h('span', { class: 'badge' }, e.newer ? 'Update' : 'Added')),
-          h('p', null, e.about),
-          h('p', { class: 'hint' }, [raw(e.author), ' · ', raw(e.license)]));
+        const card = (e) => galleryCard(place, e, done, pluginCard(e));
         const draw = () => {
           const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
           const hits = list.filter((e) => {
@@ -6758,7 +7170,7 @@ function renameProfile(from, to) {
     if (d.profile === from) d.profile = to;
     for (const q of d.profiles) if (q.base === from) q.base = to;
     // Your saved actions too.
-    walk([d.profiles, d.library?.actions], (o) => { if (o.profile === from && typeof o.profile === 'string') o.profile = to; });
+    walk([d.profiles, d.library?.actions, d.automatic], (o) => { if (o.profile === from && typeof o.profile === 'string') o.profile = to; });
   }, { panel: true });
 }
 
@@ -7302,7 +7714,7 @@ async function deleteProfile() {
     const hadOne = new Set((d.library?.actions || []).filter((a) => JSON.stringify(a).includes(JSON.stringify({ profile: name }).slice(1, -1))));
     d.profiles.splice(S.p, 1);
     if (d.profile === name) delete d.profile;
-    walk([d.profiles, d.library?.actions], (o, parent, key) => {
+    walk([d.profiles, d.library?.actions, d.automatic], (o, parent, key) => {
       if (o.profile === name && parent) {
         // A direction of a two-way turn goes with its turn.
         if (key === 'clockwise' || key === 'anticlockwise') o.__drop = true;
@@ -7651,7 +8063,8 @@ window.addEventListener('keydown', (e) => {
   // Find goes to the search there is: a dialog's, or the list's.
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && !$('.tour')) {
     e.preventDefault();
-    if ($('#modal').hidden && !isSheet(S.sel) && S.side !== 'list') { S.side = 'list'; renderSide(); renderLibrary(); }
+    if ($('#modal').hidden && isSheet(S.sel)) { const at = $('#panel .set-find input'); at.focus(); at.select(); return; }
+    if ($('#modal').hidden && S.side !== 'list') { S.side = 'list'; renderSide(); renderLibrary(); }
     const find = ($('#modal').hidden ? $('#library') : $('#modal')).querySelector('input[type=search]');
     if (find?.offsetParent) { find.focus(); find.select(); }
     return;
@@ -7679,6 +8092,17 @@ window.addEventListener('keydown', (e) => {
 
 /* ------------------------------------------------------------------ load, save, close */
 
+/** What's wrong in what one action, or part of one, says. */
+function wrongIn(x) {
+  const out = [];
+  for (const k of ['keys', 'game_keys', 'hold_keys']) if (typeof x[k] === 'string' && x[k] && comboProblem(x[k])) out.push(comboProblem(x[k]));
+  const named = Array.isArray(x.app_volume) || typeof x.app_volume !== 'object' ? x.app_volume : x.app_volume?.app;
+  for (const app of listOf(named)) {
+    if (typeof app === 'string' && !normalApp(app)) out.push(`“${app}” is not a program name; use one like spotify.`);
+  }
+  return out;
+}
+
 function problems() {
   const out = [];
   const names = new Set();
@@ -7691,15 +8115,12 @@ function problems() {
     const check = (o, what, at) => {
       const say = (text) => out.push({ text: `${[p.name, ...what].filter(Boolean).map((x) => tr(x)).join(', ')}: ${tr(text)}`, at });
       if (o?.turn && isSplit(o.turn) && !(o.menu?.length) && (!prune(o.turn.clockwise) || !prune(o.turn.anticlockwise))) {
-        say('Set an action for both directions, or choose “Same action both ways”.');
+        say('Set an action for both directions, or choose “Same both ways”.');
       }
-      walk(o, (x) => {
-        for (const k of ['keys', 'game_keys', 'hold_keys']) if (typeof x[k] === 'string' && x[k] && comboProblem(x[k])) say(comboProblem(x[k]));
-        const named = Array.isArray(x.app_volume) || typeof x.app_volume !== 'object' ? x.app_volume : x.app_volume?.app;
-        for (const app of listOf(named)) {
-          if (typeof app === 'string' && !normalApp(app)) say(`“${app}” is not a program name; use one like spotify.`);
-        }
-      });
+      for (const j of o?.jobs || []) {
+        if (j.turn && isSplit(j.turn) && (!prune(j.turn.clockwise) || !prune(j.turn.anticlockwise))) say('Set an action for both directions, or choose “Same both ways”.');
+      }
+      walk(o, (x) => wrongIn(x).forEach(say));
     };
     for (let page = 0; page < pageCount(p); page++) {
       for (const k of pageKeys(p, page) || []) {
@@ -7710,6 +8131,11 @@ function problems() {
     for (const [k, v] of Object.entries(p.knobs || {})) check(v, [KNOBS[k] || k], on({ t: 'knob', pos: k }));
     for (const [k, v] of Object.entries(p.wheels || {})) check(v, [WHEELS[k] || k], on({ t: 'wheel', side: k }));
     for (const [k, v] of Object.entries(p.faders || {})) check(v?.sets, [faderTitle(k)], on({ t: 'fader', n: Number(k) }));
+  });
+  (S.doc.automatic || []).forEach((a) => {
+    walk(a, (x) => {
+      for (const text of wrongIn(x)) out.push({ text: `${tr('Automatic')}: ${tr(text)}`, at: { sel: { t: 'automatic' } } });
+    });
   });
   if (S.doc.screensaver?.show === 'picture' && !S.doc.screensaver.image) out.push({ text: tr('Screensaver: choose a picture.'), at: { sel: { t: 'general' } } });
   return out;
@@ -7902,6 +8328,7 @@ async function load() {
   const i = S.doc.profiles.findIndex((p) => p.name === want);
   S.p = i >= 0 ? i : 0;
   if (['key', 'dial', 'knob', 'wheel', 'fader'].includes(S.sel.t) || isSheet(S.sel)) { /* keep */ } else S.sel = { t: 'none' };
+  if (r.at) goBackTo(r.at);
   banner(r.problem ? `MisterHUB can’t use config.toml as it is:\n${r.problem}\nFix it here and save.` : null, 'info');
   // Something MisterHUB said about the hub before the page was there to hear it.
   S.update = r.update || null;
@@ -7953,7 +8380,7 @@ async function pollDevices() {
 /** The first-run tour: where things are, one at a time. `at` finds what a step points to; a step
  * without it (or whose target isn't on the page) sits in the middle. */
 const TOUR = [
-  { title: 'Welcome to MisterHUB', text: 'A quick look around, in seven steps. Skip it if you like: it’s under Settings › General whenever you want it again.' },
+  { title: 'Welcome to MisterHUB', text: 'A quick look around, in seven steps. Skip it if you like: it’s under Settings › About whenever you want it again.' },
   { at: () => $('#stage'), title: 'Your hub', text: 'This is your MasterHUB, as it’s set up now. Click a key, a knob, a scroll wheel or the dial to change what it does.' },
   { at: () => $('#side'), title: 'Actions and apps', text: 'Drag an action or an app onto a key, a knob or the dial. Search finds them by name; the pencil hides the ones you don’t use.' },
   { at: () => $('#side'), title: 'The selected control', text: 'Click a key, a knob or the dial and its settings open here, with the actions one tab away. Drag the edge to make this wider.' },

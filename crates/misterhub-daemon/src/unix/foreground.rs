@@ -61,6 +61,11 @@ pub fn close(app: Option<&crate::apps::Named>, force: bool) -> anyhow::Result<us
     Ok(imp::close(app.is_none(), &ours, force))
 }
 
+/// Bring a window of `_app` to the front, whether there was one: only on Windows.
+pub fn raise(_app: &crate::apps::Named) -> Option<bool> {
+    None
+}
+
 /// Which of `apps` have a window open.
 pub fn open(apps: &[&crate::apps::Named]) -> Vec<bool> {
     let windows = open_windows();

@@ -35,11 +35,11 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon, Theme, Window, WindowBuilder};
 #[cfg(windows)]
-use windows::Win32::Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HWND};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DwmSetWindowAttribute};
 #[cfg(windows)]
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
@@ -108,7 +108,12 @@ pub struct Options {
     pub config: PathBuf,
     /// Profile to show first (the tray passes the active one).
     pub profile: Option<String>,
+    /// Open on the page the window was on last, as after an update.
+    pub reopen: bool,
 }
+
+/// Where the page says it is (its profile, what's selected), for [`Options::reopen`].
+const PAGE_FILE: &str = "settings-page.json";
 
 enum UserEvent {
     Ipc(String),
@@ -319,6 +324,14 @@ impl State {
         let result = match cmd {
             "load" => self.load(),
             "said" => Ok(json!(live::said())),
+            "at" => {
+                if let Some(f) = crate::dirs::local().map(|d| d.join(PAGE_FILE))
+                    && let Err(e) = std::fs::write(&f, args.to_string())
+                {
+                    log!("settings: remembering the page in {}: {e}", f.display());
+                }
+                Ok(Json::Null)
+            }
             "theme" => {
                 let choice = ThemeChoice::in_text(&format!("theme = {}", args["theme"]));
                 window.set_theme(window_theme(choice));
@@ -616,8 +629,15 @@ impl State {
             Ok(j) => (j, None),
             Err(e) => (Json::Null, Some(format!("{e:#}"))),
         };
+        // Once: "Try again" and the like stay where the page is by then.
+        let at = std::mem::take(&mut self.opts.reopen)
+            .then(|| crate::dirs::local().map(|d| d.join(PAGE_FILE)))
+            .flatten()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| serde_json::from_str::<Json>(&t).ok());
         Ok(json!({
             "path": path.display().to_string(),
+            "at": at,
             "config": config,
             "syntaxError": syntax,
             "problem": problem,
@@ -1333,6 +1353,12 @@ fn first_instance() -> anyhow::Result<bool> {
     }
 }
 
+/// Whether a settings window is open, this program's own included.
+#[cfg(unix)]
+pub fn is_open() -> bool {
+    crate::unix::Lock::take(crate::unix::SETTINGS_LOCK).is_none()
+}
+
 #[cfg(unix)]
 fn focus_existing() {
     let _ = std::fs::write(focus_file(), b"");
@@ -1344,6 +1370,25 @@ fn focus_existing() {
 fn first_instance() -> anyhow::Result<bool> {
     unsafe { CreateMutexW(None, true, w!(r"Local\misterhub-settings")) }?;
     Ok(unsafe { GetLastError() } != ERROR_ALREADY_EXISTS)
+}
+
+/// Whether a settings window is open, this program's own included.
+#[cfg(windows)]
+pub fn is_open() -> bool {
+    // SAFETY: plain Win32 calls; the handle is closed right away.
+    unsafe {
+        match OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            w!(r"Local\misterhub-settings"),
+        ) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1423,7 +1468,9 @@ fn connection_job(cmd: &str, args: &Json, config: &Path) -> Option<services::Job
         "haEntities" => Box::new(move || {
             Ok(crate::home_assistant::entities(&at)?
                 .into_iter()
-                .map(|(id, name)| json!({ "id": id, "name": name }))
+                .map(|(id, n)| {
+                    json!({ "id": id, "name": n.name, "value": n.value, "level": n.level, "on": n.is_on() })
+                })
                 .collect())
         }),
         "obsTest" => Box::new(move || {

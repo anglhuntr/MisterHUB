@@ -20,8 +20,12 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   monitor brightness, programs and websites, closing apps, sounds, macros, game hotkeys, timers,
   lighting, profile switches,
   push to talk, a monitor's input. Keys can also act on a hold or a double press, toggle between
-  two states, or ask for a second press first. A key for an app shows when
-  it's open, and one that didn't work says so.
+  two states, repeat while held, or ask for a second press first. A key for an app shows when
+  it's open and (on Windows) brings it forward, and one that didn't work says so.
+- **Several jobs per knob:** a press goes on to the next one, with its own color, on the knobs and
+  the dial. A note on the PC's screen says what a turn did.
+- **Automatic actions:** something happens when the PC is locked, a call starts, an app comes to
+  the front or it's evening, with no key pressed.
 - **Macros:** record one by pressing the keys, type its keys in a row, or build it step by step.
   A macro can hold a key down while others are pressed, and a second press stops it.
 - **Your own soundboard:** drop your sounds in, listen, name and order them, and it's on the keys.
@@ -49,7 +53,7 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 - **Connections:** OBS Studio (scenes, sources, filters, transitions, recording, streaming, replay
   buffer, studio mode, muting; keys show what's on air),
   Streamlabs Desktop, Twitch (clips, markers, ads, chat), Discord (mute, deafen, voice
-  channels), Home Assistant and MIDI.
+  channels), Home Assistant (keys show temperatures, lights and doors, and switch them) and MIDI.
 - **Ideas:** ready-made sets of keys (music, calls, Teams, Zoom, OBS, focus time, Windows
   shortcuts and more) that go on with one click.
 - **A menu on the dial:** turn to choose, press to run.
@@ -91,9 +95,9 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 |---|---|
 | ![The Phone & Screen page, to show the hub in a window or on a phone](docs/screenshots/screens.png) | ![The plugin catalog: calendar, clocks, Sonos, OBS, Docker and more](docs/screenshots/plugins.png) |
 
-| Claude Code sessions on keys |
-|---|
-| ![Keys for Claude Code sessions: one asks, one works, one is done](docs/screenshots/claude.png) |
+| Claude Code sessions on keys | Automatic actions |
+|---|---|
+| ![Keys for Claude Code sessions: one asks, one works, one is done](docs/screenshots/claude.png) | ![The Automatic page: the lights go off while the PC is locked, and the base turns red during a call](docs/screenshots/automatic.png) |
 
 ## On your screen and your phone
 
@@ -138,7 +142,7 @@ actions, readings, the API and plugins, see the **[guide](docs/guide.md)**.
 
 No account and no usage data. MisterHUB goes online only for these:
 
-- **Updates:** once a day it asks GitHub for the newest release (General › Updates turns it off).
+- **Updates:** once a day it asks GitHub for the newest release (About › Updates turns it off).
 - **Weather keys:** [Open-Meteo](https://open-meteo.com), for the place you type in.
 - **When you ask:** the profile gallery (GitHub, with each app's logo from where its publisher
   shows it: Steam, the Microsoft Store, the App Store, Wikimedia or GitHub), the plugin
@@ -179,6 +183,7 @@ Releases also have **MisterHUB-<version>-macos-arm64.zip** for Apple silicon Mac
 builds on a hub yet. The keys, dial, knobs, wheels, faders, lights, profiles, Settings and tray
 work the same way, with **Start at sign-in** in place of Start with Windows. Not there yet:
 what's playing, GPU load, monitor brightness, MIDI, other time zones, the installed-apps list,
+bringing an open app forward, the note on the screen, noticing that the computer is locked,
 and plugins that come as Windows programs; on Macs also CPU and memory load and picking the
 audio device. The Mac app isn't notarized, so open it the first
 time with right-click › Open. On Linux, install the udev rule that comes with it (see its

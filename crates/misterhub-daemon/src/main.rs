@@ -38,6 +38,7 @@ mod mcp;
 mod mhz;
 mod midi;
 mod module_info;
+mod notice;
 mod oauth;
 mod obs;
 mod on_screen;
@@ -115,7 +116,8 @@ struct Args {
     /// Run without the tray icon (stop with Ctrl+C).
     #[arg(long)]
     no_tray: bool,
-    /// Start without opening Settings, as at sign-in and after an update.
+    /// Start without opening Settings, as at sign-in and after an update (unless Settings was open
+    /// when the update began).
     #[arg(long)]
     background: bool,
     /// Render every profile's key faces and screens as PNG files into this folder, then exit.
@@ -133,6 +135,9 @@ struct Args {
     /// With --settings: the profile to show first.
     #[arg(long, requires = "settings")]
     profile: Option<String>,
+    /// With --settings: open on the page it was on last, as after an update.
+    #[arg(long, hide = true, requires = "settings")]
+    reopen: bool,
     /// Serve MCP on stdin/stdout for AI assistants, passing calls to the running MisterHUB.
     #[arg(long, conflicts_with_all = ["settings", "preview"])]
     mcp: bool,
@@ -304,6 +309,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         return settings::run(settings::Options {
             config: path,
             profile: args.profile,
+            reopen: args.reopen,
         });
     }
     let changed = service::mtime(&path);
@@ -352,7 +358,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         Some(i) => i,
         // Started again from the Start menu or a shortcut: show Settings instead.
         None if !HAS_CONSOLE.load(Ordering::SeqCst) => {
-            open_settings(&path)?;
+            open_settings(&path, false)?;
             return Ok(());
         }
         None => bail!("MisterHUB is already running: look for its icon in the notification area"),
@@ -441,10 +447,11 @@ fn run(args: Args) -> anyhow::Result<()> {
         Ok(())
     } else {
         // Started by hand, MisterHUB shows Settings; at sign-in it stays in the tray, unless
-        // there's no config to use.
-        if (!args.background || needs_settings)
+        // there's no config to use. After an update Settings is as it was.
+        let reopen = update::take_reopen();
+        if (!args.background || needs_settings || reopen)
             && args.exit_after.is_none()
-            && let Err(e) = open_settings(&path)
+            && let Err(e) = open_settings(&path, reopen)
         {
             log!("{e:#}");
         }
@@ -480,14 +487,15 @@ fn stand_in(path: &std::path::Path) -> anyhow::Result<(Config, bool)> {
     Ok((Config::parse(STARTER_CONFIG)?, false))
 }
 
-/// Open the Settings window in its own process (or bring the open one to the front).
-fn open_settings(config: &std::path::Path) -> anyhow::Result<()> {
-    std::process::Command::new(std::env::current_exe()?)
-        .arg("--settings")
-        .arg("--config")
-        .arg(config)
-        .spawn()
-        .context("opening Settings")?;
+/// Open the Settings window in its own process (or bring the open one to the front); with
+/// `reopen`, on the page it was on last.
+fn open_settings(config: &std::path::Path, reopen: bool) -> anyhow::Result<()> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("--settings").arg("--config").arg(config);
+    if reopen {
+        cmd.arg("--reopen");
+    }
+    cmd.spawn().context("opening Settings")?;
     Ok(())
 }
 

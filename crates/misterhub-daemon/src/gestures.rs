@@ -3,7 +3,7 @@
 //! A control with only a press action fires the moment it goes down, as before. With a hold
 //! action too, a short press fires on release and a long one fires the hold once the hold time
 //! is up. With a double-press action, a short press waits for the double-press time to see if a
-//! second one follows.
+//! second one follows. A key can also do its press action again and again while it's down.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -28,7 +28,12 @@ pub struct Binding<'a> {
     pub press: Option<&'a Action>,
     pub hold: Option<&'a Action>,
     pub double: Option<&'a Action>,
+    /// Do `press` again this often while it's held.
+    pub repeat: Option<Duration>,
 }
+
+/// How long a key is down before it repeats: longer than a press takes.
+const BEFORE_REPEATS: Duration = Duration::from_millis(400);
 
 impl<'a> Binding<'a> {
     pub fn of(p: &'a Profile, c: Control) -> Self {
@@ -39,17 +44,20 @@ impl<'a> Binding<'a> {
                 press: k.ask.as_ref().or_else(|| k.press()),
                 hold: k.hold.as_ref(),
                 double: k.double.as_ref(),
+                repeat: k.repeats(),
             }),
             Control::Dial => Self {
                 press: p.dial.press.as_ref(),
                 hold: p.dial.hold.as_ref(),
                 double: p.dial.double.as_ref(),
+                repeat: None,
             },
             Control::Sound | Control::Macro => Self::default(),
             Control::Knob(pos) => p.knobs.get(&pos).map_or_else(Self::default, |k| Self {
                 press: k.press.as_ref(),
                 hold: k.hold.as_ref(),
                 double: k.double.as_ref(),
+                repeat: None,
             }),
         };
         match b.press {
@@ -57,6 +65,7 @@ impl<'a> Binding<'a> {
             Some(a) if a.holds() => Self {
                 hold: None,
                 double: None,
+                repeat: None,
                 ..b
             },
             _ => b,
@@ -74,6 +83,8 @@ enum State {
     Down { at: Instant },
     /// Down, and its action has fired: wait for the release.
     Spent,
+    /// Down, and its action has fired: it does again at `next`.
+    Repeating { next: Instant },
     /// Released after a short press; a second press within the double-press time is a double.
     Waiting { at: Instant },
 }
@@ -91,19 +102,29 @@ impl Gestures {
 
     pub fn press(&mut self, c: Control, now: Instant, b: Binding) -> Option<Action> {
         match self.states.get(&c) {
-            Some(State::Down { .. } | State::Spent) => None,
+            Some(State::Down { .. } | State::Spent | State::Repeating { .. }) => None,
             Some(State::Waiting { .. }) if b.double.is_some() => {
                 self.states.insert(c, State::Spent);
                 b.double.cloned()
             }
             _ if b.plain() => {
-                self.states.insert(c, State::Spent);
+                let state = b.repeat.map_or(State::Spent, |every| State::Repeating {
+                    next: now + every.max(BEFORE_REPEATS),
+                });
+                self.states.insert(c, state);
                 b.press.cloned()
             }
             _ => {
                 self.states.insert(c, State::Down { at: now });
                 None
             }
+        }
+    }
+
+    /// What `c` does didn't work: don't go on trying while it's held.
+    pub fn stop_repeating(&mut self, c: Control) {
+        if let Some(s @ State::Repeating { .. }) = self.states.get_mut(&c) {
+            *s = State::Spent;
         }
     }
 
@@ -117,7 +138,7 @@ impl Gestures {
                 self.states.remove(&c);
                 b.press.cloned()
             }
-            Some(State::Spent) => {
+            Some(State::Spent | State::Repeating { .. }) => {
                 self.states.remove(&c);
                 None
             }
@@ -125,7 +146,8 @@ impl Gestures {
         }
     }
 
-    /// Fire holds whose time is up, and single presses that no second press followed.
+    /// Fire holds whose time is up, keys that repeat, and single presses that no second press
+    /// followed.
     pub fn tick<'a>(
         &mut self,
         now: Instant,
@@ -151,6 +173,17 @@ impl Gestures {
                 }
                 out.extend(binding(c).press.cloned().map(|a| (c, a)));
                 false
+            }
+            State::Repeating { next } => {
+                if now >= next {
+                    let b = binding(c);
+                    *state = b.repeat.map_or(State::Spent, |every| {
+                        out.extend(b.press.cloned().map(|a| (c, a)));
+                        // From now, not from when it was due: none are made up for.
+                        State::Repeating { next: now + every }
+                    });
+                }
+                true
             }
             State::Spent => true,
         });
@@ -242,7 +275,32 @@ mod tests {
             press: press.as_ref(),
             hold: hold.as_ref(),
             double: double.as_ref(),
+            repeat: None,
         }
+    }
+
+    #[test]
+    fn a_key_repeats_while_its_held() {
+        let (mut g, t0, a) = (Gestures::default(), Instant::now(), act(1));
+        let b = Binding {
+            press: Some(&a),
+            repeat: Some(Duration::from_millis(100)),
+            ..Binding::default()
+        };
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let c = Control::Key(3);
+        assert_eq!(g.press(c, at(0), b), Some(act(1)));
+        let tick = |g: &mut Gestures, ms| g.tick(at(ms), HOLD, DOUBLE, |_| b).len();
+        let fired: Vec<usize> = [399, 400, 450, 500, 2000, 2050, 2100]
+            .map(|ms| tick(&mut g, ms))
+            .to_vec();
+        assert_eq!(fired, [0, 1, 0, 1, 1, 0, 1], "none made up for");
+        g.stop_repeating(c);
+        assert_eq!(tick(&mut g, 2300), 0);
+        assert_eq!(g.release(c, at(2400), b), None);
+        assert_eq!(g.press(c, at(2500), b), Some(act(1)));
+        assert_eq!(g.release(c, at(2600), b), None);
+        assert_eq!(tick(&mut g, 9000), 0, "let go");
     }
 
     #[test]

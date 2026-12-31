@@ -1,7 +1,7 @@
 //! The TOML configuration: named profiles that bind each control to an action and give each
 //! key a face. See `examples/config.toml` for a commented example.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -70,10 +70,19 @@ pub struct Config {
     /// first that applies wins.
     #[serde(default)]
     pub status_lights: Vec<StatusLight>,
+    /// What's done with no key pressed, when something starts or ends.
+    #[serde(default)]
+    pub automatic: Vec<Automatic>,
     /// Whether to say so when the base keeps the computer awake (its tilt reports, standing at
     /// an angle). Off for a hub that stays on a stand: nothing can stop the reports there.
     #[serde(default = "yes")]
     pub tilt_warning: bool,
+    /// Whether the hub's keys, knobs and dial do nothing while the PC is locked.
+    #[serde(default = "yes")]
+    pub rest_while_locked: bool,
+    /// What a note on the computer's own screen says (see [`crate::notice`]).
+    #[serde(default)]
+    pub notices: Notices,
     /// Whether to look once a day for a newer MisterHUB (see [`crate::update`]).
     #[serde(default = "yes")]
     pub update_check: bool,
@@ -122,6 +131,35 @@ pub struct SavedAction {
 pub struct Program {
     pub name: String,
     pub path: PathBuf,
+}
+
+/// `[[automatic]]`: `starts` is done when `when` comes to hold and `ends` when it no longer does.
+/// Profiles have none of their own, so one from someone else does nothing unasked.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Automatic {
+    pub when: When,
+    pub starts: Option<Action>,
+    pub ends: Option<Action>,
+}
+
+impl Automatic {
+    fn check(&self, profiles: &[&str]) -> Result<(), String> {
+        self.when.check()?;
+        if self.when == When::Always {
+            return Err("\"always\" never starts or ends".into());
+        }
+        for a in self.starts.iter().chain(&self.ends) {
+            check_action(a, profiles, false)?;
+            if a.holds() {
+                return Err("hold_keys needs a key to let go of; use a macro".into());
+            }
+            if a.has(&|a| matches!(a, Action::Claude(ClaudeDo::Allow | ClaudeDo::Deny))) {
+                return Err("what Claude asks is answered by a person, with a key".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[[status_lights]]`: while `when` holds, `lights` show `color` with `effect` at
@@ -188,7 +226,31 @@ pub enum When {
     GpuTempOver(u8),
     /// The computer's battery is under this many percent, and isn't charging.
     BatteryUnder(u8),
+    /// Something in Home Assistant is on, open, playing or home: `when = { home = { entity =
+    /// "light.desk" } }`; or is as it's said to be, `{ entity = "climate.hall", is = "heat" }`.
+    Home(HomeIs),
+    /// The PC is locked.
+    Locked,
     Always,
+}
+
+/// See [`When::Home`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeIs {
+    pub entity: String,
+    pub is: Option<String>,
+}
+
+/// Says when `entity` isn't written as Home Assistant writes one.
+fn check_entity(entity: &str) -> Result<(), String> {
+    if crate::home_assistant::is_entity(entity) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{entity:?} isn't a Home Assistant entity; they look like light.desk"
+        ))
+    }
 }
 
 impl When {
@@ -209,6 +271,7 @@ impl When {
             When::BatteryUnder(n) if !(1..=100).contains(n) => {
                 Err(format!("battery_under {n}: use 1 to 100"))
             }
+            When::Home(h) => check_entity(&h.entity),
             _ => Ok(()),
         }
     }
@@ -601,6 +664,9 @@ pub struct Profile {
     /// The page on show, from 0.
     #[serde(skip)]
     pub page: usize,
+    /// How many jobs on the knobs and the dial (`None`) are: see [`Self::next_job`].
+    #[serde(skip)]
+    pub jobs_at: BTreeMap<Option<KnobPos>, usize>,
     #[serde(default)]
     pub dial: Dial,
     #[serde(default)]
@@ -741,6 +807,10 @@ pub enum Gauge {
     Graph,
 }
 
+/// How often a held key can repeat, in milliseconds.
+const REPEAT_MIN: u16 = 30;
+const REPEAT_MAX: u16 = 10_000;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBinding {
@@ -756,6 +826,9 @@ pub struct KeyBinding {
     pub hold: Option<Action>,
     /// When pressed twice in quick succession.
     pub double: Option<Action>,
+    /// Do the press action again every so many milliseconds while the key is held: `repeat =
+    /// 100`. Not for a key with a `hold`, `double`, `toggle` or `confirm`.
+    pub repeat: Option<u16>,
     /// Something live on the key instead of its label and picture.
     pub show: Option<Live>,
     /// How a live level is drawn. Left out, it's a bar, or a ring in a key style.
@@ -768,6 +841,8 @@ pub struct KeyBinding {
     /// For a key that shows or acts on a Claude Code session: which, by its number (`session =
     /// 1`) or its project's folder (`session = "MisterHUB"`).
     pub session: Option<Which>,
+    /// For a key that shows `home`: what of Home Assistant's, e.g. `entity = "sensor.hall"`.
+    pub entity: Option<String>,
     /// A second state: each short press runs the action of the state the key is in, then
     /// switches to the other one, which the key then looks like.
     pub toggle: Option<KeyToggle>,
@@ -790,6 +865,10 @@ pub struct KeyBinding {
     pub image_fit: ImageFit,
     /// An app to watch, by its name or program: the key has a green dot while it's open.
     pub running: Option<String>,
+    /// With `running`: `true` starts the program again on each press. Otherwise a press brings
+    /// the app's window forward when it has one.
+    #[serde(default)]
+    pub start_again: bool,
     /// `false` leaves out the dot a key for OBS, Streamlabs Desktop, Twitch or Discord has while
     /// what it does is on.
     pub dot: Option<bool>,
@@ -806,6 +885,17 @@ pub struct KeyBinding {
 }
 
 impl KeyBinding {
+    /// How often the press action is done again while the key is held. One that asks first never
+    /// is, or holding it would be the answer; nor is one with something else to do then.
+    pub fn repeats(&self) -> Option<std::time::Duration> {
+        let once = self.confirm
+            || self.hold.is_some()
+            || self.double.is_some()
+            || self.toggle.is_some()
+            || matches!(self.action, Some(Action::Claude(_)));
+        (self.repeat.filter(|_| !once)).map(|ms| std::time::Duration::from_millis(ms.into()))
+    }
+
     /// What a press does, past any asking.
     pub fn press(&self) -> Option<&Action> {
         self.toggle
@@ -956,6 +1046,23 @@ pub struct MenuItem {
     pub action: Option<Action>,
 }
 
+/// One more thing a knob or the dial turns: a press goes on to the next.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    /// What it does, in a word or two ("Brush size").
+    pub label: Option<String>,
+    pub turn: Option<Turn>,
+    /// The knob's LED while this is its job; its usual colour when left out.
+    pub color: Option<Color>,
+    /// What the dial's screen shows meanwhile; what it usually shows when left out.
+    pub screen: Option<Screen>,
+    pub zone: Option<String>,
+}
+
+/// How many more jobs a knob or the dial can have, besides its first.
+pub const JOBS_MAX: usize = 8;
+
 /// How many lines a dial menu can have.
 pub const MENU_MAX: usize = 30;
 
@@ -986,6 +1093,11 @@ pub struct Dial {
     /// does, in place of `turn`, `press` and `screen`.
     #[serde(default)]
     pub menu: Vec<MenuItem>,
+    /// More things for it to turn. With any, a press goes on to the next, round and round, in
+    /// place of `press`. The one it's on is in the dial's own fields, the ones after it here, in
+    /// order: see [`Profile::next_job`].
+    #[serde(default)]
+    pub jobs: VecDeque<Job>,
     /// A Stream Deck plugin's dial action: gets turns and presses, and draws the screen.
     pub plugin: Option<PluginAction>,
 }
@@ -1000,6 +1112,9 @@ pub struct Knob {
     pub press: Option<Action>,
     pub hold: Option<Action>,
     pub double: Option<Action>,
+    /// More things for it to turn, as on the dial.
+    #[serde(default)]
+    pub jobs: VecDeque<Job>,
     /// A Stream Deck plugin's dial action: gets turns and presses.
     pub plugin: Option<PluginAction>,
     /// This knob's LED colour, over the lighting colour.
@@ -1248,10 +1363,12 @@ pub enum Live {
     Battery,
     /// What a Claude Code session is doing: the key's `session`, or the one that wants you most.
     Claude,
+    /// How the key's `entity` is in Home Assistant: a temperature, a light's brightness.
+    Home,
 }
 
 impl Live {
-    pub const ALL: [Live; 18] = [
+    pub const ALL: [Live; 19] = [
         Live::Clock,
         Live::Volume,
         Live::AppVolume,
@@ -1270,6 +1387,7 @@ impl Live {
         Live::Battery,
         Live::Stopwatch,
         Live::Claude,
+        Live::Home,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1292,6 +1410,7 @@ impl Live {
             Live::Battery => "battery",
             Live::Stopwatch => "stopwatch",
             Live::Claude => "claude",
+            Live::Home => "home",
         }
     }
 
@@ -1349,6 +1468,8 @@ pub enum Action {
     Run(RunSpec),
     /// Switch to another profile.
     Profile(String),
+    /// Go back to the profile that was on before this one: `last_profile = true`.
+    LastProfile(bool),
     /// Several actions in a row, e.g. `[{ keys = "ctrl+c" }, { wait = 200 }, { text = "x" }]`.
     Macro(Vec<Action>),
     /// Inside a macro: pause this many milliseconds.
@@ -1393,6 +1514,9 @@ pub enum Action {
     /// Go through the dial's menu, or run its line (made on loading, too).
     #[serde(skip)]
     Menu(MenuDo),
+    /// Go on to the next job of a knob, or of the dial (made on loading, too).
+    #[serde(skip)]
+    NextJob(Option<KnobPos>),
     /// Press a Stream Deck plugin's action, as a step of a Stream Deck multi-action does:
     /// `{ plugin = { action = "<action UUID>", id = "<any id>" } }`.
     Plugin(PluginAction),
@@ -1688,7 +1812,9 @@ pub struct LightSet {
 pub struct LightingOver([Option<Light>; 3]);
 
 impl LightingOver {
-    pub fn press(&mut self, set: &SetLighting) {
+    /// Set it as `set` says. What's set already is taken off again, if `again_off`: a key does that
+    /// when it's pressed again.
+    pub fn press(&mut self, set: &SetLighting, again_off: bool) {
         let s = match set {
             SetLighting::Do(LightingDo::Profile) => {
                 *self = Self::default();
@@ -1703,7 +1829,7 @@ impl LightingOver {
             brightness: s.brightness,
         };
         let covered = || LedModule::ALL.into_iter().filter(|m| s.lights.covers(*m));
-        let on = covered().all(|m| self.0[m as usize] == Some(light));
+        let on = again_off && covered().all(|m| self.0[m as usize] == Some(light));
         for m in covered() {
             self.0[m as usize] = (!on).then_some(light);
         }
@@ -2176,6 +2302,15 @@ impl Action {
         }
     }
 
+    /// Whether it does what `is` says, itself or in what it's made of.
+    fn has(&self, is: &impl Fn(&Action) -> bool) -> bool {
+        match self {
+            Action::Macro(steps) => steps.iter().any(|a| a.has(is)),
+            Action::ByApp(apps) => apps.values().any(|a| a.has(is)),
+            a => is(a),
+        }
+    }
+
     /// For a [`Action::ByApp`]: the action for a window of `exe` titled `title`. A rule that names
     /// words in the title wins over one for the whole program, and either over `"*"`.
     pub fn for_app<'a>(
@@ -2425,6 +2560,18 @@ impl AppVolume {
     }
 }
 
+/// What is noted on the computer's own screen as it changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Notices {
+    Off,
+    /// The levels the hub sets, and what a knob with a name does.
+    #[default]
+    Levels,
+    /// Those, and the profile that comes up.
+    All,
+}
+
 /// Limits on macros, so a slip in the config can't keep the deck busy for long.
 pub const MACRO_STEPS: usize = 100;
 pub const WAIT_MAX_MS: u32 = 10_000;
@@ -2538,6 +2685,26 @@ impl Config {
                 });
                 p.dial.press = Some(Action::Menu(MenuDo::Run));
             }
+            let d = &mut p.dial;
+            if d.plugin.is_some() || !d.menu.is_empty() {
+                d.jobs.clear();
+            } else if !d.jobs.is_empty() {
+                for j in d.jobs.iter_mut().filter(|j| j.screen.is_none()) {
+                    j.screen = d.screen.clone();
+                    j.zone = d.zone.clone();
+                }
+                d.press = Some(Action::NextJob(None));
+            }
+            for (pos, k) in &mut p.knobs {
+                if k.plugin.is_some() {
+                    k.jobs.clear();
+                } else if !k.jobs.is_empty() {
+                    for j in &mut k.jobs {
+                        j.color = j.color.or(k.color);
+                    }
+                    k.press = Some(Action::NextJob(Some(*pos)));
+                }
+            }
             // The first page goes on show.
             if !p.pages.is_empty() {
                 p.keys = std::mem::take(&mut p.pages[0].keys);
@@ -2581,6 +2748,13 @@ impl Config {
                 let mut s = Some(s.clone());
                 fix(&mut s);
                 p.dial.screen = s.map(Screen::Image);
+            }
+            for j in &mut p.dial.jobs {
+                if let Some(Screen::Image(s)) = &j.screen {
+                    let mut s = Some(s.clone());
+                    fix(&mut s);
+                    j.screen = s.map(Screen::Image);
+                }
             }
             for k in p.all_keys_mut() {
                 fix(&mut k.image);
@@ -2675,6 +2849,18 @@ impl Config {
                         s.check()
                             .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
                     }
+                    if let Some(ms) = k.repeat
+                        && !(REPEAT_MIN..=REPEAT_MAX).contains(&ms)
+                    {
+                        bail!(ctx(format!(
+                            "key {}: repeat {ms} is outside {REPEAT_MIN}..={REPEAT_MAX} milliseconds",
+                            k.key
+                        )));
+                    }
+                    if let Some(e) = &k.entity {
+                        check_entity(e)
+                            .map_err(|e| anyhow::anyhow!(ctx(format!("key {}: {e}", k.key))))?;
+                    }
                     for l in &k.looks {
                         l.when
                             .check()
@@ -2720,6 +2906,25 @@ impl Config {
             }
             if p.dial.menu.len() > MENU_MAX {
                 bail!(ctx(format!("the dial's menu has over {MENU_MAX} lines")));
+            }
+            for jobs in p.knobs.values().map(|k| &k.jobs).chain([&p.dial.jobs]) {
+                if jobs.len() > JOBS_MAX {
+                    bail!(ctx(format!(
+                        "a knob or the dial has over {JOBS_MAX} more jobs"
+                    )));
+                }
+            }
+            let home = Some(Screen::Live(Live::Home));
+            if p.dial.screen == home || p.dial.jobs.iter().any(|j| j.screen == home) {
+                bail!(ctx("\"home\" is for keys, which say what of it".into()));
+            }
+            if p.dial.jobs.iter().any(|j| j.color.is_some()) {
+                bail!(ctx(
+                    "a job's color is for knobs: the dial has no light".into()
+                ));
+            }
+            if (p.knobs.values().flat_map(|k| &k.jobs)).any(|j| j.screen.is_some()) {
+                bail!(ctx("a job's screen is for the dial: knobs have none".into()));
             }
             let mut ids: Vec<&str> = Vec::new();
             for (what, pa) in p.plugin_actions() {
@@ -2768,6 +2973,12 @@ impl Config {
         }
         if let Some(Err(e)) = self.sounds.as_ref().map(SoundSettings::check) {
             bail!("[sounds] {e}");
+        }
+        let names: Vec<&str> = self.profiles.iter().map(|p| p.name.as_str()).collect();
+        for (i, a) in self.automatic.iter().enumerate() {
+            if let Err(e) = a.check(&names) {
+                bail!("automatic action {}: {e}", i + 1);
+            }
         }
         for (i, s) in self.status_lights.iter().enumerate() {
             if let Err(e) = s.when.check() {
@@ -2824,11 +3035,7 @@ impl Config {
             && self.profiles.iter().any(|p| {
                 let answers =
                     |a: &Action| matches!(a, Action::Claude(ClaudeDo::Allow | ClaudeDo::Deny));
-                p.all_actions().into_iter().any(|a| match a {
-                    Action::Macro(steps) => steps.iter().any(answers),
-                    Action::ByApp(apps) => apps.values().any(answers),
-                    a => answers(a),
-                })
+                p.all_actions().into_iter().any(|a| a.has(&answers))
             })
     }
 
@@ -2914,6 +3121,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         }
         Action::Profile(t) if !profiles.contains(&t.as_str()) => {
             return Err(format!("switches to unknown profile {t:?}"));
+        }
+        Action::LastProfile(false) => {
+            return Err("last_profile = false does nothing: leave it out".into());
         }
         Action::Run(RunSpec::Argv(v)) if v.is_empty() => {
             return Err("run = [] has no program".into());
@@ -3037,6 +3247,7 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         Action::Toggle(_) => return Err("a toggle is set on the key, not as an action".into()),
         Action::Confirm(_) => return Err("confirm is set on the key, not as an action".into()),
         Action::Menu(_) => return Err("a menu is set on the dial, not as an action".into()),
+        Action::NextJob(_) => return Err("jobs are set on a knob, not as an action".into()),
         Action::Timer(Timer::Minutes(m)) if !(1..=24 * 60).contains(m) => {
             return Err(format!("a timer of {m} minutes: use 1 to 1440"));
         }
@@ -3095,6 +3306,62 @@ impl Profile {
         v
     }
 
+    /// How many jobs the knob at `pos`, or the dial, has.
+    pub fn job_count(&self, pos: Option<KnobPos>) -> usize {
+        1 + match pos {
+            Some(pos) => self.knobs.get(&pos).map_or(0, |k| k.jobs.len()),
+            None => self.dial.jobs.len(),
+        }
+    }
+
+    /// Put each knob and the dial on the job it's on in `was`, where it has as many still.
+    pub fn keep_jobs(&mut self, was: &Self) {
+        for (&pos, &at) in &was.jobs_at {
+            if self.job_count(pos) == was.job_count(pos) {
+                for _ in 0..at {
+                    self.next_job(pos);
+                }
+            }
+        }
+    }
+
+    /// Go on to the next job of the knob at `pos`, or of the dial. Whether it has another.
+    pub fn next_job(&mut self, pos: Option<KnobPos>) -> bool {
+        let n = self.job_count(pos);
+        if n > 1 {
+            let at = self.jobs_at.entry(pos).or_default();
+            *at = (*at + 1) % n;
+        }
+        let Some(pos) = pos else {
+            let d = &mut self.dial;
+            let Some(next) = d.jobs.pop_front() else {
+                return false;
+            };
+            d.jobs.push_back(Job {
+                label: std::mem::replace(&mut d.label, next.label),
+                turn: std::mem::replace(&mut d.turn, next.turn),
+                color: None,
+                screen: std::mem::replace(&mut d.screen, next.screen),
+                zone: std::mem::replace(&mut d.zone, next.zone),
+            });
+            return true;
+        };
+        let Some(k) = self.knobs.get_mut(&pos) else {
+            return false;
+        };
+        let Some(next) = k.jobs.pop_front() else {
+            return false;
+        };
+        k.jobs.push_back(Job {
+            label: std::mem::replace(&mut k.label, next.label),
+            turn: std::mem::replace(&mut k.turn, next.turn),
+            color: std::mem::replace(&mut k.color, next.color),
+            screen: None,
+            zone: None,
+        });
+        true
+    }
+
     /// Every action of `keys` and of the other controls.
     fn actions_with<'a>(&'a self, keys: impl Iterator<Item = &'a KeyBinding>) -> Vec<&'a Action> {
         let mut v: Vec<&Action> = Vec::new();
@@ -3122,8 +3389,14 @@ impl Profile {
                 .into_iter()
                 .flatten(),
         );
+        for j in &self.dial.jobs {
+            turn_actions(&j.turn, &mut v);
+        }
         for k in self.knobs.values() {
             turn_actions(&k.turn, &mut v);
+            for j in &k.jobs {
+                turn_actions(&j.turn, &mut v);
+            }
             v.extend([&k.press, &k.hold, &k.double].into_iter().flatten());
         }
         for w in self.wheels.values() {
@@ -3447,7 +3720,7 @@ mod tests {
             lights: Lights::Knobs,
         };
         let mut over = LightingOver::default();
-        over.press(&SetLighting::Set(red));
+        over.press(&SetLighting::Set(red), true);
         assert_eq!(over.get(LedModule::Base), None);
         let knobs = over.get(LedModule::Knobs).unwrap();
         assert_eq!(knobs.effect, Some(LedEffect::Static));
@@ -3458,22 +3731,28 @@ mod tests {
             brightness: Some(50),
             lights: Lights::All,
         };
-        over.press(&SetLighting::Set(wave));
+        over.press(&SetLighting::Set(wave), true);
         for m in LedModule::ALL {
             assert_eq!(over.get(m).unwrap().effect, Some(LedEffect::Wave));
         }
         // With the knobs red and the rest waving, the wave key isn't "on": it takes the knobs
         // back rather than turning off.
-        over.press(&SetLighting::Set(red));
-        over.press(&SetLighting::Set(wave));
+        over.press(&SetLighting::Set(red), true);
+        over.press(&SetLighting::Set(wave), true);
         assert_eq!(
             over.get(LedModule::Knobs).unwrap().effect,
             Some(LedEffect::Wave)
         );
-        over.press(&SetLighting::Set(wave));
+        over.press(&SetLighting::Set(wave), true);
         assert_eq!(over, LightingOver::default());
-        over.press(&SetLighting::Set(red));
-        over.press(&SetLighting::Do(LightingDo::Profile));
+        // By itself it only ever goes on.
+        over.press(&SetLighting::Set(red), false);
+        let once = over;
+        over.press(&SetLighting::Set(red), false);
+        assert_eq!(over, once);
+        over = LightingOver::default();
+        over.press(&SetLighting::Set(red), true);
+        over.press(&SetLighting::Do(LightingDo::Profile), true);
         assert_eq!(over, LightingOver::default());
     }
 
@@ -4344,6 +4623,95 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_by_itself_is_checked() {
+        let parse = |a: &str| {
+            Config::parse(&format!("[[automatic]]\n{a}\n[[profiles]]\nname = \"A\"")).map(|_| ())
+        };
+        parse("when = \"locked\"\nstarts = { lights = \"off\" }\nends = { lights = \"on\" }")
+            .unwrap();
+        parse("when = { time = \"22:00-07:00\" }\nstarts = { profile = \"A\" }").unwrap();
+        for (bad, says) in [
+            ("when = \"always\"", "never starts"),
+            ("when = \"muted\"\nstarts = { profile = \"B\" }", "B"),
+            (
+                "when = \"muted\"\nstarts = { hold_keys = \"f13\" }",
+                "let go",
+            ),
+            // Nobody has seen what was asked.
+            (
+                "when = \"claude_needs_you\"\nstarts = { claude = \"allow\" }",
+                "own press",
+            ),
+            (
+                "when = \"claude_needs_you\"\nstarts = { macro = [{ claude = \"allow\" }] }",
+                "own press",
+            ),
+            (
+                "when = \"claude_needs_you\"\nstarts = { by_app = { x = { claude = \"deny\" } } }",
+                "by a person",
+            ),
+        ] {
+            let e = format!("{:#}", parse(bad).unwrap_err());
+            assert!(e.contains(says) && e.contains("automatic action 1"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_asks_first_never_repeats() {
+        let repeats = |k: &str| {
+            let text = format!("[[profiles]]\nname = \"A\"\n[[profiles.keys]]\nkey = 0\n{k}");
+            Config::parse(&text).map(|c| c.profiles[0].key(0).unwrap().repeats().is_some())
+        };
+        let plain = "repeat = 100\naction = { volume = 2 }";
+        assert!(repeats(plain).unwrap());
+        for other in ["confirm = true", "hold = { volume = 1 }", "toggle = {}"] {
+            assert!(!repeats(&format!("{plain}\n{other}")).unwrap(), "{other}");
+        }
+        assert!(!repeats("repeat = 100\naction = { claude = \"allow\" }").unwrap());
+        assert!(repeats("repeat = 5\naction = { volume = 2 }").is_err());
+    }
+
+    #[test]
+    fn a_key_shows_something_of_home_assistants() {
+        let key = |k: &str| {
+            Config::parse(&format!(
+                "[[profiles]]\nname = \"A\"\n[[profiles.keys]]\nkey = 0\n{k}"
+            ))
+        };
+        let c = key("show = \"home\"\nentity = \"sensor.hall\"\n\
+             looks = [{ when = { home = { entity = \"light.desk\" } }, color = \"#FFAA00\" }, \
+             { when = { home = { entity = \"climate.a\", is = \"heat\" } }, label = \"x\" }]")
+        .unwrap();
+        let k = c.profiles[0].key(0).unwrap();
+        assert_eq!(
+            (k.show, k.entity.as_deref()),
+            (Some(Live::Home), Some("sensor.hall"))
+        );
+        assert!(matches!(&k.looks[1].when, When::Home(h) if h.is.as_deref() == Some("heat")));
+        // The entity goes into an address.
+        for bad in [
+            "entity = \"../config\"",
+            "looks = [{ when = { home = { entity = \"light.a?b\" } } }]",
+        ] {
+            assert!(format!("{:#}", key(bad).unwrap_err()).contains("Home Assistant entity"));
+        }
+    }
+
+    #[test]
+    fn going_back_a_profile_is_an_action() {
+        let with = |a: &str| {
+            Config::parse(&format!(
+                "[[profiles]]\nname = \"a\"\nkeys = [{{ key = 0, action = {a} }}]\n"
+            ))
+        };
+        let cfg = with("{ last_profile = true }").unwrap();
+        let k = cfg.profiles[0].key(0).unwrap();
+        assert_eq!(k.action, Some(Action::LastProfile(true)));
+        assert!(cfg.rest_while_locked, "unless turned off");
+        assert!(with("{ last_profile = false }").is_err());
+    }
+
+    #[test]
     fn the_tilt_warning_is_on_unless_turned_off() {
         let on = Config::parse("[[profiles]]\nname = \"a\"\n").unwrap();
         assert!(on.tilt_warning);
@@ -4608,6 +4976,74 @@ mod tests {
         };
         assert!(bad(r#"{ action = { profile = "Z" } }"#).contains("unknown profile"));
         assert!(bad(&"{},".repeat(MENU_MAX + 1)).contains("lines"));
+    }
+
+    #[test]
+    fn a_press_goes_through_a_knobs_jobs() {
+        let mut c = Config::parse(
+            r##"
+            [[profiles]]
+            name = "A"
+            [profiles.dial]
+            screen = "volume"
+            turn = { volume = 2 }
+            jobs = [{ label = "Zoom", turn = { scroll = 1 } }, { turn = { mic = 5 }, screen = "mic" }]
+            [profiles.knobs.left]
+            label = "Size"
+            color = "#FF0000"
+            turn = { scroll = 1 }
+            press = { media = "mute" }
+            jobs = [{ label = "Tabs", color = "#00FF00", turn = { scroll = 3 } }, { label = "Third" }]
+            [[profiles]]
+            name = "B"
+            base = "A"
+            knobs.left.turn = { volume = 1 }
+            "##,
+        )
+        .unwrap();
+        // One built on it has them too, unless its knob does something of its own.
+        assert_eq!(c.profiles[1].dial.jobs.len(), 2);
+        assert!(c.profiles[1].knobs[&KnobPos::Left].jobs.is_empty());
+        let p = &mut c.profiles[0];
+        let left = Some(KnobPos::Left);
+        assert_eq!(p.knobs[&KnobPos::Left].press, Some(Action::NextJob(left)));
+        let now = |p: &Profile| {
+            let k = &p.knobs[&KnobPos::Left];
+            (k.label.clone().unwrap(), k.color.unwrap().0)
+        };
+        for (label, color) in [
+            ("Tabs", [0, 255, 0]),
+            ("Third", [255, 0, 0]),
+            ("Size", [255, 0, 0]),
+            ("Tabs", [0, 255, 0]),
+        ] {
+            assert!(p.next_job(left));
+            assert_eq!(now(p), (label.to_owned(), color));
+        }
+        assert!(!p.next_job(Some(KnobPos::Right)));
+        let mut screens = Vec::new();
+        for _ in 0..3 {
+            assert!(p.next_job(None));
+            screens.push(p.dial.screen.clone().unwrap());
+        }
+        let live = |l| Screen::Live(l);
+        assert_eq!(
+            screens,
+            [live(Live::Volume), live(Live::Mic), live(Live::Volume)]
+        );
+        assert_eq!(p.dial.turn, Some(Turn::Same(Action::Volume(2))));
+        let bad = |t: &str| {
+            Config::parse(&format!("[[profiles]]\nname = \"A\"\n{t}"))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(bad("dial.jobs = [{ color = \"#FF0000\" }]").contains("no light"));
+        assert!(bad("knobs.left.jobs = [{ screen = \"cpu\" }]").contains("for the dial"));
+        assert!(
+            bad("knobs.left.jobs = [{ turn = { profile = \"Z\" } }]").contains("unknown profile")
+        );
+        let many = "{},".repeat(JOBS_MAX + 1);
+        assert!(bad(&format!("knobs.left.jobs = [{many}]")).contains("jobs"));
     }
 
     #[test]

@@ -8,3 +8,8 @@ use crate::service::Command;
 
 /// Start listening, passing what happens to the service through `commands`.
 pub fn watch(_commands: Sender<Command>) {}
+
+/// Whether the computer is locked: never known here.
+pub fn locked() -> bool {
+    false
+}

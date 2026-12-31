@@ -584,12 +584,21 @@
     $('pad').style.width = `${one * across(cols)}px`;
     $('pad').style.height = `${one * across(rows)}px`;
     // Under the keys, the rest grows into the room that's left, as far as it all still fits.
-    let big = wide || !others ? 1 : 1.6;
-    for (; ; big -= 0.1) {
-      document.body.style.setProperty('--big', Math.max(big, 1).toFixed(1));
-      if (big <= 1 || $('hub').scrollHeight <= $('hub').clientHeight) break;
+    // Beside them, it shrinks a little rather than go on out of sight.
+    const [most, least, at] = wide ? [1, 0.7, $('controls')] : [others ? 1.6 : 1, 1, $('hub')];
+    for (let big = most; ; big -= 0.1) {
+      document.body.style.setProperty('--big', Math.max(big, least).toFixed(1));
+      if (big <= least + 0.01 || at.scrollHeight <= at.clientHeight) break;
     }
+    beyond();
   }
+  /** Which way the dial and knobs beside the keys go on. */
+  function beyond() {
+    const c = $('controls');
+    c.classList.toggle('above', c.scrollTop > 2);
+    c.classList.toggle('below', c.scrollTop + c.clientHeight < c.scrollHeight - 2);
+  }
+  $('controls').addEventListener('scroll', beyond);
   addEventListener('resize', size);
 
   // ---- Profiles and pages.
