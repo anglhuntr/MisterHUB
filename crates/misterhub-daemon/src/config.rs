@@ -3206,9 +3206,27 @@ mod tests {
     #[test]
     fn example_config_parses() {
         let cfg = Config::parse(include_str!("../../../examples/config.toml")).unwrap();
-        assert!(cfg.profiles.len() >= 2);
         assert_eq!(cfg.start_profile(), 0);
         assert_eq!(cfg.orientation, Orientation::Horizontal);
+        let names: Vec<_> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Home", "Media", "Gaming", "Base"]);
+        // Something on every key.
+        for p in &cfg.profiles[..3] {
+            for key in 0..15 {
+                assert!(p.key(key).is_some(), "{} key {key}", p.name);
+            }
+        }
+        // Its Base is the one Settings adds with a gallery profile, in the starters' style.
+        let ours = include_str!("settings/base.toml").replace("\r\n", "\n");
+        let ours = ours.split_once("[[profiles]]").unwrap().1.trim();
+        let example = include_str!("../../../examples/config.toml").replace("\r\n", "\n");
+        let base = example
+            .rsplit_once("[[profiles]]\nname = \"Base\"")
+            .unwrap()
+            .1;
+        let base = base.replacen("style = \"gradient\"\n", "", 1);
+        let ours = ours.strip_prefix("name = \"Base\"").unwrap();
+        assert!(base.starts_with(ours), "Base differs");
     }
 
     #[test]

@@ -773,7 +773,7 @@ const TESTS = {
   async 'a style draws Tabler icons solid, or with thicker lines'(page) {
     await page.open();
     await page.run(async () => {
-      S.icons = { ...S.icons, installed: true, outline: [['backpack', 'EF47'], ['crop', 'EA85'], ['player-play', 'ED46']], filled: [['heart', 'F67C']], drawn: { 'tabler:backpack': window.__solid['tabler:backpack'] } };
+      S.icons = { ...S.icons, outline: [['backpack', 'EF47'], ['crop', 'EA85'], ['player-play', 'ED46']], filled: [['heart', 'F67C']], drawn: { 'tabler:backpack': window.__solid['tabler:backpack'] } };
       iconFonts();
       const kind = (name) => (iconEl(name).matches('svg.solid') ? 'solid' : iconEl(name).matches('.thicker') ? 'thicker' : 'as it is');
       const names = ['tabler:backpack', 'tabler:player-play', 'tabler:crop', 'tabler-filled:heart'];
@@ -1206,6 +1206,22 @@ for (const lang of LANGUAGES) {
 }
 
 /* -------------------------------------------------------------- run them */
+
+TESTS['a timer at rest says what a press starts'] = async (page) => {
+  await page.open();
+  await page.run(() => {
+    S.live ||= {};
+    same(liveNow('timer', false, null, null, 25).value, '25:00', 'on a key');
+    same(liveNow('timer', true, null, null, 90).value, '1:30:00', 'more than an hour');
+    same(liveNow('timer', false, null, null, null).value, '\u2013', 'one that starts nothing');
+  });
+};
+
+/* The window comes up in its own language, not in English first. */
+TESTS['its words are there before it’s drawn'] = async (page) => {
+  await page.open('lang=fr&slowwords');
+  await page.run(() => same(T.lang, 'fr', 'drawn in'));
+};
 
 /* Holding, asking, pinning, and what didn't work. */
 Object.assign(TESTS, {

@@ -321,7 +321,7 @@ fn run(args: Args) -> anyhow::Result<()> {
         }
     };
     if let Some(dir) = &args.preview {
-        let drawn = service::preview(&cfg, &path, dir);
+        let drawn = service::preview(&cfg, dir);
         for size in [32, 128] {
             let out = dir.join(format!("tray-icon-{size}.png"));
             image::RgbaImage::from_raw(size, size, tray::icon_rgba(size))

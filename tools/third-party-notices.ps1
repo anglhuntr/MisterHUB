@@ -46,7 +46,7 @@ while ($todo.Count) {
 $crates = $seen.Keys | Where-Object { -not $workspace.ContainsKey($_) } | ForEach-Object { $packages[$_] } |
     Sort-Object name, version
 $text = [System.Text.StringBuilder]::new()
-[void]$text.AppendLine('MisterHUB includes the following open-source crates. Their licences follow.')
+[void]$text.AppendLine('MisterHUB includes Tabler Icons (MIT) and the following open-source crates. Their licences follow.')
 [void]$text.AppendLine()
 foreach ($c in $crates) { [void]$text.AppendLine("  $($c.name) $($c.version)  ($($c.license))") }
 # Each licence text once, under the crates that use it (most share the same few texts).
@@ -63,6 +63,12 @@ foreach ($c in $crates) {
         $who = "$($c.name) $($c.version)"
         if (-not $texts[$key].users.Contains($who)) { $texts[$key].users.Add($who) }
     }
+}
+# The icon pack built into the program isn't a crate.
+$icons = Join-Path $PSScriptRoot '../crates/misterhub-daemon/src/icons/tabler/LICENSE'
+$texts['tabler icons'] = @{
+    body  = (Get-Content $icons -Raw -Encoding UTF8).Replace("`r`n", "`n").Trim()
+    users = @('Tabler Icons (the icon pack built into MisterHUB)')
 }
 foreach ($e in $texts.Values) {
     [void]$text.AppendLine()

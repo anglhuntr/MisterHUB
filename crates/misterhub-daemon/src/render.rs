@@ -1257,7 +1257,7 @@ mod tests {
     #[test]
     fn labels_go_where_asked_and_icons_draw() {
         let Some(r) = renderer() else { return };
-        let r = r.with_icons(crate::icons::Icons::load(std::path::Path::new(".")));
+        let r = r.with_icons(crate::icons::Icons::load());
         let icon = crate::icons::IconName::parse("mute").unwrap();
         let Some(glyph) = r.icons.glyph(&icon) else {
             return;

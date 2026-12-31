@@ -696,9 +696,10 @@ function madeUp(name, dial) {
 
 /**
  * What a live reading shows now, on a key or (`dial`) the round screen: { value, caption,
- * level, dim }. Real once the settings window has read it, made up until then.
+ * level, dim }. Real once the settings window has read it, made up until then. A timer at rest
+ * says the minutes a press `starts`.
  */
-function liveNow(name, dial, zone, label) {
+function liveNow(name, dial, zone, label, starts) {
   // A clock in another time zone, named by the key's label.
   if (name === 'clock' && zone) {
     const z = S.extra?.zones?.[zone];
@@ -740,21 +741,27 @@ function liveNow(name, dial, zone, label) {
       return L[name] ? { value: L[name][0], caption: `${way} ${L[name][1]}`, level: null, dim: false } : none(`${way} KB/s`);
     }
     case 'battery': return L.battery ? pct(L.battery.level, L.battery.charging ? 'CHARGING' : 'BATTERY') : none('NO BATTERY');
+    case 'timer': return starts
+      ? { value: starts < 60 ? `${starts}:00` : `${Math.floor(starts / 60)}:${String(starts % 60).padStart(2, '0')}:00`, caption: 'TIMER', level: 100, dim: true }
+      : none('TIMER');
     case 'stopwatch': return { value: '0:00', caption: 'STOPWATCH', level: null, dim: true };
     default: return { ...pct(L[name], name.toUpperCase()), was: L.was?.[name] };
   }
 }
 
+/** The minutes a timer action starts, if it does. */
+const minutesOf = (a) => (Number(a?.timer) > 0 ? Number(a.timer) : null);
+
 /** A key's face for a live reading. */
-function liveKeyKids(name, zone, label) {
-  const v = liveNow(name, false, zone, label);
+function liveKeyKids(name, zone, label, starts) {
+  const v = liveNow(name, false, zone, label, starts);
   if (v.cover) return [h('img', { class: 'cover', src: v.cover, alt: v.caption })];
   return [h('b', null, v.value), h('small', null, v.caption)];
 }
 
 /** The round screen for a live reading. */
-function liveDialKids(name, zone) {
-  const v = liveNow(name, true, zone);
+function liveDialKids(name, zone, starts) {
+  const v = liveNow(name, true, zone, null, starts);
   if (v.cover) return [h('img', { class: 'cover', src: v.cover, alt: v.caption })];
   return [LEVELS.has(name) ? h('div', { class: `vol-arc${v.dim ? ' dim' : ''}`, style: { '--lvl': v.level ?? 0 } }) : null,
     h('div', { class: `vol${v.dim ? ' dim' : ''}` }, v.value, h('small', null, v.caption))];
@@ -802,10 +809,11 @@ function showPicked() {
 function refreshLive() {
   document.querySelectorAll('[data-live]').forEach((el) => {
     const { live, zone, label } = el.dataset;
-    el.classList.toggle('dim', liveNow(live, false, zone, label).dim);
-    el.replaceChildren(...liveKeyKids(live, zone, label));
+    const starts = Number(el.dataset.starts);
+    el.classList.toggle('dim', liveNow(live, false, zone, label, starts).dim);
+    el.replaceChildren(...liveKeyKids(live, zone, label, starts));
   });
-  document.querySelectorAll('[data-live-dial]').forEach((el) => el.replaceChildren(...liveDialKids(el.dataset.liveDial, el.dataset.zone).filter(Boolean)));
+  document.querySelectorAll('[data-live-dial]').forEach((el) => el.replaceChildren(...liveDialKids(el.dataset.liveDial, el.dataset.zone, Number(el.dataset.starts)).filter(Boolean)));
   document.querySelectorAll('img.pic').forEach(showPic);
 }
 
@@ -847,7 +855,7 @@ function keyAsk(k, pad, { css, at, sample = false }) {
   const ask = { keypad: only(pad, ['style', 'key_color', 'text_color']), key: only(k, DRAWN), scale: picScale(css, 72) };
   const live = liveOf(k?.show)?.[0];
   if (live) {
-    const v = sample ? madeUp(live, false) : liveNow(live, false, k.zone, liveLabel(k));
+    const v = sample ? madeUp(live, false) : liveNow(live, false, k.zone, liveLabel(k), minutesOf(k.action));
     return [{ ...ask, live: reading(live, v, k.gauge) }, v.cover];
   }
   if (at !== undefined && pad?.scene && !k?.image && !k?.color) {
@@ -864,7 +872,7 @@ function dialAsk(dial, pad, css) {
   if (dial.menu?.length) return [{ ...ask, menu: dial.menu.slice(0, MENU_MAX).map((m) => only(m, ['label', 'icon'])) }];
   const live = liveOf(dial.screen)?.[0];
   if (!live) return null;
-  const v = liveNow(live, true, dial.zone);
+  const v = liveNow(live, true, dial.zone, null, minutesOf(dial.press));
   return [{ ...ask, live: reading(live, v) }, v.cover];
 }
 
@@ -885,7 +893,7 @@ function pic(slot, make) {
 function showPic(el) {
   const made = el.make();
   if (!made) { el.sig = ''; putPic(el, null); return; }
-  const sig = JSON.stringify([...made, T.lang, S.doc?.font, S.icons?.installed]);
+  const sig = JSON.stringify([...made, T.lang, S.doc?.font]);
   if (sig === el.sig) {
     // Moving pictures stop while they aren't on the page.
     if (el.frames?.length > 1 && !el.timer) putPic(el, el.frames);
@@ -2719,7 +2727,7 @@ function renderStage() {
       ondragleave: (e) => e.currentTarget.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); const from = S.drag; S.drag = null; if (from) dropKey(from, i); },
     }, h('span', { class: 'num' }, i + 1), k?.plugin ? pluginKeyFace(k.plugin) : liveOf(k?.show)
-      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, liveLabel(k)).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': liveLabel(k) || null }, liveKeyKids(liveOf(k.show)[0], k.zone, liveLabel(k)))
+      ? h('span', { class: `label live${liveNow(liveOf(k.show)[0], false, k.zone, liveLabel(k), minutesOf(k.action)).dim ? ' dim' : ''}`, 'data-live': liveOf(k.show)[0], 'data-zone': k.zone || null, 'data-label': liveLabel(k) || null, 'data-starts': minutesOf(k.action) }, liveKeyKids(liveOf(k.show)[0], k.zone, liveLabel(k), minutesOf(k.action)))
       : face.kids, k?.plugin ? null : pic(`key:${i}`, () => keyAsk(k, pad, { css: KEY_PX * (S.boardScale || 1), at: i }))));
   }
   const sliders = present('sliders') && S.devices !== null || p.lighting?.sliders || S.doc.lighting?.sliders
@@ -2747,7 +2755,7 @@ function renderStage() {
   } else if (dialMenu) {
     dialFace = dialMenuFace(dialMenu);
   } else if (dialLive) {
-    dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0], 'data-zone': dial.zone || null }, liveDialKids(dialLive[0], dial.zone));
+    dialFace = h('div', { class: 'dial-live', 'data-live-dial': dialLive[0], 'data-zone': dial.zone || null, 'data-starts': minutesOf(dial.press) }, liveDialKids(dialLive[0], dial.zone, minutesOf(dial.press)));
   } else if (dial.screen) {
     dialFace = null;
   } else {
@@ -4122,7 +4130,7 @@ function keyPanel(i) {
   const preview = h('div', {
     class: `key key-preview${k.show ? '' : pf.cls}`,
     style: { backgroundColor: bg, color: fg, backgroundImage: k.image ? cssUrl(k.image) : null, ...(k.show ? {} : pf.style || {}) },
-  }, k.show ? h('span', { class: 'label live' }, liveKeyKids(live?.[0] ?? 'clock', k.zone, liveLabel(k))) : pf.kids);
+  }, k.show ? h('span', { class: 'label live' }, liveKeyKids(live?.[0] ?? 'clock', k.zone, liveLabel(k), minutesOf(k.action))) : pf.kids);
   const what = k.plugin ? (pluginAction(k.plugin.action)?.action.name || 'A plugin action')
     : live ? shows(live[1])
       : k.action ? describeAction(k.action) : 'Nothing yet: drag an action here from the list';
@@ -4328,7 +4336,7 @@ const LABEL_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 40];
 
 /* ------------------------------------------------------------------ icons */
 
-/** The icons the picker offers: the common ones, and Tabler's once its pack is here. */
+/** The icons the picker offers: the common ones, and Tabler's. */
 async function iconList() {
   if (!S.icons) {
     S.icons = await MH.call('icons').catch(() => null);
@@ -4337,9 +4345,9 @@ async function iconList() {
   return S.icons;
 }
 
-/** The Tabler fonts for the page, once the pack is here. */
+/** The Tabler fonts for the page. */
 function iconFonts() {
-  if (!S.icons?.installed) return;
+  if (!S.icons) return;
   S.tablerCodes = { outline: new Map(S.icons.outline || []), filled: new Map(S.icons.filled || []) };
   if ($('#tabler-fonts')) return;
   document.head.append(h('style', { id: 'tabler-fonts' },
@@ -4484,8 +4492,7 @@ function iconField({ label = 'Icon', value, set }) {
   return field(label,
     h('div', { class: 'image-field' },
       h('div', { class: 'thumb icon-thumb' }, shown || icon(value ? 'x' : 'image')),
-      h('div', { class: 'path' }, value || 'None',
-        value && !shown && value.startsWith('tabler') ? h('div', { class: 'hint' }, 'Get Tabler Icons (Choose…) to see it.') : null),
+      h('div', { class: 'path' }, value || 'None'),
       h('button', {
         class: 'btn small',
         onclick: async () => { const v = await pickIcon(value); if (v) set(v); },
@@ -4493,7 +4500,7 @@ function iconField({ label = 'Icon', value, set }) {
       value ? h('button', { class: 'icon-btn', title: 'No icon', 'aria-label': 'No icon', onclick: () => set(undefined) }, icon('x')) : null));
 }
 
-/** The icon picker: the common icons, and Tabler's (which it offers to download). */
+/** The icon picker: the common icons, and Tabler's. */
 async function pickIcon(current) {
   const list = await iconList();
   if (!list) { toast('Couldn’t list the icons.'); return null; }
@@ -4511,23 +4518,6 @@ async function pickIcon(current) {
         type: 'search', class: 'lib-search', placeholder: 'Search, such as mic or play', 'aria-label': 'Search icons',
         oninput: (e) => { q = e.target.value.trim().toLowerCase(); draw(); },
       });
-      const getPack = async (e) => {
-        const b = e.currentTarget;
-        b.disabled = true;
-        b.textContent = tr('Downloading…');
-        try {
-          S.icons = await MH.call('getIconPack');
-          PICS.kept.clear();
-          iconFonts();
-          await document.fonts?.load("24px 'mh-tabler'").catch(() => {});
-          draw();
-          renderAll();
-        } catch (err) {
-          b.disabled = false;
-          b.textContent = tr('Get Tabler Icons');
-          toast(`Couldn’t get Tabler Icons: ${err.message || err}`);
-        }
-      };
       const draw = () => {
         keepFocus(tabs, () => tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled'], ['apps', 'Apps']], tab, (v) => { tab = v; draw(); })));
         if (tab === 'apps') {
@@ -4536,13 +4526,6 @@ async function pickIcon(current) {
             class: 'icon-choice', title: a.name, onclick: () => done(`app:${a.name}`),
           }, h('img', { class: 'app-thumb', src: appIdIconUrl(a.id), alt: '', loading: 'lazy' }), h('small', null, raw(a.name))))
             : [h('div', { class: 'more' }, S.apps ? 'No app has that name.' : 'Looking for apps…')]));
-          return;
-        }
-        if (tab !== 'common' && !S.icons.installed) {
-          const mb = (S.icons.size / 1048576).toFixed(1);
-          grid.replaceChildren(h('div', { class: 'get-pack' },
-            h('p', null, `Tabler Icons ${S.icons.version}: over 5,000 icons, free to use (MIT license). They draw the same on every computer. MisterHUB downloads them once from jsDelivr (${mb} MB) and keeps them beside its settings.`),
-            h('button', { class: 'btn primary', onclick: getPack }, 'Get Tabler Icons')));
           return;
         }
         const items = tab === 'common'
@@ -7017,7 +7000,8 @@ async function load() {
     r = await MH.call('load');
   autostart();
   MH.call('masterHubApp').then((v) => { S.masterHubApp = !!v; }).catch(() => {});
-  if (!S.icons) iconList().then(() => { if (S.doc && !busy()) renderAll(); });
+  // Not before its words are here: the window would show in English first.
+  if (!S.icons) iconList().then(() => { if (S.doc && S.worded && !busy()) renderAll(); });
   } catch (e) {
     renderFatal(e.message);
     return;
@@ -7054,6 +7038,7 @@ async function load() {
   }
   // Before anything is said: the news at the top is written once.
   await syncLanguage();
+  S.worded = true;
   S.savedNote = '';
   S.saveFailed = false;
   S.undo = [];

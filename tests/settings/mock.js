@@ -1,6 +1,10 @@
 // A made-up MisterHUB behind the Settings page: answers what the page asks of the program.
 (() => {
   const q = new URLSearchParams(location.search);
+  if (q.has('slowwords')) {
+    const real = window.fetch;
+    window.fetch = async (...a) => { await new Promise((r) => { setTimeout(r, 600); }); return real(...a); };
+  }
   if (!q.has('tour')) localStorage.setItem('mh.tour', 'seen');
   const config = {
     profile: 'media', ...(q.get('lang') ? { language: q.get('lang') } : {}), ...(q.get('turn') ? { orientation: q.get('turn') } : {}),
@@ -37,7 +41,7 @@
     said: () => [{ t: 'profile', name: 'media' }, { t: 'why', why: { because: window.__why || 'home', app: null } }, ...(q.has('tilt') ? [{ t: 'notice', text: "The hub's base keeps the PC awake. Standing at an angle, it sends a tilt report twice a second, and Windows counts each one as you using the PC, so the monitors won't turn off and it won't sleep. Lying flat, it stops. Nothing else can stop it, not even closing MisterHUB." }] : [])],
     pin: (a) => { setTimeout(() => window.MH.input({ t: 'why', why: { because: a.on ? 'pinned' : 'home', app: null } }), 5); return null; },
     getLights: () => 'on', devices: () => mods.filter(([k]) => !some || some.includes(k)).map(([kind, name, slot]) => ({ kind, name, slot, serial: `S${slot}` })),
-    icons: () => ({ common: window.__common, installed: false, version: '3.0', size: 3e6, outline: null, filled: null }),
+    icons: () => ({ common: window.__common, version: '3.0', outline: null, filled: null }),
     installedApps: () => ['Blender', 'Discord', 'Firefox', 'GIMP', 'Notepad', 'OBS Studio', 'Spotify', 'Steam', 'Visual Studio Code'].map((name) => ({ name, id: name })),
     windows: () => [], plugins: () => ({ broken: [], service: true, pending: false, plugins: [{
       uuid: 'com.discord', folder: 'com.discord.sdPlugin', name: 'Discord', author: 'Claude', version: '1.0', running: true, problem: null, icon: null,

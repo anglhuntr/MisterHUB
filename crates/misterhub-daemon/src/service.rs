@@ -710,10 +710,9 @@ const ASKING_COLOR: Color = Color([0xC6, 0x28, 0x28]);
 /// How long a menu line stays lit after a press.
 const MENU_LIT: Duration = Duration::from_millis(250);
 
-/// The renderer for `cfg`, with the icon fonts there are beside `config_path`.
-fn renderer_for(cfg: &Config, config_path: &Path) -> anyhow::Result<Renderer> {
-    let dir = config_path.parent().unwrap_or(Path::new("."));
-    Ok(Renderer::new(cfg.font.as_deref())?.with_icons(crate::icons::Icons::load(dir)))
+/// The renderer for `cfg`, with the icon fonts.
+fn renderer_for(cfg: &Config) -> anyhow::Result<Renderer> {
+    Ok(Renderer::new(cfg.font.as_deref())?.with_icons(crate::icons::Icons::load()))
 }
 
 pub fn mtime(path: &Path) -> Option<SystemTime> {
@@ -762,7 +761,7 @@ impl Service {
         } = start;
         crate::i18n::set(cfg.language.as_deref());
         crate::update::set_enabled(cfg.update_check);
-        let renderer = renderer_for(&cfg, &config_path)?;
+        let renderer = renderer_for(&cfg)?;
         let active = cfg.start_profile();
         let deck = Deck::new(&config_path);
         let mut runner = Runner::new(config_path.parent().unwrap_or(Path::new(".")))?;
@@ -1413,8 +1412,7 @@ impl Service {
     /// Re-read the config file. On error keep the current config and report the problem.
     fn reload(&mut self, status: &Sender<Status>) {
         self.config_mtime = mtime(&self.config_path);
-        let loaded = Config::load(&self.config_path)
-            .and_then(|cfg| Ok((renderer_for(&cfg, &self.config_path)?, cfg)));
+        let loaded = Config::load(&self.config_path).and_then(|cfg| Ok((renderer_for(&cfg)?, cfg)));
         match loaded {
             Ok((renderer, mut cfg)) => {
                 // The same profile and page stay on show. One that's gone gives way to the
@@ -1960,7 +1958,18 @@ impl Service {
                     },
                 }
             }
-            Live::Timer => self.countdown.view(dial),
+            Live::Timer => {
+                // Not running, it says what a press would start.
+                let starts = match key {
+                    Some(k) => p.key(k).and_then(|k| k.action.as_ref()),
+                    None => p.dial.press.as_ref(),
+                };
+                let starts = match starts {
+                    Some(Action::Timer(crate::config::Timer::Minutes(m))) => Some(*m),
+                    _ => None,
+                };
+                self.countdown.view(dial, starts)
+            }
             Live::Stopwatch => self.stopwatch.view(),
             Live::Disk => load(snap.disk, "DISK", &snap.disk_was),
             Live::NetDown | Live::NetUp => {
@@ -4199,7 +4208,8 @@ impl Countdown {
         }
     }
 
-    fn view(&self, dial: bool) -> View {
+    /// What it shows; at rest, the minutes a press `starts`, if it does.
+    fn view(&self, dial: bool, starts: Option<u32>) -> View {
         let left = match (self.ends, self.left) {
             (Some(end), _) => Some((end.saturating_duration_since(Instant::now()), false)),
             (None, Some(l)) => Some((l, true)),
@@ -4225,9 +4235,11 @@ impl Countdown {
                 art: Art::Plain,
             },
             None => View::Reading {
-                value: "\u{2013}".into(),
+                value: starts.map_or("\u{2013}".into(), |m| {
+                    clock_text(Duration::from_secs(u64::from(m) * 60))
+                }),
                 caption: "TIMER".into(),
-                level: None,
+                level: starts.map(|_| 100),
                 dim: true,
                 art: Art::Plain,
             },
@@ -4815,8 +4827,8 @@ fn knob_plugin(p: &Profile, index: u8) -> Option<KnobPos> {
 
 /// `--preview`: write every profile's faces and screens as PNGs. One that can't be drawn doesn't
 /// keep the others from being, and is an error at the end.
-pub fn preview(cfg: &Config, config_path: &Path, dir: &Path) -> anyhow::Result<()> {
-    let renderer = renderer_for(cfg, config_path)?;
+pub fn preview(cfg: &Config, dir: &Path) -> anyhow::Result<()> {
+    let renderer = renderer_for(cfg)?;
     std::fs::create_dir_all(dir)?;
     let mut taken = Vec::new();
     let mut failed = Vec::new();
@@ -4924,6 +4936,21 @@ fn device_trouble(e: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timer_at_rest_says_what_it_would_start() {
+        let shown = |c: &Countdown, starts| match c.view(false, starts) {
+            View::Reading {
+                value, level, dim, ..
+            } => (value, level, dim),
+            _ => unreachable!(),
+        };
+        let mut c = Countdown::default();
+        assert_eq!(shown(&c, Some(25)), ("25:00".into(), Some(100), true));
+        assert_eq!(shown(&c, None), ("\u{2013}".into(), None, true));
+        c.press(5);
+        assert_eq!(shown(&c, Some(25)), ("5:00".into(), Some(100), false));
+    }
 
     #[test]
     fn only_module_errors_let_a_module_go() {
@@ -5596,11 +5623,11 @@ mod tests {
         let cfg = Config::parse(text).unwrap();
         // The first one's file can't be written: there's a folder in its place.
         std::fs::create_dir_all(dir.join("a_ b-keys.png")).unwrap();
-        let e = preview(&cfg, &dir.join("config.toml"), &dir).unwrap_err();
+        let e = preview(&cfg, &dir).unwrap_err();
         assert_eq!(e.to_string(), "couldn't draw a: b");
         assert!(dir.join("c-keys.png").is_file());
         std::fs::remove_dir(dir.join("a_ b-keys.png")).unwrap();
-        preview(&cfg, &dir.join("config.toml"), &dir).unwrap();
+        preview(&cfg, &dir).unwrap();
         assert!(dir.join("a_ b-keys.png").metadata().unwrap().len() > 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

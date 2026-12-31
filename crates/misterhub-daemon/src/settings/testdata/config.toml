@@ -1,0 +1,198 @@
+# MisterHUB example configuration.
+
+profile = "media"
+# font = "C:/Windows/Fonts/segoeuib.ttf"
+# How the hub sits: "horizontal" (lying flat, the default) or "vertical" (standing up, a quarter
+# turn anticlockwise). Standing up, key and dial pictures are turned to read upright.
+# orientation = "vertical"
+# Standing at an angle, the base keeps the PC awake with its tilt reports, and MisterHUB says so.
+# Turn that off for a hub that stays on a stand:
+# tilt_warning = false
+
+# Once a day MisterHUB asks GitHub whether there's a newer version, and says so in the tray
+# and Settings. Nothing about you or the PC is sent. To stop it:
+# update_check = false
+# The Settings window's colours: "system" (light or dark like Windows, the default), "light"
+# or "dark".
+# theme = "light"
+
+# The language of Settings, the tray menu and the words MisterHUB draws on the hub: "system"
+# (Windows' own, the default), "en", "es", "fr", "de", "ja" or "zh-Hans". The translations are
+# machine-written for now.
+# language = "de"
+
+[lighting]
+effect = "static"
+color = "#1E88E5"
+brightness = 80
+
+[[profiles]]
+name = "media"
+
+[profiles.keypad]
+backlight = 80
+# How the keys are drawn: "gradient", "solid" or "glow", with solid icons, or "classic".
+style = "gradient"
+# One picture spread over all 15 keys, behind their icons and labels (a GIF plays):
+# scene = "pictures/aurora.gif"
+key_color = "#202124"
+text_color = "#FFFFFF"
+
+[[profiles.keys]]
+key = 0
+label = "Play\nPause"
+color = "#1E88E5"
+action = { media = "play_pause" }
+# Hold for the next track, press twice for the previous one.
+hold = { media = "next" }
+double = { media = "previous" }
+
+[[profiles.keys]]
+key = 1
+label = "Prev"
+action = { media = "previous" }
+
+[[profiles.keys]]
+key = 2
+label = "Next"
+action = { media = "next" }
+
+[[profiles.keys]]
+key = 3
+label = "Mute"
+color = "#C62828"
+action = { media = "mute" }
+
+[[profiles.keys]]
+key = 4
+label = "Note\npad"
+color = "#2E7D32"
+action = { run = "notepad.exe" }
+
+[[profiles.keys]]
+key = 5
+show = "now_playing"
+action = { media = "play_pause" }
+
+[[profiles.keys]]
+key = 9
+show = "clock"
+
+[[profiles.keys]]
+key = 10
+show = "cpu"
+
+[[profiles.keys]]
+key = 11
+show = "ram"
+
+[[profiles.keys]]
+key = 13
+show = "app_volume"
+action = { app_volume = -5 }
+hold = { app_volume = 5 }
+
+[[profiles.keys]]
+key = 14
+label = "Edit ›"
+color = "#6A1B9A"
+action = { profile = "edit" }
+
+[profiles.dial]
+backlight = 80
+screen = "volume"
+turn = { volume = 2 }
+press = { media = "mute" }
+
+[profiles.knobs.left]
+turn = { volume = 1 }
+press = { media = "play_pause" }
+
+[profiles.knobs.middle]
+turn = { scroll = 1 }
+
+[profiles.knobs.right]
+turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
+color = "#FFB300"
+
+[profiles.wheels.right]
+turn = { scroll = 1 }
+
+[profiles.wheels.left]
+turn = { volume = 2 }
+
+# The fader module's sliders, 1 to 5 from the left. Each sets a level to where it stands (bottom
+# 0 %, top 100 %), only when moved: "volume", "app_in_front", { app_volume = "spotify" } (or a
+# list of apps), "mic", "brightness" (every monitor) or { monitor = 2 }, "hub_brightness", { midi = { cc = 7 } }
+# (0 to 127; also device and channel), { obs = "Mic/Aux" }, { streamlabs = "Mic/Aux" }, { light = "light.desk" } (Home
+# Assistant; the bottom turns it off). color lights that slider's LED.
+[profiles.faders.1]
+label = "Volume"
+sets = "volume"
+
+[profiles.faders.2]
+sets = { app_volume = "spotify" }
+color = "#1DB954"
+
+[profiles.faders.3]
+sets = "mic"
+
+[[profiles]]
+name = "edit"
+# Notepad gets the editing keys on its own.
+apps = ["notepad"]
+# Settings shows Notepad's own icon beside the profile's name where it's installed, and this
+# one where it isn't.
+icon = "edit"
+
+# What Settings' Actions and Apps lists hold besides their own (Settings writes this for you):
+# [library]
+# hidden = ["app:Calculator", "Media/Stop"]   # left out of the lists
+# [[library.actions]]                          # an action of your own, as a key has it
+# name = "Play"
+# label = "Play"
+# action = { media = "play_pause" }
+# [[library.programs]]                         # a program the Start menu doesn't list
+# name = "Thing"
+# path = 'C:\Tools\thing.exe'
+
+[profiles.keypad]
+backlight = 80
+style = "gradient"
+key_color = "#263238"
+
+# Purple LEDs while editing, so the active profile shows at a glance.
+[profiles.lighting]
+color = "#8E24AA"
+
+[[profiles.keys]]
+key = 0
+label = "Copy"
+action = { keys = "ctrl+c" }
+# Hold to copy everything.
+hold = { macro = [{ keys = "ctrl+a" }, { wait = 100 }, { keys = "ctrl+c" }] }
+
+[[profiles.keys]]
+key = 1
+label = "Paste"
+action = { keys = "ctrl+v" }
+
+[[profiles.keys]]
+key = 2
+label = "Undo"
+action = { keys = "ctrl+z" }
+
+[[profiles.keys]]
+key = 3
+label = "Redo"
+action = { keys = "ctrl+y" }
+
+[[profiles.keys]]
+key = 14
+label = "‹ Media"
+color = "#6A1B9A"
+action = { profile = "media" }
+
+[profiles.dial]
+screen = "volume"
+turn = { scroll = 1 }

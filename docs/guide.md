@@ -236,9 +236,7 @@ from a terminal, it prints its log there too.
   which the system draws with its own icon font (Segoe Fluent Icons on Windows) and, where
   that has no such icon, from Tabler Icons. `icon = "tabler:brand-spotify"` or
   `"tabler-filled:heart"` takes any of [Tabler Icons](https://tabler.io/icons)' 7,000 (MIT),
-  which Settings downloads on request (2.5 MB, from jsDelivr, checked against fixed SHA-256
-  sums) into `icons\tabler` beside the config. Both kinds draw the same wherever MisterHUB
-  runs.
+  which are built into MisterHUB and draw the same wherever it runs.
 - Key styles: `style` under a profile's `[profiles.keypad]` says how all its keys are drawn, and
   the dial's menu and readings with them. `"gradient"` (shaded colors), `"solid"` (flat ones)
   and `"glow"` (black keys whose icons shine in the key's color) have solid versions of the

@@ -315,7 +315,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const EXAMPLE: &str = include_str!("../../../../examples/config.toml");
+    const EXAMPLE: &str = include_str!("testdata/config.toml");
 
     fn edit(text: &str, f: impl FnOnce(&mut Json)) -> String {
         let mut j = to_json(text).unwrap();
@@ -329,6 +329,9 @@ mod tests {
     #[test]
     fn unchanged_is_byte_for_byte() {
         assert_eq!(edit(EXAMPLE, |_| {}), EXAMPLE);
+        // And what new installs start with.
+        let starter = include_str!("../../../../examples/config.toml");
+        assert_eq!(edit(starter, |_| {}), starter);
     }
 
     #[test]

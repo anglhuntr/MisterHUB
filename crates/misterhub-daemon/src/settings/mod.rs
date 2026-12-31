@@ -326,7 +326,7 @@ impl State {
                 follow_theme(window, webview);
                 Ok(Json::Null)
             }
-            "icons" => Ok(icon_list(&self.config_dir())),
+            "icons" => Ok(icon_list()),
             "baseProfile" => base::profile(),
             // Secrets go in and are asked about, but never come back out to the page.
             "secretSet" => secret_name(&args["name"]).and_then(|n| {
@@ -510,11 +510,6 @@ impl State {
         let text = |name: &str| args[name].as_str().unwrap_or("").to_owned();
         let dir = self.config_dir();
         Some(match cmd {
-            "getIconPack" => Box::new(move || {
-                crate::icons::download_pack(&dir)
-                    .inspect_err(|e| log!("settings: getting Tabler Icons failed: {e:#}"))?;
-                Ok(icon_list(&dir))
-            }),
             "getNode" => Box::new(|| {
                 let got = plugins::get_node();
                 log!(
@@ -847,19 +842,15 @@ fn devices() -> Json {
     Json::Array(out)
 }
 
-/// The icons for the icon picker: the common ones, and Tabler's when its pack is here.
-fn icon_list(config_dir: &Path) -> Json {
-    use crate::icons::{self, COMMON};
-    let dir = icons::pack_dir(config_dir);
-    let names = |css: &str| -> Json {
-        std::fs::read_to_string(dir.join(css)).map_or(Json::Null, |text| {
-            icons::names_in_css(&text)
-                .into_iter()
-                .map(|(n, c)| json!([n, format!("{:X}", c as u32)]))
-                .collect()
-        })
+/// The icons for the icon picker: the common ones, and Tabler's.
+fn icon_list() -> Json {
+    use crate::icons::{self, COMMON, Pack};
+    let names = |pack: &Pack| -> Json {
+        pack.list
+            .iter()
+            .map(|(n, c)| json!([n, format!("{:X}", *c as u32)]))
+            .collect()
     };
-    let installed = icons::pack_installed(config_dir);
     json!({
         "common": COMMON
             .iter()
@@ -873,11 +864,8 @@ fn icon_list(config_dir: &Path) -> Json {
             .collect::<Vec<_>>(),
         // What a style draws in place of Tabler's own, by name.
         "drawn": icons::Solid::tabler_ones(),
-        "installed": installed,
-        "version": icons::TABLER_VERSION,
-        "size": icons::pack_size(),
-        "outline": if installed { names("tabler-icons.min.css") } else { Json::Null },
-        "filled": if installed { names("tabler-icons-filled.min.css") } else { Json::Null },
+        "outline": names(Pack::outline()),
+        "filled": names(Pack::filled()),
     })
 }
 
@@ -957,13 +945,8 @@ fn serve(config_dir: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8
             None => return status(400),
         },
         // The Tabler fonts, for drawing their icons in the page.
-        "/icons/tabler-icons.ttf" | "/icons/tabler-icons-filled.ttf" => {
-            let name = uri.path().trim_start_matches("/icons/");
-            match std::fs::read(crate::icons::pack_dir(config_dir).join(name)) {
-                Ok(bytes) => (bytes.into(), "font/ttf"),
-                Err(_) => return status(404),
-            }
-        }
+        "/icons/tabler-icons.ttf" => (crate::icons::OUTLINE_TTF.into(), "font/ttf"),
+        "/icons/tabler-icons-filled.ttf" => (crate::icons::FILLED_TTF.into(), "font/ttf"),
         // An installed app's icon, read from Windows (by its Start menu id, or by the name a
         // key gives).
         "/appicon" => {
