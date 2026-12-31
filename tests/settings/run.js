@@ -80,11 +80,20 @@ async function openBrowser() {
     // A test machine's own sandbox gets in the way of the browser's; the only page is ours.
     ...(process.env.CI ? ['--no-sandbox'] : []),
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--window-size=1240,800', 'about:blank',
-  ], { stdio: 'ignore' });
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let said = '';
+  let gone = '';
+  child.stderr.on('data', (d) => { said = (said + d).slice(-2000); });
+  child.on('error', (e) => { gone = `: ${e.message}`; });
+  child.on('exit', (code, signal) => { gone = `: it quit (${signal || code})`; });
   const portFile = path.join(dir, 'DevToolsActivePort');
   let address;
   for (let i = 0; !address; i++) {
-    if (i > 200) throw new Error('the browser didn’t start');
+    // The first start on a test machine takes a while: up to 20 seconds and more.
+    if (gone || i > 900) {
+      child.kill();
+      throw new Error(`the browser didn’t start${gone}\n${said}`);
+    }
     await sleep(100);
     try {
       const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
