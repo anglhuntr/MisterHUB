@@ -7,7 +7,8 @@
 //!
 //! Installing downloads the release's setup from GitHub, checks it against the SHA-256 that
 //! GitHub lists for it, and starts it. The setup quits MisterHUB (`MisterHUB --quit`),
-//! replaces it, and starts it again.
+//! replaces it, and starts it again. If the settings window was open, it opens again too, on the
+//! page it was on: a note left beside the other files says so ([`take_reopen`]).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -28,6 +29,10 @@ const LATEST: &str = "https://api.github.com/repos/anglhuntr/MisterHUB/releases/
 const RELEASES: &str = "https://github.com/anglhuntr/MisterHUB/releases/";
 /// How long an answer is good for.
 pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Left behind when a setup starts while the settings window is open, for the new copy.
+const REOPEN: &str = "reopen-settings";
+/// How old that note may be: a setup that was stopped partway leaves one nobody comes for.
+const REOPEN_WITHIN: Duration = Duration::from_secs(15 * 60);
 /// A setup bigger than this is refused.
 const MAX_SETUP: usize = 200 << 20;
 
@@ -277,7 +282,35 @@ fn download_and_start(r: &Release, url: &str, want: &str) -> anyhow::Result<()> 
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
         .spawn()
         .with_context(|| format!("starting {}", file.display()))?;
+    if crate::settings::is_open()
+        && let Some(note) = crate::dirs::local().map(|d| d.join(REOPEN))
+        && let Err(e) = std::fs::write(&note, now().to_string())
+    {
+        log!("Settings won't open again after the update: {e}");
+    }
     Ok(())
+}
+
+/// Whether the settings window was open when the update that led to this start began. Said once:
+/// the note about it is gone afterwards.
+pub fn take_reopen() -> bool {
+    let Some(note) = crate::dirs::local().map(|d| d.join(REOPEN)) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(&note) else {
+        return false;
+    };
+    let _ = std::fs::remove_file(&note);
+    reopens(&text, now())
+}
+
+/// Whether a note holding `text` still counts at `now` (both in seconds since 1970).
+fn reopens(text: &str, now: u64) -> bool {
+    text.trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|at| now.checked_sub(at))
+        .is_some_and(|age| age <= REOPEN_WITHIN.as_secs())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -305,6 +338,15 @@ mod tests {
         assert!(!newer("0.1.0", "0.1.1"));
         assert!(!newer("0.2.0-beta", "0.2.0"));
         assert!(!newer("garbage", "0.1.0"));
+    }
+
+    #[test]
+    fn settings_reopens_only_after_an_update_just_now() {
+        assert!(reopens("1000", 1000));
+        assert!(reopens("1000\n", 1000 + 15 * 60));
+        assert!(!reopens("1000", 1001 + 15 * 60), "from a setup long ago");
+        assert!(!reopens("1000", 999), "from a clock that was wrong");
+        assert!(!reopens("", 1000));
     }
 
     #[test]

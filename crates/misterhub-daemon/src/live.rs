@@ -63,6 +63,11 @@ pub const HISTORY: usize = 40;
 /// How many readings of a load say whether it's over a level: a moment's peak isn't.
 const LATELY: usize = 5;
 
+/// Whether there are enough readings to go by for [`over`].
+pub fn enough(was: &[u8]) -> bool {
+    was.len() >= LATELY
+}
+
 /// Whether a load, going by its last readings, has been over `level` lately.
 pub fn over(was: &[u8], level: u8) -> bool {
     let Some(at) = was.len().checked_sub(LATELY) else {

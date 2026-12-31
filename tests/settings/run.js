@@ -80,11 +80,20 @@ async function openBrowser() {
     // A test machine's own sandbox gets in the way of the browser's; the only page is ours.
     ...(process.env.CI ? ['--no-sandbox'] : []),
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--window-size=1240,800', 'about:blank',
-  ], { stdio: 'ignore' });
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let said = '';
+  let gone = '';
+  child.stderr.on('data', (d) => { said = (said + d).slice(-2000); });
+  child.on('error', (e) => { gone = `: ${e.message}`; });
+  child.on('exit', (code, signal) => { gone = `: it quit (${signal || code})`; });
   const portFile = path.join(dir, 'DevToolsActivePort');
   let address;
   for (let i = 0; !address; i++) {
-    if (i > 200) throw new Error('the browser didn’t start');
+    // The first start on a test machine takes a while: up to 20 seconds and more.
+    if (gone || i > 900) {
+      child.kill();
+      throw new Error(`the browser didn’t start${gone}\n${said}`);
+    }
     await sleep(100);
     try {
       const port = fs.readFileSync(portFile, 'utf8').split('\n')[0];
@@ -448,7 +457,7 @@ const TESTS = {
       same([k.running, k.hold], ['Visual Studio Code', { close: 'Visual Studio Code' }], 'the key');
       select({ t: 'key', i: 9 });
       const on = () => [...document.querySelectorAll('#panel [role=switch][aria-checked=true]')];
-      same(on().length, 2, 'the two switches');
+      same(on().length, 3, 'the switches: its dot, bringing it forward, closing it');
       on()[0].click();
       on()[0].click();
       same([keyOf(P(), 9).running, keyOf(P(), 9).hold], [undefined, undefined], 'both off');
@@ -590,6 +599,42 @@ const TESTS = {
       await asked;
       same(document.querySelector('#panel').firstElementChild === panel, true, 'another page isn’t drawn again');
     });
+  },
+
+  async 'after an update the window is back where it was'(page) {
+    const at = (o) => page.open(`at=${encodeURIComponent(JSON.stringify(o))}`);
+    const shown = () => page.run(() => ({ profile: P().name, page: curPage(), sel: S.sel, side: S.side }));
+    // Where it is gets said, once it stays there; and at the latest when the update starts.
+    await page.open('update');
+    const said = await page.run(async () => {
+      const last = () => window.__at?.at(-1);
+      await until(last, 'where it opened');
+      S.p = 1;
+      setCurPage(1);
+      renderAll();
+      select({ t: 'knob', pos: 'left' });
+      await until(() => last().sel.t === 'knob', 'the knob');
+      const knob = last();
+      const n = window.__at.length;
+      renderAll();
+      await new Promise((r) => { setTimeout(r, 400); });
+      same(window.__at.length, n, 'the same place isn’t said again');
+      select({ t: 'about' });
+      await installUpdate();
+      const calls = window.__calls;
+      same(calls.lastIndexOf('at') > 0 && calls.lastIndexOf('at') < calls.indexOf('updateInstall'), true, 'said before the update starts');
+      same(last().sel, { t: 'about' }, 'and it’s the page that was open');
+      return { knob, about: last() };
+    });
+    for (const o of [said.knob, said.about, { ...said.knob, side: 'list' }, { ...said.knob, sel: { t: 'none' }, side: 'list' }]) {
+      await at(o);
+      const now = await shown();
+      if (JSON.stringify(now) !== JSON.stringify(o)) throw new Error(`back at ${JSON.stringify(now)}, not ${JSON.stringify(o)}`);
+    }
+    // What's gone by then, or makes no sense, is left out.
+    await at({ profile: 'gone', page: 7, sel: { t: 'knob', pos: 'top' }, side: 'edit' });
+    const none = JSON.stringify(await shown());
+    if (none !== JSON.stringify({ profile: 'media', page: 0, sel: { t: 'none' }, side: 'list' })) throw new Error(`opened at ${none}`);
   },
 
   async 'the gallery shows logos, asked for once and only where there is one'(page) {
@@ -1126,6 +1171,310 @@ const TESTS = {
     });
   },
 
+  async 'the search in Settings finds every section, and goes there'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit((d) => { d.obs = {}; d.home_assistant = { url: 'http://ha.local:8123' }; });
+      const titles = {};
+      for (const [t] of SHEETS) {
+        select({ t });
+        await settle();
+        titles[t] = [...document.querySelectorAll('#panel .section > h3')].map((x) => x.textContent.toLowerCase());
+      }
+      // Only there at times, or nothing to set.
+      const not = ['Support MisterHUB', 'Thanks', 'Node.js', 'On the hub now', 'Free to add'].map((x) => x.toLowerCase());
+      const known = (t) => FINDS.filter((x) => x[0] === t).map((x) => x[1].toLowerCase());
+      for (const [t] of SHEETS) {
+        same(titles[t].filter((x) => !known(t).includes(x) && !not.includes(x)), [], `missing from the search: ${t}`);
+        same(known(t).filter((x) => !titles[t].includes(x)), [], `no such section: ${t}`);
+      }
+      select({ t: 'about' });
+      const box = () => document.querySelector('.set-find input');
+      const type = (v) => { box().value = v; box().dispatchEvent(new Event('input', { bubbles: true })); };
+      const rows = () => [...document.querySelectorAll('.found-row b')].map((x) => x.textContent.toLowerCase());
+      type('weath');
+      same(rows(), ['weather'], 'part of a word');
+      same(document.querySelector('.sheet-body').offsetParent, null, 'the page is out of the way');
+      document.querySelector('.found-row').click();
+      same([S.sel.t, !!document.querySelector('.section.spot'), !!document.querySelector('.found'), S.find], ['general', true, false, ''], 'there');
+      type('tour');
+      same(rows(), ['help and ideas'], 'something in a section');
+      type('zzz');
+      same(rows(), [], 'nothing');
+      box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      same([box().value, S.sel.t], ['', 'general'], 'Esc clears it and stays');
+    });
+  },
+
+  async 'steps and menu lines are dragged into another order'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => { P().dial.menu = newMenu(); });
+      select({ t: 'dial' });
+      await settle();
+      const names = () => P().dial.menu.map((m) => m.label);
+      const was = names();
+      const drag = (from, to) => {
+        const rows = document.querySelectorAll('#panel .step-row');
+        const dt = new DataTransfer();
+        const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        fire(rows[from].querySelector('.grip'), 'dragstart');
+        fire(rows[to], 'dragover');
+        fire(rows[to], 'drop');
+      };
+      drag(0, 2);
+      same(names(), [was[1], was[2], was[0]], 'the first one last');
+      await settle();
+      drag(2, 0);
+      same(names(), was, 'and back');
+    });
+  },
+
+  async 'a key shows something of Home Assistant’s'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit((d) => { d.home_assistant = { url: 'http://ha.local:8123' }; });
+      renderLibrary();
+      const type = async (label, value) => {
+        const el = document.querySelector(`#panel [aria-label="${label}"]`);
+        el.value = value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        await settle();
+      };
+      const list = libraryGroups().find(([g]) => g === 'Home Assistant')[1];
+      select({ t: 'key', i: 9 });
+      putKey(P(), 9, keyFrom(list.find((a) => a.show === 'home'), 9));
+      renderAll();
+      await settle();
+      await type('Entity', 'sensor.hall');
+      same(only(keyOf(P(), 9), ['show', 'entity']), { show: 'home', entity: 'sensor.hall' }, 'the key');
+      const face = document.querySelector('[data-live="home"]').textContent;
+      if (!face.includes('21.5') || !face.includes('Hall')) throw new Error(`it shows ${face}`);
+      await type('Entity', '../config');
+      same(keyOf(P(), 9).entity, 'sensor.hall', 'no address is taken for one');
+      // A look that goes by one, in the state it's said to be.
+      putKey(P(), 8, { key: 8, label: 'x', looks: [{ when: newWhen('home'), color: '#FFAA00' }] });
+      select({ t: 'key', i: 8 });
+      await settle();
+      document.querySelectorAll('#panel details').forEach((d) => { d.open = true; });
+      await type('Look 1: state', 'heat');
+      same(keyOf(P(), 8).looks[0].when, { home: { entity: 'light.desk', is: 'heat' } }, 'the look');
+      // The dial can't say which, so it isn't offered it.
+      select({ t: 'dial' });
+      await settle();
+      same([...document.querySelectorAll('#panel [aria-label="Live reading"] option')].some((o) => o.value === 'home'), false, 'not on the dial');
+    });
+  },
+
+  async 'a key can act again and again while it’s held'(page) {
+    await page.open();
+    await page.run(async () => {
+      const box = () => document.querySelector('#panel [aria-label="While it’s down"]');
+      const show = async (k) => { putKey(P(), 7, { key: 7, ...k }); select({ t: 'key', i: 7 }); await settle(); };
+      await show({ action: { volume: 2 } });
+      box().value = '75';
+      box().dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      same(keyOf(P(), 7).repeat, 75, 'how often');
+      if ([...document.querySelectorAll('#panel')].some((p) => /when held/i.test(p.textContent))) throw new Error('it also offers something for when it’s held');
+      box().value = '';
+      box().dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      same(keyOf(P(), 7).repeat, undefined, 'once again');
+      for (const other of [{ hold: { volume: 1 } }, { toggle: { color: '#C62828' } }, { confirm: true }, { action: { hold_keys: 'f13' } }]) {
+        await show({ action: { volume: 2 }, ...other });
+        if (box()) throw new Error(`offered with ${JSON.stringify(other)}`);
+      }
+    });
+  },
+
+  async 'a key that has an app open a page isn’t said to bring it forward'(page) {
+    await page.open();
+    await page.run(async () => {
+      S.os = 'windows';
+      const offered = async (run) => {
+        putKey(P(), 9, { key: 9, action: { run }, running: 'chrome', app_icon: 'chrome' });
+        select({ t: 'key', i: 9 });
+        await settle();
+        return document.querySelector('#panel').textContent.toLowerCase().includes('bring it forward');
+      };
+      same(await offered('chrome.exe'), true, 'the app');
+      same(await offered(['C:\\Apps\\chrome.exe', 'https://example.com']), false, 'with a page');
+      same(await offered(['starts.exe', '--run', 'chrome']), true, 'started by another program');
+    });
+  },
+
+  async 'what can’t be saved isn’t offered'(page) {
+    await page.open();
+    await page.run(async () => {
+      S.doc.home_assistant = { url: 'http://127.0.0.1:1' };
+      renderLibrary();
+      select({ t: 'dial' });
+      await settle();
+      same(fits({ show: 'home' }, 'dial'), false, 'a reading of Home Assistant’s on the dial');
+      same(fits({ show: 'home' }, 'key'), true, 'and on a key');
+      // By itself: nothing that needs a key, nor an answer to Claude, however deep.
+      commit((d) => { d.automatic = [{ when: 'locked', starts: { by_app: { spotify: { media: 'mute' } } }, ends: { macro: [{ claude: 'open' }] } }]; });
+      select({ t: 'automatic' });
+      await settle();
+      const offered = [...document.querySelectorAll('#panel select option')].map((o) => o.value);
+      if (offered.includes('deny') || offered.includes('allow')) throw new Error('it can answer Claude');
+      const inner = [...document.querySelectorAll('#panel .by-app select')][0];
+      if ([...inner.options].some((o) => o.value === 'hold_keys')) throw new Error('it can hold keys');
+      S.doc.automatic[0].starts = { keys: 'ctrl+nonsense' };
+      same(problems()[0]?.at.sel.t, 'automatic', 'where a mistake is');
+      for (const bad of [{ macro: [{ hold_keys: 'ctrl+nonsense', for: 100 }] }, { app_volume: 'C:\\vlc.exe' }]) {
+        S.doc.automatic[0].starts = bad;
+        same(problems().length, 1, JSON.stringify(bad));
+      }
+      S.doc.automatic[0].when = { home: { entity: 'light.a' } };
+      S.doc.automatic[0].starts = { media: 'mute' };
+      renderPanel();
+      await settle();
+      same([...document.querySelectorAll('#panel input')].map((i) => i.placeholder).filter((p) => p.includes('[object')), [], 'hints in boxes');
+      same(document.querySelector('#panel input[aria-label$=": state"]').placeholder, 'on', 'the state it could be in');
+      S.doc.automatic[0].starts = { media: 'mute' };
+      // A press is taken where there are more jobs.
+      select({ t: 'knob', pos: 'left' });
+      P().knobs.left = { turn: { volume: 2 }, jobs: [{ turn: { scroll: 1 } }] };
+      applyAction({ name: 'Play', action: { media: 'play_pause' } }, { t: 'knob', pos: 'left' });
+      same(P().knobs.left.press, undefined, 'its press');
+      applyAction({ name: 'Volume', turn: { volume: 5 } }, { t: 'knob', pos: 'left' });
+      same(P().knobs.left.turn.volume, 5, 'its turn');
+      // Again and again is for one action, not for whatever comes next.
+      putKey(P(), 7, { key: 7, action: { volume: 2 }, repeat: 75 });
+      select({ t: 'key', i: 7 });
+      await settle();
+      const what = document.querySelector('#panel .action select');
+      what.value = 'media';
+      what.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      same(keyOf(P(), 7).repeat, undefined, 'its repeat');
+      // Suggestions come while someone is in the box.
+      S.haEntities = null;
+      putKey(P(), 7, { key: 7, show: 'home', entity: 'light.a' });
+      select({ t: 'key', i: 7 });
+      await settle();
+      document.querySelector('[list="ha-entities-of"]').focus();
+      S.haEntities = [{ id: 'light.a', name: 'A' }, { id: 'sensor.b', name: 'B' }];
+      fillEntities();
+      same(document.querySelectorAll('#ha-entities-of option').length, 2, 'suggestions');
+    });
+  },
+
+  async 'names of the person’s own stay as they are in every language'(page) {
+    await page.open('lang=de');
+    await page.run(async () => {
+      P().name = 'Home';
+      for (const sel of [{ t: 'dial' }, { t: 'keypad' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }, { t: 'fader', n: 1 }]) {
+        select(sel);
+        await settle();
+        const said = document.querySelector('#panel .p-sub').textContent;
+        if (!said.includes('„Home“')) throw new Error(`${sel.t}: ${said}`);
+      }
+      const day = new Date(2026, 11, 31).toLocaleDateString(dates(), { dateStyle: 'medium' });
+      same(day, '31.12.2026', 'a date');
+    });
+  },
+
+  // Measured in Windows' own font, which the texts are cut to: others are wider.
+  ...Object.fromEntries((process.platform === 'win32' ? ['', 'de', 'es', 'fr', 'ja', 'zh-Hans'] : []).map((lang) => [`choices fit on one line in the smallest window ${lang || 'en'}`, async (page) => {
+    await page.size(980, 800);
+    await page.open(lang && `lang=${lang}`);
+    await page.run(async () => {
+      Object.assign(S.doc, { home_assistant: { url: 'http://127.0.0.1:1' }, obs: {}, streamlabs: {}, twitch: { client_id: 'x' }, discord: { client_id: 'x' }, claude: { enabled: true, answer: true } });
+      const bad = new Set();
+      const look = async () => {
+        await settle();
+        for (const s of document.querySelectorAll('#panel .seg')) if (s.getBoundingClientRect().height > 44) bad.add([...s.children].map((b) => b.textContent).join(' | '));
+      };
+      for (const [t] of ACTIONS) {
+        putKey(P(), 7, { key: 7, action: defaultAction(t) });
+        select({ t: 'key', i: 7 });
+        await look();
+      }
+      putKey(P(), 7, { key: 7, show: 'claude' });
+      for (const sel of [{ t: 'key', i: 7 }, { t: 'dial' }, { t: 'knob', pos: 'left' }, { t: 'wheel', side: 'left' }, { t: 'fader', n: 1 }, { t: 'keypad' }, { t: 'base' }]) {
+        select(sel);
+        await look();
+      }
+      if (bad.size) throw new Error([...bad].join('; '));
+    });
+  }])),
+
+  async 'every icon there’s a name for is drawn'(page) {
+    await page.open();
+    await page.run(async () => {
+      const js = await (await fetch('app.js')).text();
+      const names = [...js.matchAll(/\bicon\(([^()]*)\)/g), ...js.matchAll(/captionIcon: ([^,]*),/g)].flatMap((m) => [...m[1].replace(/[=!]== '[^']*'/g, '').matchAll(/'([a-zA-Z]+)'/g)].map((x) => x[1]));
+      if (names.length < 20) throw new Error('found too few');
+      const missing = [...new Set(names)].filter((n) => !ICONS[n]);
+      if (missing.length) throw new Error(`no icon: ${missing.join(', ')}`);
+    });
+  },
+
+  async 'things can be done by themselves'(page) {
+    await page.open();
+    await page.run(async () => {
+      select({ t: 'automatic' });
+      await settle();
+      const add = async () => { [...document.querySelectorAll('#panel .btn')].find((b) => /add an automatic action/i.test(b.textContent)).click(); await settle(); };
+      const pick = async (label, value) => {
+        const el = document.querySelector(`#panel [aria-label="${label}"]`);
+        el.value = value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        await settle();
+      };
+      await add();
+      same(S.doc.automatic, [{ when: 'locked', starts: { lights: 'off' }, ends: { lights: 'on' } }], 'the first');
+      const offered = [...document.querySelector('#panel [aria-label="When it starts: action"]').options].map((o) => o.value);
+      for (const no of ['hold_keys', 'plugin']) if (offered.includes(no)) throw new Error(`${no} is offered`);
+      await pick('Automatic action 1: when', 'time');
+      await pick('When it ends: action', '');
+      same(S.doc.automatic, [{ when: { time: '22:00-07:00' }, starts: { lights: 'off' } }], 'changed');
+      // It follows a profile's new name, and lets go of one that's gone.
+      commit((d) => { d.profiles.push({ name: 'Night' }); d.automatic[0].starts = { profile: 'Night' }; });
+      S.p = S.doc.profiles.length - 1;
+      renameProfile('Night', 'Evening');
+      same(S.doc.automatic[0].starts, { profile: 'Evening' }, 'renamed');
+      select({ t: 'automatic' });
+      await settle();
+      document.querySelector('#panel [aria-label="Remove automatic action 1"]').click();
+      await settle();
+      same(S.doc.automatic, undefined, 'removed');
+    });
+  },
+
+  async 'a knob and the dial get more jobs'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (label) => [...document.querySelectorAll('#panel button')].find((b) => [b.textContent.trim(), b.getAttribute('aria-label')].some((x) => x?.toLowerCase() === label.toLowerCase()));
+      const heads = () => [...document.querySelectorAll('#panel h3')].map((x) => x.textContent.toLowerCase());
+      for (const [sel, of] of [[{ t: 'knob', pos: 'left' }, () => P().knobs.left], [{ t: 'dial' }, () => P().dial]]) {
+        select(sel);
+        await settle();
+        const press = JSON.stringify(of()?.press);
+        button('Add a job').click();
+        await settle();
+        button('Add a job').click();
+        await settle();
+        const turns = [of().turn, ...of().jobs.map((j) => j.turn)].map((t) => JSON.stringify(t));
+        same(new Set(turns).size, 3, 'each does something else');
+        if (!heads().includes('press') || document.querySelector('#panel').textContent.includes('A press mutes')) throw new Error('what a press does isn’t said');
+        const last = JSON.stringify(of().jobs[1]);
+        button('Move job 2 up').click();
+        await settle();
+        same(JSON.stringify(of().jobs[0]), last, 'the second is first');
+        button('Remove job 1').click();
+        await settle();
+        button('Remove job 1').click();
+        await settle();
+        same(finalDoc().profiles[S.p][sel.t === 'dial' ? 'dial' : 'knobs'].jobs, undefined, 'none left');
+        same(JSON.stringify(of().press), press, 'its press is back');
+      }
+    });
+  },
+
   async 'the panel beside the hub has the settings or the list, and is dragged wider'(page) {
     await page.open();
     const look = () => page.run(async () => {
@@ -1133,12 +1482,13 @@ const TESTS = {
       select({ t: 'key', i: 0 });
       await settle();
       const [a, b] = ['#stage', '#panel'].map((s) => document.querySelector(s).getBoundingClientRect());
-      const seen = [...document.querySelectorAll('#panel button, #panel input, #panel select, #panel textarea')].filter((e) => { const r = e.getBoundingClientRect(); return r.height && r.bottom <= b.bottom; }).length;
+      // What the key does, then its title and icon: all without scrolling.
+      const seen = ['h3', '.action select', 'textarea', '.icon-field, .image-field'].filter((s) => { const r = document.querySelector(`#panel ${s}`)?.getBoundingClientRect(); return r?.height && r.bottom <= b.bottom; }).length;
       return { beside: b.left >= a.right - 1, seen, wide: b.width, tall: b.height };
     });
     const drag = (key) => page.run(`() => { document.querySelector('#grip').dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true })); }`);
     const one = await look();
-    if (!one.beside || one.seen < 20) throw new Error(`at 1240 × 800: ${JSON.stringify(one)}`);
+    if (!one.beside || one.seen < 4) throw new Error(`at 1240 × 800: ${JSON.stringify(one)}`);
     await drag('ArrowLeft');
     if ((await look()).wide <= one.wide) throw new Error('it didn’t get wider');
     await page.size(980, 640);
@@ -1266,7 +1616,7 @@ const TESTS = {
       const box = document.querySelector('.lib-search');
       same(document.activeElement === box, true, 'Ctrl+F goes to the search');
       const names = LIBRARY.flatMap(([, list]) => list.map((a) => a.name));
-      const extra = ['Lights off / on', 'Record', 'Stream', 'Stay on this profile', 'A Claude Code session', 'Allow what Claude asks', 'Deny what Claude asks', ...LIVE.map(([, name]) => name)];
+      const extra = ['Lights off / on', 'Record', 'Stream', 'Stay on this profile', 'A Claude Code session', 'Allow what Claude asks', 'Deny what Claude asks', 'Switch something on or off', 'What something reads', 'Brighter or dimmer', 'Turn on a scene', ...LIVE.map(([, name]) => name)];
       same(Object.keys(ALSO).filter((n) => !names.includes(n) && !extra.includes(n)), [], 'words for things that aren’t there');
       const finds = async (q, name) => {
         box.value = q;

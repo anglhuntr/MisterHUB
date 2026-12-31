@@ -81,7 +81,8 @@ fn fill(child: &mut Value, base: &Value) {
             // level further: each knob's own settings, and the lighting of each kind of module.
             "keypad" => fill_part(c, k, v, 1),
             "dial" => fill_dial(c, v),
-            "knobs" | "wheels" | "faders" | "lighting" => fill_part(c, k, v, 2),
+            "knobs" => fill_knobs(c, v),
+            "wheels" | "faders" | "lighting" => fill_part(c, k, v, 2),
             _ => fill_part(c, k, v, 0),
         }
     }
@@ -107,16 +108,36 @@ fn fill(child: &mut Value, base: &Value) {
 /// the child gives the dial something of its own to do or show.
 fn fill_dial(c: &mut Table, v: &Value) {
     let own = c.get("dial").and_then(Value::as_table).is_some_and(|d| {
-        ["turn", "press", "screen", "menu", "plugin"]
+        ["turn", "press", "screen", "menu", "jobs", "plugin"]
             .iter()
             .any(|k| d.contains_key(*k))
     });
     let mut v = v.clone();
     if own && let Some(t) = v.as_table_mut() {
         t.remove("menu");
+        t.remove("jobs");
         t.remove("plugin");
     }
     fill_part(c, "dial", &v, 1);
+}
+
+/// Fill in the knobs, each one's own settings. More jobs go with what the base's knob does: they
+/// stay behind once the child's does something of its own.
+fn fill_knobs(c: &mut Table, v: &Value) {
+    let mut v = v.clone();
+    let own = c.get("knobs").and_then(Value::as_table);
+    for (pos, k) in own.into_iter().flatten() {
+        let k = k.as_table();
+        if k.is_some_and(|k| {
+            ["turn", "press", "plugin"]
+                .iter()
+                .any(|f| k.contains_key(*f))
+        }) && let Some(t) = v.get_mut(pos).and_then(Value::as_table_mut)
+        {
+            t.remove("jobs");
+        }
+    }
+    fill_part(c, "knobs", &v, 2);
 }
 
 /// The keys of the base's page `n` (counted from 0), or of its first page when it has fewer.

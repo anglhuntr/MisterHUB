@@ -62,6 +62,21 @@ pub fn ink_on(bg: Color) -> Color {
     }
 }
 
+/// `fg` toned down on `bg`, for what matters less: `t` of it, or as much more as it takes to be
+/// read there.
+pub fn quiet_on(bg: Color, fg: Color, t: f32) -> Color {
+    let mut t = t;
+    while t < 1.0 && contrast(mix(bg, fg, t), bg) < 4.5 {
+        t += 0.05;
+    }
+    mix(bg, fg, t.min(1.0))
+}
+
+/// Whether `c` stands out on `bg`, as a bar or a line.
+pub fn stands_out(c: Color, bg: Color) -> bool {
+    contrast(c, bg) >= 2.0
+}
+
 fn mix(a: Color, b: Color, t: f32) -> Color {
     Color(blend(Rgb(a.0), Rgb(b.0), t).0)
 }
@@ -124,7 +139,8 @@ impl Skin {
 
     pub fn fg(&self) -> Color {
         self.text.unwrap_or(match self.style {
-            KeyStyle::Classic => WHITE,
+            // White as it always was, but where it would be gone: on white, or yellow.
+            KeyStyle::Classic if contrast(WHITE, self.under()) >= 2.0 => WHITE,
             _ => ink_on(self.under()),
         })
     }
@@ -526,7 +542,7 @@ impl Renderer {
         skin.paint(&mut img);
         let k = w as f32 / 72.0;
         let fg = skin.fg();
-        let soft = |img: &RgbImage| mix(Color(img.get_pixel(w / 2, h * 5 / 6).0), fg, 0.72);
+        let soft = |img: &RgbImage| quiet_on(Color(img.get_pixel(w / 2, h * 5 / 6).0), fg, 0.72);
         match view {
             View::Reading {
                 value,
@@ -769,8 +785,11 @@ mod tests {
             assert_eq!(ink_on(c), ink, "{c:?}");
             assert!(contrast(ink, c) >= 3.0, "{c:?}");
         }
-        // As before without a style, and a colour somebody chose stays chosen.
+        // As before without a style, but where white can't be seen; a colour somebody chose stays
+        // chosen.
         assert_eq!(skin(KeyStyle::Classic, Some(AMBER)).fg(), WHITE);
+        assert_eq!(skin(KeyStyle::Classic, Some(WHITE)).fg(), INK);
+        assert_eq!(skin(KeyStyle::Classic, None).fg(), WHITE);
         let chosen = Skin {
             text: Some(WHITE),
             ..skin(KeyStyle::Gradient, Some(AMBER))

@@ -220,6 +220,7 @@ fn work(rx: Receiver<Job>) {
         }
         // One that takes no brightness is no trouble while another does.
         let (mut took, mut wont) = (false, None);
+        let mut said: Option<(usize, u8)> = None;
         for (i, sum) in sums {
             let Some(m) = at[i] else { continue };
             let Some((min, now, max)) = monitors.range(m) else {
@@ -243,11 +244,19 @@ fn work(rx: Receiver<Job>) {
             let new = (level + sum.delta).clamp(0, 100);
             if monitors.set(m, raw(min, new, max)) {
                 known.insert(i, (new, Instant::now()));
+                // Of several monitors, the first speaks for them all.
+                if said.is_none_or(|(n, _)| i < n) {
+                    said = Some((i, new as u8));
+                }
                 took = true;
             } else {
                 known.remove(&i);
                 failed(format!("monitor {} didn't take the brightness", i + 1));
             }
+        }
+        if let Some((_, level)) = said {
+            let title = crate::i18n::tr("Monitor brightness");
+            crate::notice::show(crate::notice::Notice::level(title, level, false));
         }
         if let Some(why) = wont
             && !took

@@ -27,6 +27,7 @@ const MAX: usize = 64 << 20;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Seen {
+    connected: bool,
     streaming: bool,
     recording: bool,
     replay_buffer: bool,
@@ -73,6 +74,11 @@ fn seen() -> MutexGuard<'static, Seen> {
 
 pub fn recording() -> bool {
     seen().recording
+}
+
+/// Whether there's a connection to Streamlabs Desktop, so what's said here is so.
+pub fn connected() -> bool {
+    seen().connected
 }
 
 pub fn streaming() -> bool {
@@ -206,7 +212,10 @@ impl Conn {
             buf: Vec::new(),
             looked: 0,
             next_id: 0,
-            state: Seen::default(),
+            state: Seen {
+                connected: true,
+                ..Seen::default()
+            },
             changed: true,
             stale: None,
         };

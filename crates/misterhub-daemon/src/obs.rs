@@ -26,6 +26,9 @@ pub const DEFAULT_ADDRESS: &str = "ws://127.0.0.1:4455";
 #[derive(Default)]
 struct Seen {
     connected: bool,
+    /// Whether it said since then whether it's recording, and streaming.
+    told_recording: bool,
+    told_streaming: bool,
     recording: bool,
     paused: bool,
     streaming: bool,
@@ -65,6 +68,12 @@ static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
 
 fn seen() -> MutexGuard<'static, Seen> {
     SEEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether there's a connection to OBS and it said how things are, so what's said below is so.
+pub fn connected() -> bool {
+    let s = seen();
+    s.connected && s.told_recording && s.told_streaming
 }
 
 /// Whether OBS is recording, as last heard.
@@ -781,6 +790,12 @@ impl Conn {
         let (_, after) = self.waiting.remove(i);
         let kind = d["requestType"].as_str().unwrap_or("");
         let got = &d["responseData"];
+        // Even if it can't say: then it's as good as off.
+        match kind {
+            "GetRecordStatus" => seen().told_recording = true,
+            "GetStreamStatus" => seen().told_streaming = true,
+            _ => {}
+        }
         if d["requestStatus"]["result"].as_bool() != Some(true) {
             let comment = d["requestStatus"]["comment"]
                 .as_str()
@@ -1274,7 +1289,9 @@ mod tests {
         };
         let desk = act(r#"{ scene = "Desk" }"#);
         let game = act(r#"{ scene = "Game" }"#);
+        assert!(!connected(), "it hasn't said whether it's streaming yet");
         until(&mut c, &desk, true);
+        assert!(connected());
         assert!(!on(&game));
 
         // Asked about, as nothing has changed yet; then followed as it's flipped.

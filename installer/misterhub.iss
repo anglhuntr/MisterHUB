@@ -123,7 +123,8 @@ Name: "{autodesktop}\MisterHUB"; Filename: "{app}\MisterHUB.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\MisterHUB.exe"; Description: "{cm:LaunchProgram,MisterHUB}"; Flags: nowait postinstall skipifsilent
-; An update started from MisterHUB runs silently: start it again by itself, in the tray.
+; An update started from MisterHUB runs silently: start it again by itself, in the tray. It
+; opens Settings again itself, if that was open.
 Filename: "{app}\MisterHUB.exe"; Parameters: "--background"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]

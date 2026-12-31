@@ -71,13 +71,15 @@
 #                                  { soundboard = "<sound id>", server = "<server id>" }
 #                                  (all need [discord] client_id = "..." and signing in)
 #   { home_assistant = { service = "light.toggle", entity = "light.desk" } }
-#                                  a Home Assistant service (needs [home_assistant])
+#                                  a Home Assistant service (needs [home_assistant]); a key
+#                                  with show = "home" and entity = "sensor.hall" shows a reading
 #   { midi = { note = 60 } }       MIDI: a note, { cc = 7, value = 100 } or { program = 5 },
 #                                  with channel = 1..16 and device = "loopMIDI" if wanted
 #   { seek = 10 }                  10 seconds on in what's playing (on a turn: back anticlockwise)
 #   { timer = 25 }                 start a 25-minute countdown, or pause / resume it;
 #                                  { timer = "stop" } clears it
 #   { stopwatch = "start" }        start a stopwatch, or pause / resume it; "reset" for zero
+#   { last_profile = true }        back to the profile that was on before this one
 #   { pin = "toggle" }             keep the hub on this profile whatever app is in front, or
 #                                  let it follow apps again ("on", "off")
 #   { by_app = { spotify = { keys = "alt+shift+b" }, "*" = { media = "next" } } }
@@ -105,7 +107,11 @@
 #                                   "middle" over it faded, "over_top" and "over_bottom" over it
 #   display = "icon"                with both an icon and a label, show only the "icon" or only
 #                                   the "label" (both when left out); the other is kept
-#   running = "Firefox"            a green dot in the corner while that app has a window open
+#   running = "Firefox"            a green dot in the corner while that app has a window open;
+#                                  a press then brings that window forward (start_again = true
+#                                  starts the program each time instead)
+#   repeat = 100                    does its action again every 100 milliseconds while held (30
+#                                   to 10000); not with a hold, double, toggle or confirm
 #   confirm = true                  the first press only asks "Press again"; one more within 4
 #                                   seconds does it
 #   label_size = 14                 in pixels; the key is 72 across
@@ -119,7 +125,9 @@
 #   color = "#C62828"
 # For looks and status lights, `when` can also be { app = "chrome: YouTube" } (in front),
 # { time = "22:00-07:00" }, { cpu_over = 80 }, { ram_over = 80 }, { gpu_over = 80 },
-# { cpu_temp_over = 80 }, { gpu_temp_over = 80 }, { battery_under = 20 } or "pinned".
+# { cpu_temp_over = 80 }, { gpu_temp_over = 80 }, { battery_under = 20 }, "pinned", "locked" or
+# { home = { entity = "light.desk" } } (on, open, playing or home in Home Assistant; with
+# is = "heat", in that state).
 #
 # A key with a [keys.toggle] table has two states: each press runs the action of the state it
 # is in and switches. The table takes label, color, text_color, image, icon, icon_color and
@@ -142,13 +150,23 @@
 # Turn bindings take one action (volume/scroll follow the direction) or one per direction:
 #   turn = { clockwise = { keys = "ctrl+tab" }, anticlockwise = { keys = "ctrl+shift+tab" } }
 # A knob, wheel or the dial can take label = "Brush size": Settings names it that on the
-# picture of the hub (the hub itself doesn't show it).
+# picture of the hub, and the note on the computer's screen does when it's turned.
 #
 # The dial can have a menu instead of a turn and a press: turn to choose a line, press to run it.
 #   [profiles.dial]
 #   menu = [
 #     { label = "Mute the mic", icon = "mic", action = { mic = "mute" } },
 #     { label = "Work", action = { profile = "Work" } },
+#   ]
+#
+# A knob or the dial can turn several things: a press then goes on to the next, round and round.
+# `turn` is the first; the others are its jobs, each with the light the knob has meanwhile
+# (`color`) or, on the dial, what the screen shows (`screen`):
+#   [profiles.knobs.left]
+#   label = "Scroll"
+#   turn = { scroll = 1 }
+#   jobs = [
+#     { label = "Zoom", color = "#00C853", turn = { clockwise = { keys = "ctrl+=" }, anticlockwise = { keys = "ctrl+-" } } },
 #   ]
 #
 # Keys (`action`), the dial and the knobs (`press`) can also have `hold` (held down) and
@@ -178,6 +196,14 @@
 #   color = "#FF0000"
 #   effect = "breathing"   as for lighting; static if left out
 #   brightness = 100       or "volume" / "mic" to follow that level; the lighting's if left out
+#
+# [[automatic]] does something by itself, with no key pressed: `starts` when the `when` (any of
+# those above but always, or "locked": the PC is locked) comes to hold, `ends` when it no
+# longer does. Both are actions, and either can be left out:
+#   [[automatic]]
+#   when = "locked"
+#   starts = { lights = "off" }
+#   ends = { lights = "on" }
 #
 # A profile with `apps` takes over while one of them is in front, and hands back to the profile
 # you picked when it isn't: "obs64" (the exe's name, .exe optional) or "chrome: YouTube" (only
@@ -248,6 +274,11 @@ profile = "Home"
 # Standing at an angle, the base keeps the PC awake with its tilt reports, and MisterHUB says so.
 # Turn that off for a hub that stays on a stand:
 # tilt_warning = false
+# A note on the computer's screen shows the levels the hub sets. For the profile that comes up
+# too, or for no notes at all ("off"):
+# notices = "all"
+# While the PC is locked, the hub's keys, knobs and dial do nothing. To have them work then too:
+# rest_while_locked = false
 
 # Once a day MisterHUB asks GitHub whether there's a newer version, and says so in the tray
 # and Settings. Nothing about you or the PC is sent. To stop it:

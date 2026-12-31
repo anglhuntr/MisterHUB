@@ -15,13 +15,18 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW,
+    WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DispatchMessageW,
     ENDSESSION_LOGOFF, GetMessageW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
     PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, RegisterClassW, WINDOW_EX_STYLE, WM_ENDSESSION,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
-use windows::core::{GUID, w};
+use windows::core::{GUID, PWSTR, w};
 
 use crate::log;
 use crate::service::Command;
@@ -34,6 +39,41 @@ static SERVICE: OnceLock<Sender<Command>> = OnceLock::new();
 /// Whether the monitors are on (or dimmed), as Windows last said. The hub lights up again only
 /// while they are.
 static DISPLAY_ON: AtomicBool = AtomicBool::new(true);
+
+/// Whether the PC is locked, as Windows last said.
+static LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the PC is locked: whoever is at the hub then may not be who it belongs to.
+pub fn locked() -> bool {
+    LOCKED.load(Ordering::SeqCst)
+}
+
+/// Whether the PC is locked now, for when MisterHUB starts on one that is. `None` when Windows
+/// doesn't say.
+fn locked_now() -> Option<bool> {
+    unsafe {
+        let mut info = PWSTR::null();
+        let mut size = 0;
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut info,
+            &mut size,
+        )
+        .ok()?;
+        let got = info.0.cast::<WTSINFOEXW>();
+        let flags = (size as usize >= size_of::<WTSINFOEXW>() && (*got).Level == 1)
+            .then(|| (*got).Data.WTSInfoExLevel1.SessionFlags);
+        WTSFreeMemory(info.0.cast());
+        // WTS_SESSIONSTATE_LOCK and WTS_SESSIONSTATE_UNLOCK.
+        match flags? {
+            0 => Some(true),
+            1 => Some(false),
+            _ => None,
+        }
+    }
+}
 
 /// `GUID_CONSOLE_DISPLAY_STATE`: the monitors went off, on or dim (0, 1, 2).
 const DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
@@ -87,6 +127,13 @@ fn listen() -> windows::core::Result<()> {
         ) {
             log!("can't tell when the monitors turn off: {e}");
         }
+        if let Err(e) = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) {
+            log!("can't tell when the PC is locked: {e}");
+        }
+        // Changes are told from here on, but not how it is.
+        if let Some(on) = locked_now() {
+            LOCKED.store(on, Ordering::SeqCst);
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
@@ -126,6 +173,14 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
             }
             LRESULT(1)
         }
+        WM_WTSSESSION_CHANGE => {
+            match w.0 as u32 {
+                WTS_SESSION_LOCK => LOCKED.store(true, Ordering::SeqCst),
+                WTS_SESSION_UNLOCK => LOCKED.store(false, Ordering::SeqCst),
+                _ => {}
+            }
+            LRESULT(0)
+        }
         // Never stand in the way of shutting down.
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
@@ -155,5 +210,16 @@ fn lights_out(why: &'static str) {
 fn lights_on() {
     if let Some(service) = SERVICE.get() {
         let _ = service.send(Command::Wake);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_says_whether_the_pc_is_locked() {
+        // Not which: someone may lock it meanwhile. A service has no screen to lock.
+        if std::env::var_os("CI").is_none() {
+            assert!(super::locked_now().is_some());
+        }
     }
 }

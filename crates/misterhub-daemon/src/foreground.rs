@@ -210,6 +210,39 @@ pub fn open(apps: &[&crate::apps::Named]) -> Vec<bool> {
         .collect()
 }
 
+/// Bring a window of `app` to the front: `None` when it has none, `Some(false)` when the one
+/// whose turn it is hangs. With one of its windows in front already, it's the one that was used
+/// longest ago: pressing again goes through them all.
+pub fn raise(app: &crate::apps::Named) -> Option<bool> {
+    let theirs: Vec<HWND> = app_windows()
+        .into_iter()
+        .filter(|(_, w)| !w.is_desktop() && app.owns(w, |w| app_id(w.pid)))
+        .map(|(h, _)| h)
+        .collect();
+    let front = unsafe { GetForegroundWindow() };
+    let &h = next_window(&theirs, &front)?;
+    unsafe {
+        if IsHungAppWindow(h).as_bool() {
+            return Some(false);
+        }
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+    }
+    // Windows may only make its button on the taskbar blink, which shows where it is too.
+    focus(h);
+    Some(true)
+}
+
+/// Which of an app's windows, front-most first, comes to the front next.
+fn next_window<'a, T: PartialEq>(theirs: &'a [T], front: &T) -> Option<&'a T> {
+    if theirs.contains(front) {
+        theirs.last()
+    } else {
+        theirs.first()
+    }
+}
+
 fn app_windows() -> Vec<(HWND, Window)> {
     let mut found: Vec<HWND> = Vec::new();
     unsafe {
@@ -577,6 +610,15 @@ fn class_name(hwnd: HWND) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressing_again_goes_through_an_apps_windows() {
+        // Front-most first, as Windows lists them.
+        assert_eq!(next_window(&[2, 3, 4], &1), Some(&2), "behind another app");
+        assert_eq!(next_window(&[2, 3, 4], &2), Some(&4), "in front already");
+        assert_eq!(next_window(&[2], &2), Some(&2));
+        assert_eq!(next_window::<i32>(&[], &2), None);
+    }
 
     #[test]
     fn the_process_list_names_programs_too() {

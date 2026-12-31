@@ -527,6 +527,18 @@ mod tests {
         }
     }
 
+    /// A key taken from the list in Settings with an icon that isn't one can't be saved.
+    #[test]
+    fn settings_names_icons_that_there_are() {
+        let ui = include_str!("settings/ui/app.js");
+        let named = ui.split("icon: '").skip(1);
+        let names: Vec<&str> = named.filter_map(|n| n.split('\'').next()).collect();
+        assert!(names.len() > 50);
+        for name in names {
+            assert!(IconName::parse(name).is_ok(), "{name}");
+        }
+    }
+
     #[test]
     fn names_parse_and_print() {
         let mute = IconName::parse("mute").unwrap();

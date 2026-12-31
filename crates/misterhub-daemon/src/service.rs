@@ -23,10 +23,10 @@ use crate::actions::{Effect, Runner};
 use crate::api::{self, Answer, Call, How};
 use crate::claude::{ClaudeDo, Sessions, State, Which};
 use crate::config::{
-    Action, Color, Config, FaderNo, FaderSets, Follow, Gauge, ImageFit, KeyDisplay, KeyStyle,
-    KnobPos, LabelPosition, LedEffect, LedModule, Level, Light, LightSwitch, LightingOver, Live,
-    LookNow, MenuDo, MenuItem, Orientation, Profile, SaverShow, Screen, Screensaver, Turn,
-    WheelSide, When,
+    Action, AppVolume, Color, Config, FaderNo, FaderSets, Follow, Gauge, ImageFit, KeyDisplay,
+    KeyStyle, KnobPos, LabelPosition, LedEffect, LedModule, Level, Light, LightSwitch,
+    LightingOver, Live, LookNow, MenuDo, MenuItem, Notices, Orientation, Profile, RunSpec,
+    SaverShow, Screen, Screensaver, Turn, WheelSide, When,
 };
 use crate::foreground;
 use crate::gestures::{Binding, Control as Pressable, Gestures};
@@ -34,6 +34,7 @@ use crate::icons::IconName;
 use crate::keystyle::{Art, Skin};
 use crate::live::Sampler;
 use crate::log;
+use crate::notice::Notice;
 use crate::on_screen::port::Port;
 use crate::on_screen::sheet::{Ask, UNMOVED};
 use crate::on_screen::{Hub, Need};
@@ -72,6 +73,14 @@ pub enum Command {
 
 /// Why the hub goes dark when the computer sleeps: see [`Service::set_up_again`].
 pub const GOING_TO_SLEEP: &str = "the computer is going to sleep";
+
+/// How long it takes to know how things are, once started: whether a call is on, say.
+const SETTLING: Duration = Duration::from_secs(5);
+/// How long the state of something that isn't answering any more counts as unknown, before it's
+/// taken to have ended: OBS closing ends the stream, a hiccup in the connection doesn't.
+const UNSURE: Duration = Duration::from_secs(12);
+/// What a press comes to while the PC is locked.
+const LOCKED: &str = "the PC is locked: the hub works again once it's unlocked";
 
 /// How long after waking the modules are set up once more.
 const SETTLED: Duration = Duration::from_secs(2);
@@ -620,6 +629,8 @@ struct Step {
     by: Option<Pressable>,
     /// Where it was started, if that was on the hub: pressed again, it stops the macro.
     of: Option<Origin>,
+    /// See [`Service::unpressed`].
+    unpressed: bool,
     /// What to do. `None` ends the macro: the keys it holds down go up.
     action: Option<Action>,
 }
@@ -668,6 +679,8 @@ pub struct Service {
     module_gone: bool,
     /// The control whose action is being run, and whether it's held down as that happens.
     acting: Option<Pressable>,
+    /// Whether what's being done is an automatic action, or a step of one.
+    by_itself: bool,
     held_down: bool,
     /// Who was last asked for something from which control: trouble with it can come later.
     asked: HashMap<&'static str, (Pressable, Instant)>,
@@ -698,6 +711,14 @@ pub struct Service {
     /// The computer is asleep or going away, or the monitors are off: the hub stays dark and
     /// nothing is drawn.
     asleep: bool,
+    /// The PC is locked, and the hub is to do nothing meanwhile.
+    locked: bool,
+    /// How things stand for each of the config's `automatic`.
+    automatic: Vec<Follows>,
+    /// From when on those act.
+    automatic_from: Instant,
+    /// The profile that was on before the one that is, by name (see [`Action::LastProfile`]).
+    before: Option<String>,
     /// The computer slept while the hub was dark, and when to set the modules up once more
     /// after it woke.
     slept: bool,
@@ -793,6 +814,25 @@ pub fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Whether something can be told: `NotNow` when that should pass, or it's over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    Yes,
+    NotNow,
+    No,
+}
+
+/// How things stand for one of the config's `automatic`.
+#[derive(Debug, Default, Clone, Copy)]
+struct Follows {
+    /// Whether its condition held when last looked.
+    held: Option<bool>,
+    /// Until when it rests.
+    rests: Option<Instant>,
+    /// Since when that can't be told.
+    unsure: Option<Instant>,
+}
+
 /// Where profile `i` of `old` is in `new`: by its name or, when it was renamed, by its place.
 fn same_profile(old: &Config, new: &Config, i: usize) -> Option<usize> {
     let named = new.index_of(&old.profiles[i].name);
@@ -805,12 +845,14 @@ fn same_profile(old: &Config, new: &Config, i: usize) -> Option<usize> {
     })
 }
 
-/// Turn each profile of `new` to the page it's on in `old`, or to its last if it has fewer now.
+/// Turn each profile of `new` to the page it's on in `old`, or to its last if it has fewer now,
+/// and its knobs to the job they're on.
 fn keep_pages(old: &Config, new: &mut Config) {
     for (i, was) in old.profiles.iter().enumerate() {
         if let Some(j) = same_profile(old, new, i) {
             let p = &mut new.profiles[j];
             p.show_page(was.page.min(p.page_count() - 1));
+            p.keep_jobs(was);
         }
     }
 }
@@ -840,6 +882,7 @@ impl Service {
         let deck = Deck::new(&config_path);
         let mut runner = Runner::new(config_path.parent().unwrap_or(Path::new(".")))?;
         runner.connect(&cfg);
+        crate::notice::set_up(&cfg);
         Ok(Self {
             deck,
             runner,
@@ -868,6 +911,7 @@ impl Service {
             started: None,
             module_gone: false,
             acting: None,
+            by_itself: false,
             held_down: false,
             asked: HashMap::new(),
             trouble: None,
@@ -882,6 +926,10 @@ impl Service {
             api_failed: None,
             watchers: None,
             asleep: false,
+            locked: false,
+            automatic: Vec::new(),
+            automatic_from: Instant::now() + SETTLING,
+            before: None,
             slept: false,
             set_up_at: None,
             tilt: TiltWatch::default(),
@@ -942,6 +990,18 @@ impl Service {
         }
     }
 
+    /// What the tray is told of when it changes.
+    fn tray_shows(&self) -> impl PartialEq + use<> {
+        (
+            self.module_count(),
+            self.active,
+            self.app.clone(),
+            self.shown_warning(),
+            self.lights,
+            (self.pinned, self.follow),
+        )
+    }
+
     /// Why the hub is on this profile, for the tray, Settings and scripts: a word for it, and
     /// the app it's for.
     fn why(&self) -> Json {
@@ -993,6 +1053,7 @@ impl Service {
         self.watchers = Some(ctl.watchers.clone());
         self.want_live();
         self.deck.show(&self.cfg.profiles[self.active]);
+        let mut told = self.tray_shows();
         let _ = ctl.status.send(self.status());
 
         let started = Instant::now();
@@ -1013,19 +1074,22 @@ impl Service {
                     self.ignore_input();
                     // Plugins carry on: what they changed is drawn once the hub is lit.
                     self.deck.tick();
+                    // So does what's done by itself, unless the computer sleeps too.
+                    if !self.slept {
+                        if last_volume_poll.elapsed() >= Duration::from_millis(400) {
+                            last_volume_poll = Instant::now();
+                            self.refresh_live(false);
+                            self.tick_automatic();
+                        }
+                        self.run_steps();
+                    }
+                    self.runner.settle();
                 }
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
+            self.set_locked(self.cfg.rest_while_locked && crate::power::locked());
             self.tilt.tick(Instant::now());
-            let before = (
-                self.module_count(),
-                self.active,
-                self.app.clone(),
-                self.shown_warning(),
-                self.lights,
-                (self.pinned, self.follow),
-            );
             if last_scan.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 last_scan = Some(Instant::now());
                 self.attach_new(&mut api);
@@ -1075,19 +1139,15 @@ impl Service {
             if last_volume_poll.elapsed() >= Duration::from_millis(400) {
                 last_volume_poll = Instant::now();
                 self.refresh_live(false);
+                self.tick_automatic();
                 if self.on_screen.shared.viewers.load(Ordering::SeqCst) > 0 {
                     self.read_page_levels();
                 }
             }
-            if (
-                self.module_count(),
-                self.active,
-                self.app.clone(),
-                self.shown_warning(),
-                self.lights,
-                (self.pinned, self.follow),
-            ) != before
-            {
+            // What changed while the hub was dark counts, too.
+            let shows = self.tray_shows();
+            if shows != told {
+                told = shows;
                 let _ = ctl.status.send(self.status());
                 if let Some(w) = &self.watchers {
                     w.notice(self.shown_warning());
@@ -1205,6 +1265,16 @@ impl Service {
             }
         }
         self.tell_pages();
+    }
+
+    /// The PC was locked or unlocked, as far as the hub cares: see [`LOCKED`]. What's held down
+    /// is let go of first.
+    fn set_locked(&mut self, on: bool) {
+        if on && !self.locked {
+            self.let_go();
+            self.let_go_of_plugins();
+        }
+        self.locked = on;
     }
 
     /// Tell plugins that the controls they were told are down were let go.
@@ -1509,8 +1579,21 @@ impl Service {
                 let home = same_profile(&self.cfg, &cfg, self.home);
                 self.home = home.unwrap_or_else(|| cfg.start_profile());
                 self.active = same_profile(&self.cfg, &cfg, active).unwrap_or(self.home);
+                self.before = (self.before.as_ref())
+                    .and_then(|n| same_profile(&self.cfg, &cfg, self.cfg.index_of(n)?))
+                    .map(|i| cfg.profiles[i].name.clone());
                 keep_pages(&self.cfg, &mut cfg);
                 self.follow_macros(&cfg);
+                // How things stood for each that's still there: a change to what one does
+                // doesn't start it.
+                let old = &self.cfg.automatic;
+                self.automatic = (cfg.automatic.iter())
+                    .map(|a| {
+                        let at = old.iter().position(|o| o.when == a.when);
+                        at.and_then(|i| self.automatic.get(i).copied())
+                            .unwrap_or_default()
+                    })
+                    .collect();
                 let now = cfg.profiles[self.active].page;
                 if now != page
                     && let Some(w) = &self.watchers
@@ -1521,6 +1604,7 @@ impl Service {
                 self.last_window = None;
                 self.in_call = None;
                 self.runner.connect(&cfg);
+                crate::notice::set_up(&cfg);
                 crate::i18n::set(cfg.language.as_deref());
                 crate::update::set_enabled(cfg.update_check);
                 self.cfg = cfg;
@@ -1624,6 +1708,9 @@ impl Service {
         self.settle_looks();
         self.want_live();
         self.deck.show(&self.cfg.profiles[self.active]);
+        if self.asleep {
+            return;
+        }
         let mut mods = std::mem::take(&mut self.mods);
         mods.retain_mut(|a| match self.setup(a) {
             Ok(()) => true,
@@ -1683,6 +1770,10 @@ impl Service {
         what: &str,
         draw: impl Fn(&Self, &mut Attached) -> anyhow::Result<()>,
     ) {
+        // A dark hub stays so, and is drawn whole once it's lit.
+        if self.asleep {
+            return;
+        }
         let mut mods = std::mem::take(&mut self.mods);
         mods.retain_mut(|a| {
             if a.module.model != model {
@@ -1946,17 +2037,102 @@ impl Service {
         (keys, dial)
     }
 
+    /// What's followed whichever profile is on show: for the status lights, and for what's done
+    /// by itself.
+    fn whens(&self) -> impl Iterator<Item = &When> {
+        let lights = self.cfg.status_lights.iter().map(|s| &s.when);
+        lights.chain(self.cfg.automatic.iter().map(|a| &a.when))
+    }
+
+    /// Do what's to be done by itself when something starts or ends. What already holds when
+    /// it's first looked at hasn't started, and what isn't known hasn't ended.
+    fn tick_automatic(&mut self) {
+        /// How long one rests after it did something: two that undo each other don't race.
+        const REST: Duration = Duration::from_secs(2);
+        let now = Instant::now();
+        let all = self.cfg.automatic.len();
+        self.automatic.resize(all, Follows::default());
+        self.look_in_front();
+        for i in 0..all {
+            let was = self.automatic[i];
+            if was.rests.is_some_and(|until| now < until) {
+                continue;
+            }
+            let a = &self.cfg.automatic[i];
+            match self.known(&a.when) {
+                Known::Yes => {}
+                Known::No => continue,
+                Known::NotNow => {
+                    let since = *self.automatic[i].unsure.get_or_insert(now);
+                    if now.duration_since(since) < UNSURE {
+                        continue;
+                    }
+                }
+            }
+            let on = self.fact(&a.when);
+            self.automatic[i] = Follows {
+                held: Some(on),
+                rests: None,
+                // Still not answering: no new wait.
+                unsure: (self.known(&a.when) == Known::NotNow)
+                    .then_some(was.unsure)
+                    .flatten(),
+            };
+            // While it starts, MisterHUB is still finding out how things are.
+            if was.held.is_none_or(|w| w == on) || now < self.automatic_from {
+                continue;
+            }
+            let does = if on { &a.starts } else { &a.ends };
+            if let Some(does) = does.clone() {
+                self.automatic[i].rests = Some(now + REST);
+                log!(
+                    "automatic action {}: {}",
+                    i + 1,
+                    if on { "starts" } else { "ends" }
+                );
+                self.by_itself = true;
+                self.act(None, &does);
+                self.by_itself = false;
+            }
+        }
+    }
+
     /// Tell the sampler what's on show, so it reads only that.
     fn want_live(&self) {
         let (keys, dial) = self.live_shown();
         let looks = self.profile().keys.iter().flat_map(|k| &k.looks);
-        let whens = (self.cfg.status_lights.iter().map(|s| &s.when)).chain(looks.map(|l| &l.when));
+        let whens = self.whens().chain(looks.map(|l| &l.when));
         self.live.want(
             keys.into_iter()
                 .map(|(_, l)| l)
                 .chain(dial)
                 .chain(whens.filter_map(When::needs)),
         );
+        self.watch_home();
+    }
+
+    /// Have Home Assistant asked after what the active profile shows of it.
+    fn watch_home(&self) {
+        let keys = &self.profile().keys;
+        let whens = (self.whens()).chain(keys.iter().flat_map(|k| &k.looks).map(|l| &l.when));
+        let looked_at = whens.filter_map(|w| match w {
+            When::Home(h) => Some(&h.entity),
+            _ => None,
+        });
+        let shown = (keys.iter())
+            .filter(|k| k.show == Some(Live::Home))
+            .filter_map(|k| k.entity.as_ref());
+        // Those with a dot while what they switch is on.
+        let dotted = keys.iter().filter_map(|k| match &k.action {
+            Some(Action::HomeAssistant(c)) if k.dot != Some(false) => c.entity.as_ref(),
+            _ => None,
+        });
+        let entities = (looked_at.chain(shown).chain(dotted))
+            .filter(|e| crate::home_assistant::is_entity(e))
+            .cloned()
+            .collect();
+        let url = self.cfg.home_assistant.as_ref().map(|h| h.url.as_str());
+        crate::home_assistant::watch(url, entities);
     }
 
     /// What `kind` looks like now, on `key` or (`dial`) the round screen.
@@ -2012,6 +2188,23 @@ impl Service {
                     None => (State::None, session_name(which)),
                 };
                 claude_view(state, name)
+            }
+            Live::Home => {
+                let k = key.and_then(|k| p.key(k));
+                let named = k.and_then(|k| k.label.as_deref()).map(str::to_owned);
+                let now = k
+                    .and_then(|k| k.entity.as_deref())
+                    .and_then(crate::home_assistant::now);
+                match now.filter(|n| !n.is_unknown()) {
+                    Some(n) => View::Reading {
+                        value: crate::i18n::tr(&n.value).into_owned(),
+                        caption: named.unwrap_or(n.name),
+                        level: n.level,
+                        dim: false,
+                        art: Art::Plain,
+                    },
+                    None => reading(None, named.as_deref().unwrap_or("Home Assistant"), true),
+                }
             }
             Live::Clock if zone_of(p, key).is_some() => {
                 let zone = zone_of(p, key).unwrap_or_default();
@@ -2307,6 +2500,43 @@ impl Service {
                 self.started = before;
                 done
             }
+        }
+    }
+
+    /// Go on to the next thing the knob at `pos`, or the dial, turns: its light or the screen
+    /// changes with it, and the computer's screen names it.
+    fn next_job(&mut self, pos: Option<KnobPos>) {
+        let p = &mut self.cfg.profiles[self.active];
+        if !p.next_job(pos) {
+            return;
+        }
+        let (label, turn) = match pos {
+            Some(pos) => match p.knobs.get(&pos) {
+                Some(k) => (&k.label, &k.turn),
+                None => return,
+            },
+            None => (&p.dial.label, &p.dial.turn),
+        };
+        let title = match label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+            Some(l) => l.to_owned(),
+            None => (turn.as_ref())
+                .and_then(|t| action_word(&t.action(true)))
+                .map_or_else(
+                    || "\u{2013}".to_owned(),
+                    |w| crate::i18n::tr(w).into_owned(),
+                ),
+        };
+        if self.cfg.notices != Notices::Off {
+            crate::notice::show(Notice {
+                title,
+                ..Notice::default()
+            });
+        }
+        if pos.is_some() {
+            self.redraw(Model::Knob3, "lighting the knobs", Self::setup);
+        } else {
+            self.want_live();
+            self.redraw(Model::DialEncoder, "drawing the dial", Self::setup);
         }
     }
 
@@ -3091,13 +3321,46 @@ impl Service {
         Ok(())
     }
 
-    /// Redraw live keys and screens whose reading changed (or all of them, with `force`).
-    /// Show the status lights that apply now, and the profile's lighting where none does.
+    /// Whether it can be told if `w` holds.
+    fn known(&self, w: &When) -> Known {
+        let live = || self.live.get();
+        let (known, else_) = match w {
+            When::Home(h) => (
+                crate::home_assistant::now(&h.entity).is_some_and(|n| !n.is_unknown()),
+                Known::No,
+            ),
+            When::App(_) => (!self.window.0.is_empty(), Known::No),
+            When::CpuOver(_) => (crate::live::enough(&live().cpu_was), Known::No),
+            When::RamOver(_) => (crate::live::enough(&live().ram_was), Known::No),
+            When::GpuOver(_) => (crate::live::enough(&live().gpu_was), Known::No),
+            When::CpuTempOver(_) => (crate::temps::now().cpu.is_some(), Known::No),
+            When::GpuTempOver(_) => (crate::temps::now().gpu.is_some(), Known::No),
+            When::BatteryUnder(_) => (live().battery.is_some(), Known::No),
+            When::Playing => (live().media.is_some(), Known::NotNow),
+            When::ObsRecording | When::ObsStreaming => (crate::obs::connected(), Known::NotNow),
+            When::StreamlabsRecording | When::StreamlabsStreaming => {
+                (crate::streamlabs::connected(), Known::NotNow)
+            }
+            When::DiscordMuted | When::DiscordDeafened | When::DiscordInVoice => {
+                (crate::discord::connected(), Known::NotNow)
+            }
+            // Nor while one device takes over from another.
+            When::Muted => (self.current_volume().is_some(), Known::NotNow),
+            When::MicMuted => {
+                let mic = self.runner.volume().and_then(|v| v.mic_get().ok());
+                (mic.is_some(), Known::NotNow)
+            }
+            _ => (true, Known::Yes),
+        };
+        if known { Known::Yes } else { else_ }
+    }
+
     /// Whether `w` holds now.
     fn fact(&self, w: &When) -> bool {
         let hot = |t: Option<f32>, over: u8| t.is_some_and(|t| t > f32::from(over));
         match w {
             When::Always => true,
+            When::Locked => crate::power::locked(),
             When::Muted => self.current_volume().is_some_and(|(_, m)| m),
             When::MicMuted => self
                 .runner
@@ -3120,6 +3383,7 @@ impl Service {
             When::ClaudeNeedsYou => self.claude.any(State::NeedsYou),
             When::ClaudeWorking => self.claude.any(State::Working),
             When::ClaudeDone => self.claude.any(State::Done),
+            When::Home(h) => crate::home_assistant::holds(&h.entity, h.is.as_deref()),
             When::App(rule) => rule.matches(&self.window.0, &self.window.1),
             When::Time(hours) => hours.has(crate::live::minute()),
             When::CpuOver(n) => crate::live::over(&self.live.get().cpu_was, *n),
@@ -3137,9 +3401,8 @@ impl Service {
     /// Look at which app is in front, for looks that go by it. A window that only passes by,
     /// such as the taskbar, doesn't count.
     fn look_in_front(&mut self) {
-        let lights = self.cfg.status_lights.iter().map(|s| &s.when);
         let looks = self.profile().keys.iter().flat_map(|k| &k.looks);
-        if !(lights.chain(looks.map(|l| &l.when))).any(|w| matches!(w, When::App(_))) {
+        if !(self.whens().chain(looks.map(|l| &l.when))).any(|w| matches!(w, When::App(_))) {
             return;
         }
         if let Some(w) = foreground::current().filter(|w| !w.is_passing() && !w.exe.is_empty()) {
@@ -3283,6 +3546,7 @@ impl Service {
         }
     }
 
+    /// Show the status lights that apply now, and the profile's lighting where none does.
     fn refresh_status(&mut self) {
         if self.asleep {
             return;
@@ -3389,6 +3653,9 @@ impl Service {
     fn refresh_live(&mut self, force: bool) {
         if self.countdown.tick() {
             log!("timer: time's up");
+        }
+        if self.asleep {
+            return;
         }
         self.refresh_status();
         self.refresh_dots();
@@ -3503,7 +3770,9 @@ impl Service {
         }
         // A slider moved is a touch too, but its level goes out even when it wakes the screens.
         for input in &todo {
-            if let Input::Fader(no, level) = input {
+            if let Input::Fader(no, level) = input
+                && !self.locked
+            {
                 self.fader_queue.moved(*no, *level);
                 touched = true;
             }
@@ -3519,6 +3788,12 @@ impl Service {
             }
         }
         for input in todo {
+            if self.locked {
+                if let Input::Press(c) = input {
+                    self.failed_at(Some(c), "", LOCKED);
+                }
+                continue;
+            }
             let mut by = None;
             self.held_down = false;
             let action = match input {
@@ -3526,7 +3801,13 @@ impl Service {
                     if self.turn_goes_on(t, forward) {
                         self.started = Some(Started::Turn(t, forward));
                         if let Some(a) = a {
-                            self.act(None, &a);
+                            // Named first: it may turn to another profile.
+                            let note = self.turn_note(t, forward, &a);
+                            if self.act(None, &a)
+                                && let Some(n) = note
+                            {
+                                crate::notice::show(n);
+                            }
                         }
                         self.started = None;
                     }
@@ -3597,6 +3878,11 @@ impl Service {
             .gestures
             .tick(Instant::now(), t.hold(), t.double(), |c| Binding::of(p, c));
         for (c, a) in due {
+            // One that repeats waits for the macro it started: they'd pile up.
+            let runs = |s: &Step| s.of.as_ref().is_some_and(|o| o.by.is(c));
+            if Binding::of(self.profile(), c).repeat.is_some() && self.steps.iter().any(runs) {
+                continue;
+            }
             self.act(Some(c), &a);
         }
     }
@@ -3621,15 +3907,23 @@ impl Service {
                 }
                 self.steps_wait = None;
             }
-            let Some(Step { by, action, .. }) = self.steps.pop_front() else {
+            let Some(step) = self.steps.pop_front() else {
                 return;
             };
+            let Step {
+                by,
+                action,
+                unpressed,
+                ..
+            } = step;
             let Some(step) = action else {
                 self.runner.let_go(Pressable::Macro);
                 continue;
             };
             self.stepping = true;
+            let before = std::mem::replace(&mut self.by_itself, unpressed);
             self.act(by, &step);
+            self.by_itself = before;
             self.stepping = false;
         }
     }
@@ -3755,24 +4049,36 @@ impl Service {
         }
     }
 
+    /// Whether what's being done goes by itself or by turning something: nobody pressed for it, so
+    /// there's no pressing it again to undo it.
+    fn unpressed(&self) -> bool {
+        self.by_itself || matches!(self.started, Some(Started::Turn(..)))
+    }
+
     /// Do `action`, which `by` asked for. What goes wrong is said there.
-    fn act(&mut self, by: Option<Pressable>, action: &Action) {
+    /// Whether it went well.
+    fn act(&mut self, by: Option<Pressable>, action: &Action) -> bool {
         let before = std::mem::replace(&mut self.acting, by);
         let started = self.started;
         if let Some(c) = by {
             self.started = Some(Started::Press(c, None));
         }
-        if let Err(e) = self.try_act(action) {
+        let done = self.try_act(action);
+        if let Err(e) = &done {
             // Not what it types or runs: that could be a password.
             self.failed_at(by, &action.kind(), &format!("{e:#}"));
         }
         self.acting = before;
         self.started = started;
+        done.is_ok()
     }
 
     /// Something `by` asked for didn't work: mark the key, and say why in the log and in
     /// Settings. `what` is for the log only.
     fn failed_at(&mut self, by: Option<Pressable>, what: &str, why: &str) {
+        if let Some(c) = by {
+            self.gestures.stop_repeating(c);
+        }
         let now = Instant::now();
         if let Some(Pressable::Key(k)) = by
             && !self.asleep
@@ -3986,6 +4292,16 @@ impl Service {
             self.set_pinned(to.from(self.pinned));
             return Ok(());
         }
+        if let Action::LastProfile(_) = action {
+            return self.last_profile();
+        }
+        if let Action::Run(_) = action
+            && let Some(app) = self.app_to_raise(action)
+            && let Some(done) = foreground::raise(&app)
+        {
+            anyhow::ensure!(done, "the app isn't responding");
+            return Ok(());
+        }
         if let Action::Stopwatch(what) = action {
             match what {
                 crate::config::StopwatchDo::Start => self.stopwatch.press(),
@@ -4000,6 +4316,10 @@ impl Service {
         if let Action::Menu(what) = action {
             return self.menu(*what);
         }
+        if let Action::NextJob(pos) = action {
+            self.next_job(*pos);
+            return Ok(());
+        }
         if let Action::Plugin(pa) = action {
             return self.deck.run(pa);
         }
@@ -4012,7 +4332,112 @@ impl Service {
             return Ok(());
         }
         let effect = self.runner.run(action)?;
-        self.take_effect(effect)
+        self.take_effect(effect)?;
+        self.note_level(action);
+        Ok(())
+    }
+
+    /// Note on the computer's screen the level `action` set, if it did set one. A monitor's
+    /// brightness is told by whoever sets it, once it's known.
+    fn note_level(&self, action: &Action) {
+        use crate::i18n::tr;
+        // Reading a level back takes a while elsewhere, where there are no notes yet.
+        if self.cfg.notices == Notices::Off || !cfg!(windows) {
+            return;
+        }
+        let volume = self.runner.volume();
+        let note = match action {
+            Action::Volume(_) => self
+                .current_volume()
+                .map(|(l, m)| Notice::level(tr("Volume"), l, m)),
+            Action::Mic(_) => volume
+                .and_then(|v| v.mic_get().ok())
+                .map(|(l, m)| Notice::level(tr("Microphone"), l, m)),
+            Action::AppVolume(spec) => {
+                let names = match spec {
+                    AppVolume::App { app, .. } | AppVolume::AppDo { app, .. } => {
+                        app.names().to_vec()
+                    }
+                    AppVolume::Front(_) | AppVolume::FrontDo(_) => {
+                        foreground::current().map(|w| w.exe).into_iter().collect()
+                    }
+                };
+                names.iter().find_map(|exe| {
+                    let (l, m) = volume?.app_get(exe).ok().flatten()?;
+                    Some(Notice::level(app_name(exe), l, m))
+                })
+            }
+            Action::HubBrightness(_) => self
+                .screen_level
+                .map(|l| Notice::level(tr("Hub screen brightness"), l, false)),
+            _ => None,
+        };
+        if let Some(n) = note {
+            crate::notice::show(n);
+        }
+    }
+
+    /// The note for turning a knob, a wheel or the dial where it has a name and sets no level of
+    /// its own: "Brush size", and which way.
+    fn turn_note(&self, t: Turned, forward: bool, action: &Action) -> Option<Notice> {
+        if self.cfg.notices == Notices::Off || sets_level(action) {
+            return None;
+        }
+        let p = self.profile();
+        let name = match t {
+            Turned::Dial => p.dial.label.as_deref(),
+            Turned::Knob(at) => p.knobs.get(&at).and_then(|k| k.label.as_deref()),
+            Turned::Wheel(at) => p.wheels.get(&at).and_then(|w| w.label.as_deref()),
+        };
+        let name = name.map(str::trim).filter(|n| !n.is_empty())?;
+        Some(Notice {
+            title: name.to_owned(),
+            value: if forward { "\u{2192}" } else { "\u{2190}" }.into(),
+            ..Notice::default()
+        })
+    }
+
+    /// Note the level fader `no` was moved to.
+    fn note_fader(&self, no: FaderNo, sets: &FaderSets, level: u8) {
+        use crate::i18n::tr;
+        if self.cfg.notices == Notices::Off {
+            return;
+        }
+        let named = (self.profile().faders.get(&no)).and_then(|f| f.label.clone());
+        let title = match (named.filter(|n| !n.trim().is_empty()), sets) {
+            (Some(name), _) => name,
+            (None, FaderSets::Volume) => tr("Volume").into_owned(),
+            (None, FaderSets::Mic) => tr("Microphone").into_owned(),
+            (None, FaderSets::AppInFront) => {
+                foreground::current().map_or_else(String::new, |w| app_name(&w.exe))
+            }
+            (None, FaderSets::AppVolume(a)) => {
+                a.names().first().map_or_else(String::new, |n| app_name(n))
+            }
+            (None, FaderSets::HubBrightness) => tr("Hub screen brightness").into_owned(),
+            (None, FaderSets::Obs(s) | FaderSets::Streamlabs(s) | FaderSets::Light(s)) => s.clone(),
+            (None, FaderSets::Midi(m)) => format!("CC {}", m.cc),
+            // Told by whoever sets it.
+            (None, FaderSets::Brightness | FaderSets::Monitor(_)) => return,
+        };
+        crate::notice::show(Notice::level(title, level, false));
+    }
+
+    /// The app whose window a press of the key now acting brings forward rather than starting
+    /// it: that of a key for an app, when `action` is what the key itself does. One that hands the
+    /// app something to open, such as a page or a profile of its own, has it do that each time.
+    fn app_to_raise(&self, action: &Action) -> Option<crate::apps::Named> {
+        let Some(Pressable::Key(k)) = self.acting else {
+            return None;
+        };
+        let k = self.profile().key(k)?;
+        let app = k.running.as_deref().filter(|_| !k.start_again)?;
+        let app = (k.press() == Some(action)).then(|| crate::apps::named(app))?;
+        let hands_it = |v: &[String]| v.len() > 1 && app.is(&v[0]);
+        match action {
+            Action::Run(RunSpec::Argv(v)) if hands_it(v) => None,
+            _ => Some(app),
+        }
     }
 
     /// React to what an action or a fader did.
@@ -4023,7 +4448,7 @@ impl Service {
             Effect::SwitchProfile(name) => self.switch_profile(&name),
             Effect::Lights(to) => self.set_lights(to.from(self.lights)),
             Effect::Lighting(l) => {
-                self.lighting.press(&l);
+                self.lighting.press(&l, !self.unpressed());
                 self.relight();
             }
             Effect::Page(to) => {
@@ -4032,6 +4457,7 @@ impl Service {
             }
             Effect::Steps(steps) => {
                 let by = self.acting;
+                let unpressed = self.unpressed();
                 let of = self.started.map(|by| Origin {
                     place: self.place(by),
                     by,
@@ -4040,6 +4466,7 @@ impl Service {
                 self.steps.extend(steps.map(|action| Step {
                     by,
                     of: of.clone(),
+                    unpressed,
                     action,
                 }));
                 self.run_steps();
@@ -4063,6 +4490,9 @@ impl Service {
     /// The hub's screens at `level`, over what the profile sets, until MisterHUB stops.
     fn set_screen_level(&mut self, level: u8) -> anyhow::Result<()> {
         self.screen_level = Some(level);
+        if self.asleep {
+            return Ok(());
+        }
         for a in &mut self.mods {
             if matches!(a.module.model, Model::Keypad15 | Model::DialEncoder) {
                 a.set_backlight(level)?;
@@ -4093,8 +4523,9 @@ impl Service {
                 // It isn't the key's doing, whatever goes wrong now.
                 self.asked.remove(who);
             }
-            if let Err(e) = done {
-                self.failed_at(None, &format!("fader {}", i + 1), &format!("{e:#}"));
+            match done {
+                Ok(()) => self.note_fader(no, &sets, level),
+                Err(e) => self.failed_at(None, &format!("fader {}", i + 1), &format!("{e:#}")),
             }
         }
     }
@@ -4151,6 +4582,17 @@ impl Service {
         );
     }
 
+    /// Go back to the profile that was on before this one, so pressing again comes back here.
+    fn last_profile(&mut self) -> anyhow::Result<()> {
+        let to = self
+            .before
+            .clone()
+            .filter(|n| self.cfg.index_of(n).is_some_and(|i| i != self.active))
+            .context("no other profile was on the hub before this one")?;
+        self.switch_profile(&to);
+        Ok(())
+    }
+
     /// A profile picked by hand (tray, a key, the settings window): it becomes home, and stays
     /// even if the app in front has a profile of its own, until another program comes forward.
     fn switch_profile(&mut self, name: &str) {
@@ -4169,6 +4611,7 @@ impl Service {
         if i == self.active {
             return;
         }
+        self.before = Some(self.profile().name.clone());
         self.active = i;
         // Where a slider was going, it was going for the other profile.
         self.fader_queue = FaderQueue::default();
@@ -4185,6 +4628,13 @@ impl Service {
         }
         if let Some(w) = &self.watchers {
             w.profile(&self.cfg.profiles[i].name);
+        }
+        if self.cfg.notices == Notices::All {
+            crate::notice::show(Notice {
+                title: crate::i18n::tr("Profile").into_owned(),
+                value: self.profile().name.clone(),
+                ..Notice::default()
+            });
         }
         self.setup_all();
     }
@@ -4207,6 +4657,9 @@ impl Service {
 
     /// Light the LED modules afresh.
     fn relight(&mut self) {
+        if self.asleep {
+            return;
+        }
         let mut mods = std::mem::take(&mut self.mods);
         for a in mods
             .iter_mut()
@@ -4458,6 +4911,10 @@ fn dot_for(action: &Action) -> Option<Dot> {
                 DiscordDo::Verb(DiscordVerb::Mute | DiscordVerb::Deafen)
             ),
         ),
+        Action::HomeAssistant(c) => (
+            (c.entity.as_deref()).is_some_and(|e| crate::home_assistant::holds(e, None)),
+            false,
+        ),
         _ => return None,
     };
     on.then_some(if live { Dot::Red } else { Dot::Green })
@@ -4661,6 +5118,23 @@ fn net_view(bytes: Option<u64>, down: bool) -> View {
     }
 }
 
+/// Whether `action` sets a level, or depends on the app: then it isn't what its knob is named
+/// for that's worth telling.
+fn sets_level(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Volume(_)
+            | Action::AppVolume(_)
+            | Action::Mic(_)
+            | Action::Brightness(_)
+            | Action::HubBrightness(_)
+            | Action::Scroll(_)
+            | Action::Menu(_)
+            | Action::NextJob(_)
+            | Action::ByApp(_)
+    )
+}
+
 /// 25:00, or 1:05:00 past an hour. Rounded up, so it shows 0:00 only when it's over.
 fn clock_text(d: Duration) -> String {
     let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
@@ -4720,6 +5194,7 @@ pub(crate) fn sample_view(kind: Live, dial: bool) -> View {
         Live::Stopwatch => reading("1:23", "STOPWATCH", None),
         // Above.
         Live::Claude => reading("", "", None),
+        Live::Home => reading("21.5\u{b0}", "Living room", None),
         Live::Disk => reading(&pct(12), "DISK", Some(12)),
         Live::Battery => reading(&pct(82), "BATTERY", Some(82)),
         Live::NetDown => net_view(Some(12_400_000), true),
@@ -5608,6 +6083,200 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn some_things_are_done_by_themselves() {
+        let mut b = bench(
+            "automatic",
+            "[[automatic]]\nwhen = \"pinned\"\nstarts = { profile = \"B\" }\nends = { profile = \"A\" }\n\
+             [[automatic]]\nwhen = { home = { entity = \"light.a\" } }\nends = { profile = \"C\" }\n\
+             [[profiles]]\nname = \"A\"\n[[profiles]]\nname = \"B\"\n[[profiles]]\nname = \"C\"",
+        );
+        let on_show = |b: &Bench| b.s.profile().name.clone();
+        // It's so already: that's no start. Nor is it one while things are being found out.
+        b.s.pinned = true;
+        b.s.tick_automatic();
+        for pinned in [false, true] {
+            b.s.pinned = pinned;
+            b.s.tick_automatic();
+        }
+        b.s.automatic_from = Instant::now();
+        b.s.tick_automatic();
+        assert_eq!(on_show(&b), "A");
+        b.s.pinned = false;
+        b.s.tick_automatic();
+        assert_eq!(on_show(&b), "A");
+        // It rests a moment, and then finds what changed meanwhile.
+        b.s.pinned = true;
+        b.s.tick_automatic();
+        assert_eq!(on_show(&b), "A", "still resting");
+        b.s.automatic[0].rests = None;
+        b.s.tick_automatic();
+        assert_eq!(on_show(&b), "B");
+        // What Home Assistant doesn't say hasn't ended.
+        assert_eq!(b.s.automatic[1].held, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_connection_that_drops_ends_nothing_at_once() {
+        let mut b = bench(
+            "unsure",
+            "[[automatic]]\nwhen = \"streamlabs_streaming\"\nends = { profile = \"B\" }\n\
+             [[automatic]]\nwhen = { gpu_over = 99 }\nstarts = { profile = \"B\" }\n\
+             [[profiles]]\nname = \"A\"\n[[profiles]]\nname = \"B\"",
+        );
+        b.s.automatic_from = Instant::now();
+        b.s.tick_automatic();
+        // The stream was on when Streamlabs was last heard from.
+        b.s.automatic[0].held = Some(true);
+        b.s.tick_automatic();
+        assert_eq!(b.s.profile().name, "A");
+        let Some(long_ago) = Instant::now().checked_sub(UNSURE) else {
+            return;
+        };
+        b.s.automatic[0].unsure = Some(long_ago);
+        b.s.tick_automatic();
+        assert_eq!(b.s.profile().name, "B", "it doesn't come back");
+        // What was never read hasn't been under it either.
+        assert_eq!(b.s.automatic[1].held, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lighting_goes_off_when_asked_again_but_not_by_itself() {
+        let red = "{ lighting = { color = \"#ff0000\" } }";
+        let mut b = bench(
+            "again",
+            &format!(
+                "[[automatic]]\nwhen = \"pinned\"\nstarts = {{ macro = [{red}] }}\n\
+                 [[profiles]]\nname = \"A\"\nkeys = [{{ key = 0, action = {red} }}]"
+            ),
+        );
+        let red = b.s.profile().key(0).unwrap().action.clone().unwrap();
+        let off = b.s.lighting;
+        // A script's, as a key's.
+        assert!(b.s.act(None, &red));
+        let lit = b.s.lighting;
+        assert_ne!(lit, off);
+        assert!(b.s.act(None, &red));
+        assert_eq!(b.s.lighting, off);
+        // A macro's step, whose key is on another page by now.
+        for want in [lit, off] {
+            let steps = Effect::Steps(vec![red.clone()]);
+            b.s.steps_wait = Some(Instant::now() + Duration::from_secs(60));
+            b.s.take_effect(steps).unwrap();
+            b.s.start_keys_over();
+            b.s.steps_wait = None;
+            b.s.run_steps();
+            assert_eq!(b.s.lighting, want);
+        }
+        // Turned further, or by itself: it stays.
+        for _ in 0..2 {
+            b.s.started = Some(Started::Turn(Turned::Dial, true));
+            b.s.act(None, &red);
+            assert_eq!(b.s.lighting, lit);
+        }
+        b.s.started = None;
+        b.s.automatic_from = Instant::now();
+        b.s.tick_automatic();
+        b.s.pinned = true;
+        b.s.tick_automatic();
+        assert_eq!(b.s.lighting, lit);
+        assert!(!b.s.by_itself);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dark_hub_does_things_by_itself_and_stays_dark() {
+        let mut b = bench(
+            "dark",
+            "[[automatic]]\nwhen = \"pinned\"\nstarts = { profile = \"B\" }\n\
+             [[profiles]]\nname = \"A\"\n[[profiles]]\nname = \"B\"\n\
+             [[profiles.keys]]\nkey = 0\ncolor = \"#00ff00\"\naction = { volume = 1 }",
+        );
+        b.s.automatic_from = Instant::now();
+        b.s.tick_automatic();
+        b.s.go_dark("the monitors turned off");
+        let told = b.s.tray_shows();
+        b.s.pinned = true;
+        b.s.tick_automatic();
+        assert_eq!(b.s.profile().name, "B");
+        assert!(b.s.tray_shows() != told, "the tray wouldn't hear of it");
+        let green = |p: Option<image::RgbImage>| {
+            p.is_some_and(|p| p.pixels().any(|p| p[1] > 150 && p[0] < 90))
+        };
+        assert!(!green(b.shown(0)), "it lit up");
+        b.s.wake();
+        assert!(green(b.shown(0)), "it isn't shown");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_change_in_settings_leaves_the_jobs_and_the_last_profile() {
+        let text = "[[profiles]]\nname = \"A\"\n[profiles.knobs.left]\nlabel = \"One\"\n\
+             turn = { volume = 1 }\njobs = [{ label = \"Two\", turn = { scroll = 1 } }, \
+             { label = \"Three\", turn = { mic = 1 } }]\n[[profiles]]\nname = \"B\"";
+        let mut b = bench("jobs-kept", text);
+        let (tell, _told) = std::sync::mpsc::channel();
+        let label = |b: &Bench| {
+            let p = &b.s.cfg.profiles[0];
+            p.knobs[&KnobPos::Left].label.clone().unwrap()
+        };
+        b.s.next_job(Some(KnobPos::Left));
+        b.s.next_job(Some(KnobPos::Left));
+        b.s.switch_profile("B");
+        assert_eq!(label(&b), "Three");
+        let renamed = text.replace("name = \"A\"", "name = \"First\"");
+        std::fs::write(&b.s.config_path, renamed).unwrap();
+        b.s.reload(&tell);
+        assert_eq!(label(&b), "Three");
+        b.s.last_profile().unwrap();
+        assert_eq!(b.s.profile().name, "First");
+        // One more, and it starts over; with other jobs, it does too.
+        b.s.next_job(Some(KnobPos::Left));
+        assert_eq!(label(&b), "One");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_key_goes_on_until_its_let_go() {
+        let mut b = bench(
+            "repeat",
+            "[[profiles]]\nname = \"A\"\n\
+             [[profiles.keys]]\nkey = 0\nrepeat = 30\naction = { stopwatch = \"start\" }\n\
+             [[profiles.keys]]\nkey = 1\nrepeat = 30\naction = { macro = [{ wait = 5000 }, { wait = 5000 }] }",
+        );
+        // Each press starts or pauses it, so how often it acted shows.
+        let mut flips = 0;
+        let mut was = false;
+        b.press(0, true);
+        b.read();
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_millis(900) {
+            b.s.tick_gestures();
+            let on = b.s.stopwatch.since.is_some();
+            flips += i32::from(on != was);
+            was = on;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!((5..=35).contains(&flips), "{flips}");
+        // The computer is locked: that's as good as letting go.
+        b.s.set_locked(true);
+        b.s.set_locked(false);
+        std::thread::sleep(Duration::from_millis(50));
+        b.s.tick_gestures();
+        assert_eq!(b.s.stopwatch.since.is_some(), was);
+        // A macro isn't started again while it runs.
+        b.press(1, true);
+        b.read();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!b.s.steps.is_empty());
+        let one = b.s.steps.len();
+        b.s.tick_gestures();
+        assert_eq!(b.s.steps.len(), one);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn keys_stay_down_as_long_as_the_control_does() {
         let mut b = bench("held", HELD);
         let held = |b: &Bench| b.s.runner.holding();
@@ -5687,6 +6356,116 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
             b.s.run_steps();
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_pc_leaves_the_hub_without_effect() {
+        let mut b = bench("locked", HOLDING_MACRO);
+        b.s.switch_profile("Second");
+        let runs = |b: &Bench| b.s.stopwatch.since.is_some();
+        b.press(0, true);
+        b.read();
+        b.s.set_locked(true);
+        // Let go once it's locked, a key does nothing either.
+        let before = runs(&b);
+        b.press(0, false);
+        b.read();
+        tap(&mut b, 0);
+        assert_eq!(runs(&b), before);
+        assert!(b.s.marks[0].is_some(), "the key says it didn't work");
+        b.s.set_locked(false);
+        tap(&mut b, 0);
+        assert_ne!(runs(&b), before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_last_profile_comes_back() {
+        let mut b = bench(
+            "before",
+            r#"
+            [[profiles]]
+            name = "a"
+            keys = [{ key = 0, action = { last_profile = true } }]
+            [[profiles]]
+            name = "b"
+            keys = [{ key = 0, action = { last_profile = true } }]
+            [[profiles]]
+            name = "c"
+        "#,
+        );
+        tap(&mut b, 0);
+        assert_eq!(b.s.profile().name, "a", "nowhere to go back to");
+        assert!(b.s.marks[0].is_some());
+        b.s.switch_profile("c");
+        b.s.switch_profile("b");
+        for to in ["c", "b", "c"] {
+            b.s.last_profile().unwrap();
+            assert_eq!(b.s.profile().name, to);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_knobs_press_goes_on_to_its_next_job() {
+        let mut b = bench(
+            "jobs",
+            r#"
+            [[profiles]]
+            name = "a"
+            knobs.left = { label = "One", turn = { scroll = 1 }, jobs = [{ label = "Two", turn = { profile = "b" } }] }
+            [[profiles]]
+            name = "b"
+        "#,
+        );
+        let label = |b: &Bench| b.s.profile().knobs[&KnobPos::Left].label.clone().unwrap();
+        let press = b.s.profile().knobs[&KnobPos::Left].press.clone().unwrap();
+        b.s.try_act(&press).unwrap();
+        assert_eq!(label(&b), "Two");
+        // Turning it does what it's on now, and it's still on it when its profile is back.
+        let turn = b.s.profile().knobs[&KnobPos::Left].turn.clone().unwrap();
+        b.s.try_act(&turn.action(true)).unwrap();
+        assert_eq!(b.s.profile().name, "b");
+        b.s.switch_profile("a");
+        assert_eq!(label(&b), "Two");
+        b.s.try_act(&press).unwrap();
+        assert_eq!(label(&b), "One");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_key_for_an_app_brings_it_forward() {
+        let mut b = bench(
+            "raise",
+            r#"
+            [[profiles]]
+            name = "a"
+            keys = [
+              { key = 0, action = { run = "x.exe" }, running = "x", hold = { run = "y.exe" } },
+              { key = 1, action = { run = "x.exe" }, running = "x", start_again = true },
+              { key = 2, action = { run = "x.exe" } },
+              { key = 3, action = { run = ["C:\\x.exe", "a page"] }, running = "x" },
+              { key = 4, action = { run = ["starts.exe", "x"] }, running = "x" },
+            ]
+        "#,
+        );
+        let raises = |b: &mut Bench, key: u8, program: &str| {
+            b.s.acting = Some(Pressable::Key(key));
+            let run = Action::Run(crate::config::RunSpec::Program(program.into()));
+            b.s.app_to_raise(&run).is_some()
+        };
+        assert!(raises(&mut b, 0, "x.exe"));
+        assert!(!raises(&mut b, 0, "y.exe"), "what holding it does");
+        assert!(!raises(&mut b, 1, "x.exe"), "asked to start it again");
+        assert!(!raises(&mut b, 2, "x.exe"), "a program, not an app");
+        let own = |b: &mut Bench, key: u8| {
+            b.s.acting = Some(Pressable::Key(key));
+            let does = b.s.profile().key(key).unwrap().action.clone().unwrap();
+            b.s.app_to_raise(&does).is_some()
+        };
+        assert!(!own(&mut b, 3), "it has a page to open");
+        assert!(own(&mut b, 4), "started by another program");
     }
 
     #[cfg(windows)]

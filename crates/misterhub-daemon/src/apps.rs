@@ -39,6 +39,18 @@ pub fn check(name: &str) -> Result<(), String> {
 }
 
 impl Named {
+    /// Whether `program`, as a config runs it, is this app itself rather than what starts it.
+    pub fn is(&self, program: &str) -> bool {
+        let exe = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        let w = Window {
+            exe: exe.to_owned(),
+            title: String::new(),
+            class: String::new(),
+            pid: 0,
+        };
+        self.owns(&w, |_| None)
+    }
+
     /// Whether `w` is a window of this app. `id` gives the Start menu id of a window's program,
     /// asked for only when nothing else tells.
     pub fn owns(&self, w: &Window, id: impl FnOnce(&Window) -> Option<String>) -> bool {
