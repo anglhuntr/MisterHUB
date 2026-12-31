@@ -22,6 +22,8 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   push to talk, a monitor's input. Keys can also act on a hold or a double press, toggle between
   two states, or ask for a second press first. A key for an app shows when
   it's open, and one that didn't work says so.
+- **Macros:** record one by pressing the keys, type its keys in a row, or build it step by step.
+  A macro can hold a key down while others are pressed, and a second press stops it.
 - **Your own soundboard:** drop your sounds in, listen, name and order them, and it's on the keys.
   With loops, fades, and a device of its own so calls and games hear it. Ready-made ones are in
   the gallery.
@@ -73,21 +75,25 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 |---|---|
 | ![The Rust soundboard on the hub, with the helicopter key's sound settings beside it](docs/screenshots/soundboard.png) | ![The General page: updates, start-up, appearance, language, presses and sounds](docs/screenshots/general.png) |
 
-| Ideas: a set of keys in one click | A menu on the dial |
+| Recording a macro | Ideas: a set of keys in one click |
 |---|---|
-| ![The Ideas dialog, with sets for music, focus time, the PC's readings and lights](docs/screenshots/ideas.png) | ![Settings with the dial selected and a menu on it](docs/screenshots/dial-menu.png) |
+| ![Recording a macro: Ctrl is held while W, S, D, A and W are pressed, with the pauses between](docs/screenshots/record-macro.png) | ![The Ideas dialog, with sets for music, focus time, the PC's readings and lights](docs/screenshots/ideas.png) |
 
-| Four styles for the keys | Lighting, shown on your hub |
+| A menu on the dial | Four styles for the keys |
 |---|---|
-| ![The keypad's settings with the four key styles: soft gradient, solid, glow and classic](docs/screenshots/key-styles.png) | ![The Lighting page: the lit hub beside the effects, colors and brightness](docs/screenshots/lighting.png) |
+| ![Settings with the dial selected and a menu on it](docs/screenshots/dial-menu.png) | ![The keypad's settings with the four key styles: soft gradient, solid, glow and classic](docs/screenshots/key-styles.png) |
 
-| Connections: OBS, Streamlabs, Twitch, Discord and more | The hub on a phone or this screen |
+| Lighting, shown on your hub | Connections: OBS, Streamlabs, Twitch, Discord and more |
 |---|---|
-| ![The Connections page: OBS Studio, Streamlabs Desktop, Twitch, Discord, Claude Code, Home Assistant and MIDI](docs/screenshots/connections.png) | ![The Phone & Screen page, to show the hub in a window or on a phone](docs/screenshots/screens.png) |
+| ![The Lighting page: the lit hub beside the effects, colors and brightness](docs/screenshots/lighting.png) | ![The Connections page: OBS Studio, Streamlabs Desktop, Twitch, Discord, Claude Code, Home Assistant and MIDI](docs/screenshots/connections.png) |
 
-| Plugins, added from their authors' pages | Claude Code sessions on keys |
+| The hub on a phone or this screen | Plugins, added from their authors' pages |
 |---|---|
-| ![The plugin catalog: calendar, clocks, Sonos, OBS, Docker and more](docs/screenshots/plugins.png) | ![Keys for Claude Code sessions: one asks, one works, one is done](docs/screenshots/claude.png) |
+| ![The Phone & Screen page, to show the hub in a window or on a phone](docs/screenshots/screens.png) | ![The plugin catalog: calendar, clocks, Sonos, OBS, Docker and more](docs/screenshots/plugins.png) |
+
+| Claude Code sessions on keys |
+|---|
+| ![Keys for Claude Code sessions: one asks, one works, one is done](docs/screenshots/claude.png) |
 
 ## On your screen and your phone
 

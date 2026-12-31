@@ -561,6 +561,19 @@ impl Attached {
     }
 }
 
+/// A control, and the profile and page it's on.
+type Origin = (String, usize, Pressable);
+
+/// A macro's step still to run.
+struct Step {
+    /// The control whose macro it is, while that's on show: what goes wrong is said there.
+    by: Option<Pressable>,
+    /// The same, wherever it is by now: pressed again, it stops the macro.
+    of: Option<Origin>,
+    /// What to do. `None` ends the macro: the keys it holds down go up.
+    action: Option<Action>,
+}
+
 pub struct Service {
     cfg: Config,
     config_path: PathBuf,
@@ -594,10 +607,11 @@ pub struct Service {
     fader_queue: FaderQueue,
     /// The controls whose press a plugin was told of, and not yet that they were let go.
     told_down: std::collections::HashSet<Place>,
-    /// Macro steps still to run, each with the control whose macro it is, and when the current
-    /// wait ends.
-    steps: VecDeque<(Option<Pressable>, Action)>,
+    /// Macro steps still to run, and when the current wait ends.
+    steps: VecDeque<Step>,
     steps_wait: Option<Instant>,
+    /// Whether the action being run is a macro's step.
+    stepping: bool,
     /// The control whose action is being run, and whether it's held down as that happens.
     acting: Option<Pressable>,
     held_down: bool,
@@ -796,6 +810,7 @@ impl Service {
             told_down: Default::default(),
             steps: VecDeque::new(),
             steps_wait: None,
+            stepping: false,
             acting: None,
             held_down: false,
             asked: HashMap::new(),
@@ -1034,6 +1049,7 @@ impl Service {
             }
         }
         self.let_go();
+        self.runner.let_go_all();
 
         self.api = None;
         self.on_screen.stop();
@@ -1123,6 +1139,8 @@ impl Service {
         crate::guard::tell("dark");
         self.start_keys_over();
         self.steps.clear();
+        self.steps_wait = None;
+        self.runner.let_go(Pressable::Macro);
         self.fader_queue = FaderQueue::default();
         self.let_go_of_plugins();
         for a in &mut self.mods {
@@ -1200,10 +1218,10 @@ impl Service {
     }
 
     /// Whatever is held down on the hub counts as let go: nothing more comes of it, and the keys
-    /// it held down go up.
+    /// it held down go up. A macro runs on to its end, and keeps what it holds until then.
     fn let_go(&mut self) {
         self.gestures.reset();
-        self.runner.let_go_all();
+        self.runner.let_go_controls();
     }
 
     /// The keys do something else from now on: what was pressed, asked or marked on them is
@@ -1215,8 +1233,8 @@ impl Service {
         self.allowing = Default::default();
         self.marks = [None; 15];
         self.asked.clear();
-        for (by, _) in &mut self.steps {
-            *by = None;
+        for s in &mut self.steps {
+            s.by = None;
         }
     }
 
@@ -2437,7 +2455,9 @@ impl Service {
                     Pressable::Key(k) => Place::Key(k),
                     Pressable::Dial => Place::Dial,
                     Pressable::Knob(pos) => Place::Knob(pos),
-                    Pressable::Sound => return Err("that isn't on the hub".into()),
+                    Pressable::Sound | Pressable::Macro => {
+                        return Err("that isn't on the hub".into());
+                    }
                 };
                 if how == How::Press && self.has_plugin(place) {
                     let mut redraw = self.deck.press(place, true);
@@ -2455,6 +2475,7 @@ impl Service {
                         Pressable::Key(k) => format!("key:{k}"),
                         Pressable::Dial => "dial".to_owned(),
                         Pressable::Sound => "sound".to_owned(),
+                        Pressable::Macro => "macro".to_owned(),
                         Pressable::Knob(pos) => {
                             format!("knob:{}", format!("{pos:?}").to_lowercase())
                         }
@@ -3451,6 +3472,11 @@ impl Service {
                     None
                 }
                 Input::Fader(..) => None,
+                // Pressed again while its macro runs, it stops that and does nothing else.
+                Input::Press(c) if self.stop_macro(c) => {
+                    log!("macro stopped");
+                    self.gestures.press(c, now, Binding::default())
+                }
                 Input::Press(c) => {
                     let b = Binding::of(&self.cfg.profiles[self.active], c);
                     by = Some(c);
@@ -3483,20 +3509,55 @@ impl Service {
         }
     }
 
-    /// Run macro steps until one has to wait.
+    /// Run macro steps until one has to wait. A macro's steps are never mixed with another's, so
+    /// what's held down for one is let go before the next.
     fn run_steps(&mut self) {
-        loop {
+        const AT_ONCE: Duration = Duration::from_millis(100);
+        let since = Instant::now();
+        // The press that stops a long one has to be noticed, so the hub gets its turn, too.
+        while since.elapsed() < AT_ONCE {
             if let Some(until) = self.steps_wait {
                 if Instant::now() < until {
                     return;
                 }
                 self.steps_wait = None;
             }
-            let Some((by, step)) = self.steps.pop_front() else {
+            let Some(Step { by, action, .. }) = self.steps.pop_front() else {
                 return;
             };
+            let Some(step) = action else {
+                self.runner.let_go(Pressable::Macro);
+                continue;
+            };
+            self.stepping = true;
             self.act(by, &step);
+            self.stepping = false;
         }
+    }
+
+    /// Where `c` is now, to know it by later: a key is another one on another page or profile.
+    fn origin(&self, c: Pressable) -> Origin {
+        let p = self.profile();
+        let page = if let Pressable::Key(_) = c { p.page } else { 0 };
+        (p.name.clone(), page, c)
+    }
+
+    /// Stop the macro that `c` started and that still runs, or waits for its turn. Whether there
+    /// was one.
+    fn stop_macro(&mut self, c: Pressable) -> bool {
+        if self.steps.is_empty() {
+            return false;
+        }
+        let of = Some(self.origin(c));
+        // The first step is of the one that runs.
+        let running = self.steps.front().is_some_and(|s| s.of == of);
+        let before = self.steps.len();
+        self.steps.retain(|s| s.of != of);
+        if running {
+            self.steps_wait = None;
+            self.runner.let_go(Pressable::Macro);
+        }
+        self.steps.len() < before
     }
 
     /// Do `action`, which `by` asked for. What goes wrong is said there.
@@ -3708,6 +3769,16 @@ impl Service {
         if let Action::Confirm(key) = action {
             return self.confirm(*key);
         }
+        if let (Action::HoldKeys(combo), true) = (action, self.stepping) {
+            let held = self.runner.hold_for_macro(combo);
+            if held.is_err() {
+                // The steps after count on it: without Ctrl down, W is only a W.
+                while self.steps.front().is_some_and(|s| s.action.is_some()) {
+                    self.steps.pop_front();
+                }
+            }
+            return held;
+        }
         if let (Action::HoldKeys(combo), true, Some(by)) = (action, self.held_down, self.acting) {
             return self.runner.hold(by, combo);
         }
@@ -3761,7 +3832,13 @@ impl Service {
             }
             Effect::Steps(steps) => {
                 let by = self.acting;
-                self.steps.extend(steps.into_iter().map(|s| (by, s)));
+                let of = by.map(|c| self.origin(c));
+                let steps = steps.into_iter().map(Some).chain([None]);
+                self.steps.extend(steps.map(|action| Step {
+                    by,
+                    of: of.clone(),
+                    action,
+                }));
                 self.run_steps();
             }
             Effect::Wait(ms) => {
@@ -5364,6 +5441,151 @@ mod tests {
             b.read();
             b.s.switch_profile("First");
         }
+    }
+
+    #[cfg(windows)]
+    const HOLDING_MACRO: &str = r##"
+        [[profiles]]
+        name = "First"
+        [[profiles.keys]]
+        key = 0
+        action = { macro = [{ hold_keys = "f23" }, { wait = 300 }, { hold_keys = "f24" }, { game_keys = "f22" }, { wait = 300 }] }
+        [[profiles.keys]]
+        key = 1
+        action = { macro = [{ hold_keys = "f23" }, { let_go = "all" }, { wait = 300 }, { hold_keys = "f24" }] }
+        [[profiles.keys]]
+        key = 2
+        action = { macro = [{ wait = 300 }, { stopwatch = "start" }] }
+        [[profiles]]
+        name = "Second"
+    "##;
+
+    /// Press key `k` and let it go.
+    #[cfg(windows)]
+    fn tap(b: &mut Bench, k: usize) {
+        b.press(k, true);
+        b.press(k, false);
+        b.read();
+    }
+
+    /// Run macro steps as the service does until `done`.
+    #[cfg(windows)]
+    fn until(b: &mut Bench, done: impl Fn(&Bench) -> bool) {
+        let since = Instant::now();
+        while !done(b) {
+            assert!(since.elapsed().as_secs() < 10, "it never came");
+            std::thread::sleep(Duration::from_millis(5));
+            b.s.run_steps();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_press_stops_a_macro() {
+        let mut b = bench("stops", HOLDING_MACRO);
+        // What it holds goes up, and nothing starts over, not even once the key is up.
+        tap(&mut b, 0);
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        tap(&mut b, 0);
+        assert!(b.s.steps.is_empty() && b.s.steps_wait.is_none());
+        assert!(b.s.runner.holding().is_empty());
+        // The press after that starts it again.
+        tap(&mut b, 0);
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        // One that waits for its turn is taken out, and the one that runs goes on.
+        tap(&mut b, 2);
+        tap(&mut b, 2);
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        assert!(b.s.steps.iter().all(|s| s.by == Some(Pressable::Key(0))));
+        // Stopping the one that runs lets the next begin.
+        tap(&mut b, 2);
+        tap(&mut b, 0);
+        assert!(b.s.runner.holding().is_empty());
+        until(&mut b, |b| b.s.steps.is_empty());
+        assert!(b.s.stopwatch.since.is_some());
+        // The same key of another profile is another one; back on its own, it stops it.
+        tap(&mut b, 0);
+        b.s.switch_profile("Second");
+        tap(&mut b, 0);
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        b.s.switch_profile("First");
+        tap(&mut b, 0);
+        assert!(b.s.steps.is_empty() && b.s.runner.holding().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_long_macro_without_waits_can_be_stopped() {
+        let mut b = bench(
+            "long",
+            &format!(
+                "[[profiles]]\nname = \"a\"\n[[profiles.keys]]\nkey = 0\naction = {{ macro = [{}] }}",
+                vec![r#"{ game_keys = "f22" }"#; 40].join(", ")
+            ),
+        );
+        tap(&mut b, 0);
+        assert!(b.s.steps.len() > 30, "{}", b.s.steps.len());
+        tap(&mut b, 0);
+        assert!(b.s.steps.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_macro_holds_keys_for_the_steps_after() {
+        let mut b = bench("holds", HOLDING_MACRO);
+        let held = |b: &Bench| b.s.runner.held_by(Pressable::Macro).to_vec();
+        const F23: u16 = 0x86;
+        const F24: u16 = 0x87;
+        // They're the macro's, not the key's: letting go of that, or another profile, changes
+        // nothing, as the rest of the macro runs too.
+        tap(&mut b, 0);
+        assert_eq!(b.s.runner.holding(), [Pressable::Macro]);
+        assert_eq!(held(&b), [F23]);
+        b.s.switch_profile("Second");
+        assert_eq!(held(&b), [F23]);
+        // One more is held along with the first, and pressing others leaves both.
+        until(&mut b, |b| b.s.steps.len() == 1);
+        assert_eq!(held(&b), [F23, F24]);
+        // They go up at the end.
+        until(&mut b, |b| b.s.steps.is_empty());
+        assert!(b.s.runner.holding().is_empty());
+
+        // Or sooner, where a step says so.
+        b.s.switch_profile("First");
+        tap(&mut b, 1);
+        assert!(held(&b).is_empty() && !b.s.steps.is_empty());
+        until(&mut b, |b| b.s.steps.is_empty());
+        assert!(held(&b).is_empty());
+
+        // A macro pressed meanwhile waits its turn, and has nothing held for it.
+        tap(&mut b, 0);
+        tap(&mut b, 2);
+        until(&mut b, |b| held(b).is_empty());
+        assert!(!b.s.steps.is_empty());
+        until(&mut b, |b| b.s.steps.is_empty());
+        assert!(b.s.stopwatch.since.is_some());
+
+        // Nothing stays down when the rest of a macro is dropped.
+        tap(&mut b, 0);
+        assert_eq!(held(&b), [F23]);
+        b.s.go_dark("test");
+        assert!(held(&b).is_empty() && b.s.steps.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_macro_that_cant_hold_its_keys_stops_there() {
+        // No keyboard layout has this one, so it can't be pressed.
+        let text = HOLDING_MACRO.replace(
+            r#"{ hold_keys = "f23" }, { wait"#,
+            r#"{ hold_keys = "☃" }, { wait"#,
+        );
+        let mut b = bench("cant-hold", &text);
+        b.press(0, true);
+        b.read();
+        assert!(b.s.steps.is_empty() && b.s.steps_wait.is_none());
+        assert!(b.s.runner.holding().is_empty());
+        assert!(b.s.trouble.is_some());
     }
 
     #[cfg(windows)]

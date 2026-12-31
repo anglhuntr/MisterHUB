@@ -419,6 +419,8 @@ const S = {
   turnMode: {},            // panel choice "same"/"split" per control, before it has actions
   lightScope: 'all', lightModule: 'all',
   recording: null,
+  /** The macro recorder, while it listens. */
+  macroRec: null,
   live: null,              // the latest readings, from the settings window (null until read)
   turned: {},              // how far 'dial', 'knob:left'… were turned since the window opened, in degrees
   held: new Set(),         // keys held down on the hub now
@@ -1188,8 +1190,9 @@ function pluginStepEditor(pa, set) {
       : 'This action’s plugin isn’t installed, so it does nothing.', !known),
   ];
 }
-/** Inside a macro: no nested macros, nothing that lasts as long as the press, and a pause. */
-const STEP_ACTIONS = [...ACTIONS.filter(([t]) => !['macro', 'by_app', 'hold_keys'].includes(t)), ['wait', 'Wait']];
+/** Inside a macro: no nested macros, a pause, and letting go of the keys a step holds down. */
+const STEP_ONLY = [['wait', 'Wait'], ['let_go', 'Let go of the keys']];
+const STEP_ACTIONS = [...ACTIONS.filter(([t]) => !['macro', 'by_app'].includes(t)), ...STEP_ONLY];
 /** For one app's action inside a 'Depends on the app'. */
 const INNER_ACTIONS = ACTIONS.filter(([t]) => t !== 'by_app');
 const MACRO_STEPS = 100;
@@ -1624,6 +1627,7 @@ function describeAction(a) {
   if (a.seek !== undefined) return `Seek ${a.seek > 0 ? '+' : ''}${a.seek} s`;
   if (a.timer !== undefined) return a.timer === 'stop' ? 'Stop the timer' : `Timer ${a.timer} min`;
   if (a.wait !== undefined) return `Wait ${a.wait} ms`;
+  if (a.let_go) return 'Let go of the keys';
   if (a.twitch !== undefined) {
     const v = a.twitch;
     const kind = twitchKind(v);
@@ -3283,7 +3287,7 @@ function loadOpenApps() {
 
 function actionType(a) {
   if (!a || typeof a !== 'object') return '';
-  return [...ACTIONS, ['wait']].find(([t]) => t && a[t] !== undefined)?.[0] ?? '';
+  return [...ACTIONS, ...STEP_ONLY].find(([t]) => t && a[t] !== undefined)?.[0] ?? '';
 }
 
 function defaultAction(t) {
@@ -3316,6 +3320,7 @@ function defaultAction(t) {
     case 'brightness': return { brightness: 10 };
     case 'hub_brightness': return { hub_brightness: 10 };
     case 'wait': return { wait: 200 };
+    case 'let_go': return { let_go: 'all' };
     case 'obs': return { obs: 'record' };
     case 'streamlabs': return { streamlabs: 'record' };
     case 'twitch': return { twitch: 'clip' };
@@ -3361,7 +3366,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
   if (t === 'keys' || t === 'game_keys' || t === 'hold_keys') {
     const problem = h('div', { class: 'hint bad' }, a[t] ? comboProblem(a[t]) : '');
     const input = h('input', {
-      type: 'text', class: 'mono', value: a[t], placeholder: { keys: 'ctrl+shift+m', game_keys: 'shift+f5', hold_keys: 'f13' }[t], spellcheck: 'false',
+      type: 'text', class: 'mono', value: a[t], placeholder: { keys: 'ctrl+shift+m', game_keys: 'shift+f5', hold_keys: step ? 'ctrl' : 'f13' }[t], spellcheck: 'false',
       'aria-label': { keys: 'Shortcut', game_keys: 'Game hotkey', hold_keys: 'Keys to hold' }[t],
       oninput: (e) => { problem.textContent = e.target.value ? tr(comboProblem(e.target.value) || '') : ''; set({ [t]: e.target.value.trim() }, false, tag); },
     });
@@ -3376,7 +3381,8 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       }, c)))));
     if (t === 'game_keys') kids.push(hint('Pressed the way games read the keyboard, by each key’s place, and held a moment. Use it when a game ignores a keyboard shortcut.'));
     if (t === 'hold_keys') {
-      kids.push(hint(turning ? 'A turn has no moment of letting go, so the keys are only pressed.'
+      kids.push(hint(step ? 'Down while the next steps run. The keys go up at the end, or at a step that lets go of them.'
+        : turning ? 'A turn has no moment of letting go, so the keys are only pressed.'
         : 'Down for as long as you hold the control, for push to talk and games. Set the same keys in the app. One nothing else uses, such as f13, is best.'));
     }
   } else if (t === 'app_keys') {
@@ -3865,6 +3871,8 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
         type: 'number', min: 0, max: WAIT_MAX_MS, step: 50, value: a.wait, 'aria-label': 'Wait',
         oninput: (e) => { const n = Math.round(Number(e.target.value)); if (!Number.isNaN(n)) set({ wait: Math.max(0, Math.min(WAIT_MAX_MS, n)) }, false, tag); },
       })), h('span', { class: 'hint', style: { marginTop: 0, minWidth: '54px' } }, 'ms'))));
+  } else if (t === 'let_go') {
+    kids.push(hint('Lets go of every key the steps before hold down.'));
   } else if (t === 'plugin') {
     kids.push(pluginStepEditor(a.plugin, set));
   } else if (t === 'macro') {
@@ -3944,6 +3952,14 @@ function macroEditor({ get, set, tag }) {
   const store = (list, structural, t) => set(list.length ? { macro: list } : undefined, structural, t);
   const move = (j, by) => { const l = steps(); const [s] = l.splice(j, 1); l.splice(j + by, 0, s); store(l, true); };
   const list = steps();
+  /** Add the steps `make` gives after those there are, but for ones not filled in yet. */
+  const add = async (make) => {
+    const made = await make(steps().some((s) => s.game_keys !== undefined));
+    if (!made) return;
+    const all = [...steps().filter((s) => s.keys !== ''), ...made];
+    store(all.slice(0, MACRO_STEPS), true);
+    if (all.length > MACRO_STEPS) toast(`A macro has up to ${MACRO_STEPS} steps, so the last ones were left out.`);
+  };
   return h('div', { class: 'steps' },
     list.map((s, j) => h('div', { class: 'step-row' },
       h('div', { class: 'step-n' }, `${j + 1}`),
@@ -3960,10 +3976,223 @@ function macroEditor({ get, set, tag }) {
         h('button', { class: 'icon-btn', title: 'Move up', 'aria-label': `Move step ${j + 1} up`, disabled: j === 0, onclick: () => move(j, -1) }, '↑'),
         h('button', { class: 'icon-btn', title: 'Move down', 'aria-label': `Move step ${j + 1} down`, disabled: j === list.length - 1, onclick: () => move(j, 1) }, '↓'),
         h('button', { class: 'icon-btn', title: 'Remove', 'aria-label': `Remove step ${j + 1}`, onclick: () => { const l = steps(); l.splice(j, 1); store(l, true); } }, icon('x'))))),
-    h('div', { class: 'row' },
+    h('div', { class: 'row wrap' },
       h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => store([...steps(), { keys: '' }], true) }, 'Add step'),
-      h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => store([...steps(), { wait: 200 }], true) }, 'Add a wait')),
-    hint('The steps run one after another. A wait pauses before the next step.'));
+      h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => store([...steps(), { wait: 200 }], true) }, 'Add a wait'),
+      h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => add(recordSteps) }, 'Record…'),
+      h('button', { class: 'btn small', disabled: list.length >= MACRO_STEPS, onclick: () => add(keysInARow) }, 'Keys in a row…')),
+    hint('The steps run one after another. A wait pauses before the next step. Press the key again while they run to stop them.'));
+}
+
+/* ------------------------------------------------------------------ recording a macro */
+
+const MODIFIERS = ['ctrl', 'shift', 'alt', 'win'];
+/** A key held this long is held on purpose, not just pressed. */
+const HELD_MS = 500;
+/** The keys, each once, with Ctrl, Shift, Alt and Windows first, as people write them. */
+function inOrder(keys) {
+  const all = [...new Set(keys)];
+  return [...MODIFIERS.filter((m) => all.includes(m)), ...all.filter((k) => !MODIFIERS.includes(k))].join('+');
+}
+
+/** Keys going down and up (`[key, down, at]`, in milliseconds) as the steps of a macro. Keys held
+ * for one other make a shortcut; one held for several, or for long, is held by a step of its own.
+ * `game` presses them as game hotkeys; without `pauses`, only how long a key was held counts.
+ * MisterHUB's import from MasterHUB does the same (`as_steps` in mhz.rs), and
+ * tests/settings/recorded.json checks both. */
+function stepsFrom(events, { game = false, pauses = true } = {}) {
+  const end = events.at(-1)?.[2] ?? 0;
+  const pressed = [];
+  events.forEach(([key, down, at], n) => {
+    const open = pressed.find((p) => p.key === key && p.up === Infinity);
+    if (open && !down) { open.up = n; open.until = at; }
+    else if (!open && down) pressed.push({ key, down: n, at, up: Infinity, until: end });
+  });
+  // Letters overlap when they're typed fast, so with them only what's let go before they are
+  // counts as pressed while they're held.
+  const covers = (p, q) => p.down < q.down && q.down < p.up && (MODIFIERS.includes(p.key) || q.up < p.up);
+  for (const p of pressed) p.own = !pressed.some((q) => covers(p, q));
+  for (const p of pressed) p.held = p.own ? p.until - p.at >= HELD_MS : pressed.filter((q) => q.own && covers(p, q)).length > 1;
+
+  const out = [];
+  let holding = [];
+  /** When the last step was over. */
+  let since = null;
+  /** How much of `out` is worth keeping: not what only lets go or waits at the end. */
+  let kept = 0;
+  const wait = (at) => {
+    const ms = Math.floor((Math.max(0, at - (since ?? at)) + 5) / 10) * 10;
+    if (ms >= 20) out.push({ wait: Math.min(ms, WAIT_MAX_MS) });
+  };
+  const hold = (keys) => {
+    const last = out.at(-1);
+    if (last?.hold_keys) out[out.length - 1] = { hold_keys: inOrder([...last.hold_keys.split('+'), ...keys]) };
+    else out.push({ hold_keys: inOrder(keys) });
+  };
+  events.forEach((_, n) => {
+    const p = pressed.find((q) => q.down === n);
+    if (p) {
+      if (!p.own && !p.held) return;
+      if (pauses) wait(p.at);
+      const keys = [...(p.own ? pressed.filter((q) => covers(q, p) && !holding.includes(q.key)).map((q) => q.key) : []), p.key];
+      if (p.held) {
+        hold(keys);
+        holding.push(...keys);
+        since = p.at + 50;
+      } else {
+        out.push({ [game ? 'game_keys' : 'keys']: inOrder(keys) });
+        since = p.at + (game ? 70 : 0);
+        kept = out.length;
+      }
+      return;
+    }
+    const gone = pressed.find((q) => q.up === n && q.held);
+    if (!gone) return;
+    if (pauses || gone.own) wait(gone.until);
+    if (gone.own) kept = out.length;
+    // All of them go up, so those still down are held again.
+    while (out.length > kept && out.at(-1).hold_keys) out.pop();
+    if (out.length && !out.at(-1).let_go) out.push({ let_go: 'all' });
+    holding = holding.filter((k) => pressed.some((q) => q.key === k && q.down < n && q.up > n && q.held));
+    if (holding.length) hold(holding);
+    since = gone.until;
+  });
+  // Held to the very end.
+  const last = pressed.findLast((q) => q.up === Infinity && q.own && q.held);
+  if (last) { wait(last.until); kept = out.length; }
+  return out.slice(0, kept);
+}
+
+/** The key of `e` in a recording: a number on the number pad is a key of its own there. */
+function recordedKey(e) {
+  const mod = { Control: 'ctrl', Shift: 'shift', Alt: 'alt', AltGraph: 'alt', Meta: 'win', OS: 'win' }[e.key];
+  return mod || (/^Numpad\d$/.test(e.code) && /^\d$/.test(e.key) ? `num${e.key}` : keyName(e));
+}
+
+/** `list` in words, as a dialog shows it before it's added. */
+function stepsShown(list) {
+  return h('ol', { class: 'steps-shown' }, list.map((s) => h('li', { class: s.wait === undefined ? '' : 'wait' }, describeAction(s))));
+}
+
+/** A dialog that makes steps: `body(show)` is what it's made of, and `show(steps, why)` says what
+ * there is by now, or what's wrong. Gives the steps, or null. */
+async function makeSteps(title, body) {
+  let made = [];
+  const shown = h('div', { class: 'steps-made' });
+  const show = (list, why = null) => {
+    made = why ? [] : list;
+    shown.replaceChildren(why ? hint(why, true) : list.length ? stepsShown(list) : hint('The steps show here.'));
+    const add = $('#modal .btn.primary');
+    if (add) add.disabled = !made.length;
+  };
+  const asked = modal({
+    title, wide: true,
+    body: () => h('div', { class: 'steps-maker' }, body(show), shown),
+    buttons: [{ label: 'Cancel', value: false }, { label: 'Add the steps', value: true, kind: 'primary' }],
+  });
+  show(made);
+  $('#modal input')?.focus();
+  return (await asked) ? made : null;
+}
+
+const FOR_A_GAME = 'For a game, keys are pressed by their place on the keyboard, as game hotkeys are. Many online games don’t allow macros: check the rules first.';
+
+/** Record keys as they're pressed. It hears them in this window only, while the dialog says so. */
+async function recordSteps(game) {
+  const how = { game, pauses: true };
+  let events = [];
+  let from = 0;
+  let show;
+  const box = h('div', { class: 'rec-box', role: 'status' });
+  const go = h('button', { class: 'btn' });
+  const goSays = (text) => go.replaceChildren(...h('button', null, text).childNodes);
+  const options = h('div');
+  const redraw = () => show(stepsFrom(events, how));
+  const drawOptions = () => keepFocus(options, () => options.replaceChildren(
+    toggle('Keep my pauses', how.pauses, (on) => { how.pauses = on; drawOptions(); redraw(); }),
+    toggle('For a game', how.game, (on) => { how.game = on; drawOptions(); redraw(); }),
+    hint(FOR_A_GAME)));
+  const stop = () => {
+    if (S.macroRec !== rec) return;
+    S.macroRec = null;
+    window.removeEventListener('blur', stop);
+    box.classList.remove('on');
+    const any = stepsFrom(events, how).length > 0;
+    box.replaceChildren(h('strong', null, any ? 'Recorded' : 'Nothing recorded'),
+      h('span', null, any ? 'You can change each step once it’s added.' : 'Press Record, then the keys.'));
+    goSays(any ? 'Record again' : 'Record');
+    redraw();
+    // Not a button Space or Enter would press by mistake if it was still being typed.
+    if (dialog) go.focus();
+  };
+  const rec = {
+    stop,
+    key(e) {
+      const down = e.type === 'keydown';
+      if (down && e.key === 'Escape' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) { stop(); return; }
+      const key = recordedKey(e);
+      if (!key || e.repeat) return;
+      const now = Math.round(e.timeStamp);
+      if (!events.length) from = now;
+      const add = (k, isDown) => events.push([k, isDown, now - from]);
+      // One held since before it began, or let go where it wasn't heard.
+      for (const [m, on] of [['ctrl', e.ctrlKey], ['shift', e.shiftKey], ['alt', e.altKey], ['win', e.metaKey]]) {
+        const had = events.findLast(([k]) => k === m)?.[1] ?? false;
+        if (m !== key && on !== had) add(m, on);
+      }
+      add(key, down);
+      redraw();
+    },
+  };
+  const start = () => {
+    events = [];
+    S.macroRec = rec;
+    window.addEventListener('blur', stop);
+    box.classList.add('on');
+    box.replaceChildren(h('strong', null, 'Recording'), h('span', null, 'Press the keys as you would for real. Esc stops.'));
+    goSays('Stop');
+    redraw();
+  };
+  go.onclick = () => (S.macroRec === rec ? stop() : start());
+  const made = makeSteps('Record steps', (tell) => {
+    show = tell;
+    return [h('div', { class: 'rec-row' }, box, go), options];
+  });
+  drawOptions();
+  start();
+  const list = await made;
+  S.macroRec = null;
+  window.removeEventListener('blur', stop);
+  return list;
+}
+
+/** Steps for keys typed as a list, as a code or a combination is written down. */
+function keysInARow(game) {
+  const how = { keys: '', hold: '', pause: 0, game };
+  return makeSteps('Keys in a row', (show) => {
+    const redraw = () => {
+      const keys = how.keys.split(/[\s,]+/).filter(Boolean);
+      const hold = how.hold.trim();
+      const wrong = [...keys, ...(hold ? [hold] : [])].map(comboProblem).find(Boolean);
+      const wait = how.pause ? [{ wait: how.pause }] : [];
+      const list = keys.flatMap((k, i) => [...(i || hold ? wait : []), { [how.game ? 'game_keys' : 'keys']: k }]);
+      show(!keys.length ? [] : hold ? [{ hold_keys: hold }, ...list, { let_go: 'all' }] : list, wrong || null);
+    };
+    const options = h('div');
+    const drawOptions = () => keepFocus(options, () => options.replaceChildren(
+      toggle('For a game', how.game, (on) => { how.game = on; drawOptions(); redraw(); }),
+      hint(FOR_A_GAME)));
+    const field = (label, attrs, set) => h('div', { class: 'field' }, h('label', null, label),
+      h('input', { 'aria-label': label, spellcheck: 'false', ...attrs, oninput: (e) => { set(e.target.value); redraw(); } }));
+    drawOptions();
+    return [
+      field('Keys, with spaces between them', { type: 'text', class: 'mono', placeholder: 'w s d a w' }, (v) => { how.keys = v; }),
+      h('div', { class: 'row' },
+        h('div', { class: 'grow' }, field('Hold down meanwhile (optional)', { type: 'text', class: 'mono', placeholder: 'ctrl' }, (v) => { how.hold = v; })),
+        h('div', { class: 'grow' }, field('Pause between them, in milliseconds', { type: 'number', min: 0, max: WAIT_MAX_MS, step: 10, value: 0 }, (v) => { how.pause = Math.max(0, Math.min(WAIT_MAX_MS, Math.round(Number(v)) || 0)); }))),
+      options,
+    ];
+  });
 }
 
 function isSplit(turn) { return !!turn && (turn.clockwise !== undefined || turn.anticlockwise !== undefined); }
@@ -7303,6 +7532,15 @@ function stopRecording(combo = null) {
 
 // A drag is over by the next press, also one whose key went away with its page.
 document.addEventListener('pointerdown', () => { S.drag = null; }, true);
+
+for (const type of ['keydown', 'keyup', 'keypress']) {
+  window.addEventListener(type, (e) => {
+    if (!S.macroRec) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (type !== 'keypress') S.macroRec.key(e);
+  }, true);
+}
 
 window.addEventListener('keydown', (e) => {
   if (S.recording) {

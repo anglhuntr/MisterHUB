@@ -544,7 +544,13 @@ impl Converter<'_> {
                         steps.push(json!({ "wait": 280 }));
                     }
                     match a.get("macro").and_then(Json::as_array) {
-                        Some(inner) => steps.extend(inner.iter().cloned()),
+                        Some(inner) => {
+                            steps.extend(inner.iter().cloned());
+                            // What it holds goes up where it ended.
+                            if inner.iter().any(|s| s.get("hold_keys").is_some()) {
+                                steps.push(json!({ "let_go": "all" }));
+                            }
+                        }
                         None => steps.push(a),
                     }
                 }
@@ -1032,53 +1038,189 @@ fn nut_key(code: u64) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// A recorded macro (presses, releases and pauses) as ours: each chord of keys held together
-/// becomes one shortcut, with the pauses between.
+/// A recorded macro (presses, releases and pauses) as ours.
 fn recorded(steps: &Json) -> Option<Json> {
-    let mut out = Vec::new();
-    let mut held: Vec<String> = Vec::new();
-    let mut fresh = false;
+    let mut events = Vec::new();
+    let mut at = 0;
     for s in steps.as_array()? {
-        let Some(key) = s["code"]
+        let key = s["code"]
             .as_u64()
             .and_then(nut_key)
             .or_else(|| s["name"].as_str().and_then(key_name))
-        else {
-            continue;
-        };
-        match s["action"].as_str() {
-            Some("Press") => {
-                if !held.contains(&key) {
-                    held.push(key);
-                }
-                fresh = true;
-            }
-            Some("Release") => {
-                if fresh && let Some(a) = shortcut(held.clone()) {
-                    out.push(a);
-                }
-                fresh = false;
-                held.retain(|k| *k != key);
-            }
-            _ => {}
+            .filter(|k| parse_combo(k).is_ok());
+        if let (Some(key), Some(what @ ("Press" | "Release"))) = (key, s["action"].as_str()) {
+            events.push((key, what == "Press", at));
         }
         // MasterHUB waits this long (in milliseconds) after the step.
-        if let Some(ms) = s["seconds"].as_u64().filter(|ms| *ms > 0) {
-            out.push(json!({ "wait": ms.min(u64::from(WAIT_MAX_MS)) }));
-        }
+        at += s["seconds"].as_u64().unwrap_or(0).min(WAIT_MAX_MS.into());
     }
-    if fresh && let Some(a) = shortcut(held) {
-        out.push(a);
-    }
-    while out.last().is_some_and(|a| a.get("wait").is_some()) {
-        out.pop();
-    }
+    let mut out = as_steps(&events, false, true);
     out.truncate(MACRO_STEPS);
     match out.len() {
         0 => None,
         1 => out.pop(),
         _ => Some(json!({ "macro": out })),
     }
+}
+
+/// A key held this long is held on purpose, not just pressed.
+const HELD_MS: u64 = 500;
+
+/// A key pressed while recording: when, as the number of the event and in milliseconds.
+struct Pressed<'a> {
+    key: &'a str,
+    down: usize,
+    at: u64,
+    up: usize,
+    until: u64,
+}
+
+impl Pressed<'_> {
+    fn modifier(&self) -> bool {
+        MODIFIERS.contains(&self.key)
+    }
+
+    /// Whether `other` counts as pressed with this one held down. Letters overlap when they're
+    /// typed fast, so for them it's only what is let go before they are.
+    fn covers(&self, other: &Self) -> bool {
+        self.down < other.down && other.down < self.up && (self.modifier() || other.up < self.up)
+    }
+}
+
+const MODIFIERS: [&str; 4] = ["ctrl", "shift", "alt", "win"];
+
+/// Keys going down (`true`) and up at a time in milliseconds, as the steps of a macro. Keys held
+/// for one other make a shortcut; one held for several, or for long, is held by a step of its
+/// own. `game` presses them as game hotkeys; without `pauses`, only how long a key was held
+/// counts. Settings' recorder does the same (`stepsFrom` in app.js), and
+/// tests/settings/recorded.json checks both.
+fn as_steps(events: &[(String, bool, u64)], game: bool, pauses: bool) -> Vec<Json> {
+    let end = events.last().map_or(0, |e| e.2);
+    let mut pressed: Vec<Pressed> = Vec::new();
+    for (n, (key, down, at)) in events.iter().enumerate() {
+        let open = pressed
+            .iter_mut()
+            .find(|p| p.key == key && p.up == usize::MAX);
+        match (open, down) {
+            (Some(p), false) => (p.up, p.until) = (n, *at),
+            (None, true) => pressed.push(Pressed {
+                key,
+                down: n,
+                at: *at,
+                up: usize::MAX,
+                until: end,
+            }),
+            _ => {}
+        }
+    }
+    let covers = |p: &Pressed, q: &Pressed| p.covers(q);
+    // Those pressed for themselves, not to go with another.
+    let own = |p: &Pressed| !pressed.iter().any(|q| covers(p, q));
+    let held = |p: &Pressed| {
+        if own(p) {
+            p.until - p.at >= HELD_MS
+        } else {
+            pressed.iter().filter(|q| covers(p, q) && own(q)).count() > 1
+        }
+    };
+
+    let mut out: Vec<Json> = Vec::new();
+    let mut holding: Vec<&str> = Vec::new();
+    // When the last step was over.
+    let mut since: Option<u64> = None;
+    let wait = |out: &mut Vec<Json>, since: Option<u64>, at: u64| {
+        let ms = (at.saturating_sub(since.unwrap_or(at)) + 5) / 10 * 10;
+        if ms >= 20 {
+            out.push(json!({ "wait": ms.min(WAIT_MAX_MS.into()) }));
+        }
+    };
+    let hold = |out: &mut Vec<Json>, keys: &str| {
+        if let Some(last) = out.last_mut().filter(|s| s.get("hold_keys").is_some()) {
+            *last = json!({ "hold_keys": in_order(&format!("{}+{keys}", last["hold_keys"].as_str().unwrap_or(""))) });
+        } else {
+            out.push(json!({ "hold_keys": in_order(keys) }));
+        }
+    };
+    // How much of `out` is worth keeping: not what only lets go or waits at the end.
+    let mut kept = 0;
+    for n in 0..events.len() {
+        if let Some(p) = pressed.iter().find(|p| p.down == n) {
+            let (own, held) = (own(p), held(p));
+            if !own && !held {
+                continue;
+            }
+            if pauses {
+                wait(&mut out, since, p.at);
+            }
+            let mut keys: Vec<&str> = Vec::new();
+            if own {
+                let with = pressed.iter().filter(|q| covers(q, p));
+                keys.extend(with.map(|q| q.key).filter(|k| !holding.contains(k)));
+            }
+            keys.push(p.key);
+            let keys = keys.join("+");
+            if held {
+                hold(&mut out, &keys);
+                holding.extend(
+                    keys.split('+')
+                        .filter_map(|k| pressed.iter().map(|q| q.key).find(|q| *q == k)),
+                );
+                since = Some(p.at + 50);
+            } else {
+                let kind = if game { "game_keys" } else { "keys" };
+                out.push(json!({ kind: in_order(&keys) }));
+                since = Some(p.at + if game { 70 } else { 0 });
+                kept = out.len();
+            }
+        } else if let Some(p) = pressed.iter().find(|p| p.up == n && held(p)) {
+            let own = own(p);
+            if pauses || own {
+                wait(&mut out, since, p.until);
+            }
+            if own {
+                kept = out.len();
+            }
+            // All of them go up, so those still down are held again.
+            while out.len() > kept && out.last().is_some_and(|s| s.get("hold_keys").is_some()) {
+                out.pop();
+            }
+            if out.last().is_some_and(|s| s.get("let_go").is_none()) {
+                out.push(json!({ "let_go": "all" }));
+            }
+            let still = |k: &&str| {
+                pressed
+                    .iter()
+                    .any(|q| q.key == *k && q.down < n && q.up > n && held(q))
+            };
+            holding.retain(still);
+            if !holding.is_empty() {
+                hold(&mut out, &holding.join("+"));
+            }
+            since = Some(p.until);
+        }
+    }
+    // Held to the very end.
+    if let Some(p) = pressed
+        .iter()
+        .rfind(|p| p.up == usize::MAX && own(p) && held(p))
+    {
+        wait(&mut out, since, p.until);
+        kept = out.len();
+    }
+    out.truncate(kept);
+    out
+}
+
+/// The keys of `combo`, each once, with Ctrl, Shift, Alt and Windows first, as people write them.
+fn in_order(combo: &str) -> String {
+    let mut keys: Vec<&str> = Vec::new();
+    for k in combo.split('+') {
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    keys.sort_by_key(|k| MODIFIERS.iter().position(|m| m == k).unwrap_or(4));
+    keys.join("+")
 }
 
 #[cfg(test)]
@@ -1131,6 +1273,81 @@ mod tests {
             recorded(&steps),
             Some(json!({ "macro": [{ "keys": "ctrl+c" }, { "wait": 150 }, { "keys": "enter" }] }))
         );
+    }
+
+    #[test]
+    fn what_was_held_while_recording_is_held_again() {
+        let step = |what: &str, code: u64| json!({ "action": what, "code": code, "seconds": 100 });
+        let (ctrl, w, s) = (4, 67, 63);
+        let steps = json!([
+            step("Press", ctrl),
+            step("Press", w),
+            step("Release", w),
+            step("Press", s),
+            step("Release", s),
+            step("Release", ctrl),
+        ]);
+        assert_eq!(
+            recorded(&steps),
+            Some(json!({ "macro": [
+                { "hold_keys": "ctrl" }, { "wait": 50 }, { "keys": "w" }, { "wait": 200 }, { "keys": "s" }
+            ] }))
+        );
+    }
+
+    #[test]
+    fn a_macro_among_several_actions_lets_go_where_it_ended() {
+        let step = |what: &str, code: u64| json!({ "action": what, "code": code });
+        let held = json!([
+            step("Press", 4),
+            step("Press", 67),
+            step("Release", 67),
+            step("Press", 63),
+            step("Release", 63),
+            step("Release", 4),
+        ]);
+        let k = json!({ "actionList": [
+            { "action": "hot-key", "hotKeySettingMode": "macro", "hotkeyMacro": { "keys": held } },
+            { "action": "text", "content": "hi" },
+        ] });
+        let mut c = Converter {
+            config_dir: Path::new("."),
+            switches: &[],
+            names: &mut HashSet::new(),
+            notes: Vec::new(),
+            images: None,
+            base: String::new(),
+        };
+        assert_eq!(
+            c.action(&k, "multi-tasking", "key 1"),
+            Some(json!({ "macro": [
+                { "hold_keys": "ctrl" }, { "keys": "w" }, { "keys": "s" }, { "let_go": "all" },
+                { "wait": 280 }, { "text": "hi" }
+            ] }))
+        );
+    }
+
+    /// The same as Settings' recorder makes of them (tests/settings/run.js).
+    #[test]
+    fn recordings_become_the_steps_settings_makes() {
+        let cases: Json = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/settings/recorded.json"
+        )))
+        .unwrap();
+        for c in cases.as_array().unwrap() {
+            let events: Vec<(String, bool, u64)> = c["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let key = e[0].as_str().unwrap().to_owned();
+                    (key, e[1] == 1, e[2].as_u64().unwrap())
+                })
+                .collect();
+            let got = as_steps(&events, c["game"] == true, c["pauses"] != false);
+            assert_eq!(json!(got), c["steps"], "{}", c["what"]);
+        }
     }
 
     #[test]

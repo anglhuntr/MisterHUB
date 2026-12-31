@@ -1,0 +1,23 @@
+[
+  { "what": "a shortcut", "events": [["ctrl", 1, 0], ["c", 1, 80], ["c", 0, 160], ["ctrl", 0, 200]],
+    "steps": [{ "keys": "ctrl+c" }] },
+  { "what": "a shortcut let go in the wrong order, then another key", "events": [["shift", 1, 0], ["ctrl", 1, 30], ["s", 1, 80], ["ctrl", 0, 120], ["shift", 0, 130], ["s", 0, 160], ["enter", 1, 380], ["enter", 0, 440]],
+    "steps": [{ "keys": "ctrl+shift+s" }, { "wait": 300 }, { "keys": "enter" }] },
+  { "what": "a key held for several", "game": true, "events": [["ctrl", 1, 0], ["w", 1, 250], ["w", 0, 320], ["s", 1, 400], ["s", 0, 470], ["d", 1, 480], ["d", 0, 560], ["ctrl", 0, 700]],
+    "steps": [{ "hold_keys": "ctrl" }, { "wait": 200 }, { "game_keys": "w" }, { "wait": 80 }, { "game_keys": "s" }, { "game_keys": "d" }] },
+  { "what": "the same, then one more once it's let go", "events": [["ctrl", 1, 0], ["w", 1, 50], ["w", 0, 90], ["s", 1, 150], ["s", 0, 190], ["ctrl", 0, 250], ["x", 1, 450], ["x", 0, 500]],
+    "steps": [{ "hold_keys": "ctrl" }, { "keys": "w" }, { "wait": 100 }, { "keys": "s" }, { "wait": 100 }, { "let_go": "all" }, { "wait": 200 }, { "keys": "x" }] },
+  { "what": "fast typing, where keys overlap", "pauses": false, "events": [["h", 1, 0], ["e", 1, 60], ["h", 0, 90], ["y", 1, 120], ["e", 0, 130], ["y", 0, 190]],
+    "steps": [{ "keys": "h" }, { "keys": "e" }, { "keys": "y" }] },
+  { "what": "one key held long", "game": true, "pauses": false, "events": [["w", 1, 0], ["w", 1, 500], ["w", 1, 530], ["w", 0, 2050]],
+    "steps": [{ "hold_keys": "w" }, { "wait": 2000 }] },
+  { "what": "one key held long with another down", "events": [["shift", 1, 0], ["w", 1, 100], ["w", 0, 1150], ["shift", 0, 1200], ["e", 1, 1250], ["e", 0, 1300]],
+    "steps": [{ "hold_keys": "shift+w" }, { "wait": 1000 }, { "let_go": "all" }, { "wait": 100 }, { "keys": "e" }] },
+  { "what": "one of two let go", "pauses": false, "events": [["ctrl", 1, 0], ["shift", 1, 10], ["a", 1, 20], ["a", 0, 30], ["b", 1, 40], ["b", 0, 50], ["shift", 0, 60], ["c", 1, 70], ["c", 0, 80], ["ctrl", 0, 90]],
+    "steps": [{ "hold_keys": "ctrl+shift" }, { "keys": "a" }, { "keys": "b" }, { "let_go": "all" }, { "hold_keys": "ctrl" }, { "keys": "c" }] },
+  { "what": "a key held by a game while another is pressed", "events": [["w", 1, 0], ["space", 1, 200], ["space", 0, 260], ["w", 0, 400]],
+    "steps": [{ "keys": "w+space" }] },
+  { "what": "a modifier alone, and one never let go", "events": [["alt", 1, 0], ["alt", 0, 60], ["f", 1, 60]],
+    "steps": [{ "keys": "alt" }, { "wait": 60 }, { "keys": "f" }] },
+  { "what": "let go of what wasn't pressed", "events": [["enter", 0, 0]], "steps": [] }
+]
