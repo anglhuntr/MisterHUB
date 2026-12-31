@@ -401,6 +401,9 @@ impl Runner {
         let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
         #[cfg(windows)]
         let keys = codes(&keys)?;
+        // Before they go down, so there's no moment at which they'd be left that way.
+        #[cfg(windows)]
+        crate::guard::holds(self.down().chain(&keys));
         let mut down = Vec::new();
         let mut result = Ok(());
         for k in keys {
@@ -424,6 +427,9 @@ impl Runner {
 
     /// Let go of the keys `by` holds down, if it does.
     pub fn let_go(&mut self, by: Control) {
+        if !self.is_holding(by) {
+            return;
+        }
         while let Some(i) = self.held.iter().position(|(c, _)| *c == by) {
             let (_, keys) = self.held.swap_remove(i);
             for &k in keys.iter().rev() {
@@ -436,6 +442,15 @@ impl Runner {
                 }
             }
         }
+        #[cfg(windows)]
+        crate::guard::holds(self.down());
+    }
+
+    /// Every key that's down now, also those that wouldn't go up.
+    #[cfg(windows)]
+    fn down(&self) -> impl Iterator<Item = &Held> {
+        let held = self.held.iter().flat_map(|(_, keys)| keys);
+        held.chain(&self.stuck)
     }
 
     fn up(&mut self, k: Held) -> bool {
@@ -458,6 +473,8 @@ impl Runner {
                 self.stuck.push(k);
             }
         }
+        #[cfg(windows)]
+        crate::guard::holds(self.down());
     }
 
     fn is_held(&self, k: Held) -> bool {
@@ -738,7 +755,7 @@ fn codes(keys: &[Key]) -> anyhow::Result<Vec<u16>> {
 
 /// Press key `vk`, or let it go, by its scan code: its place on the keyboard.
 #[cfg(windows)]
-fn send_scan(vk: u16, up: bool) -> anyhow::Result<()> {
+pub fn send_scan(vk: u16, up: bool) -> anyhow::Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
         KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, SendInput,
@@ -907,7 +924,10 @@ pub fn parse_combo(combo: &str) -> Result<Vec<Key>, String> {
                     format!("key {part:?} in {combo:?} isn't on this system's keyboards")
                 })?
             }
-            single if single.chars().count() == 1 => Key::Unicode(single.chars().next().unwrap()),
+            // Not the likes of ^A and ^[: those press Ctrl or Esc under another name.
+            single if single.chars().count() == 1 && !single.contains(char::is_control) => {
+                Key::Unicode(single.chars().next().unwrap())
+            }
             _ => {
                 return Err(format!(
                     "key {part:?} in {combo:?} is not a key name I know"
@@ -1047,6 +1067,9 @@ mod tests {
 
     #[test]
     fn combos() {
+        for hidden in ["ctrl+\u{1b}", "\u{1}", "a+\u{7f}"] {
+            assert!(parse_combo(hidden).is_err(), "{hidden:?}");
+        }
         assert_eq!(
             parse_combo("Ctrl+Shift+M").unwrap(),
             vec![Key::Control, Key::Shift, Key::Unicode('m')]

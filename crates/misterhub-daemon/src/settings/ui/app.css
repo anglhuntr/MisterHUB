@@ -347,14 +347,25 @@ body.sheet .panel { display: block; padding: 0 28px 32px; }
 .modal > .gallery { flex-grow: 1; }
 .gallery { display: flex; flex-direction: column; gap: 12px; min-height: 0; flex-shrink: 1; overflow: hidden; margin-bottom: 14px; }
 .gallery-list { overflow-y: auto; min-height: 0; padding-right: 4px; }
+.gallery-head { display: flex; align-items: center; gap: 12px; }
+.gallery-head .lib-find { flex: 1; min-width: 0; }
+.gallery-body { display: flex; gap: 20px; flex: 1; min-height: 0; }
+.gallery-body .gallery-list { flex: 1; min-width: 0; }
+.gallery-side { flex: none; width: 204px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.gallery-side button { flex: none; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+.gallery-side button:hover { color: var(--text); }
+.gallery-side button.on { color: var(--text); background: var(--card-2); font-weight: 600; }
+.gallery-side .n { margin-left: auto; color: var(--text-3); font-weight: 500; font-variant-numeric: tabular-nums; }
+/* Two lines each, so the cards line up; the rest is in what opens. */
+.gallery-body .gallery-card p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .gallery-group { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; font-size: 14px; font-weight: 650; color: var(--text-2); }
 .gallery-group:first-child { margin-top: 0; }
 .gallery-group .n { font-weight: 500; color: var(--text-3); }
 .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
 .gallery-card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 10px; background: var(--card-2); border: 1px solid transparent; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
 .gallery-card:hover { border-color: var(--hover-line); }
-.gallery-card p { margin: 0; color: var(--text-2); font-size: 13.5px; }
-.gallery-card p.hint { margin-top: auto; color: var(--text-3); }
+.modal .gallery-card p { margin: 0; color: var(--text-2); font-size: 13.5px; }
+.modal .gallery-card p.hint { margin-top: auto; color: var(--text-3); }
 .modal.wide:has(.gallery-review) { width: min(760px, calc(100vw - 40px)); }
 .gallery-review { overflow-y: auto; min-height: 0; margin-bottom: 14px; }
 .gallery-top { display: grid; grid-template-columns: 260px 1fr; gap: 16px; align-items: start; }
@@ -784,7 +795,7 @@ input.invalid { border-color: var(--bad); }
 .light-head .seg { width: 230px; }
 .light-to { display: flex; flex-direction: column; gap: 8px; }
 /* A profile's name is as long as someone made it; the line under the choices has it in full. */
-.light-to .seg button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.light-to .seg button { flex: 1 1 auto; min-width: 0; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; }
 .light-title { overflow-wrap: anywhere; }
 .light-foot { margin-bottom: 24px; }
 .effects { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
@@ -1055,7 +1066,7 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
   .switch i::after { background: ButtonText; }
   .switch[aria-checked=true] i { background: Highlight; forced-color-adjust: none; }
   .switch[aria-checked=true] i::after { background: HighlightText; }
-  .seg button.on, .sheet-tabs button.on, .side-tabs button.on, .page-tabs button.on, .lib-edit.on, .icon-choice.on {
+  .seg button.on, .gallery-side button.on, .sheet-tabs button.on, .side-tabs button.on, .page-tabs button.on, .lib-edit.on, .icon-choice.on {
     background: Highlight; color: HighlightText; forced-color-adjust: none;
   }
   .sw.on, .effects button.on, .style-tile.on { outline: 3px solid Highlight; outline-offset: 2px; }

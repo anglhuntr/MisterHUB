@@ -71,9 +71,9 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 |---|---|
 | ![The profile gallery in Settings: shooters and other games, each with its logo and what its keys do](docs/screenshots/gallery.png) | ![Making a soundboard: its keys on the left, its sounds on the right, each with an icon, a name and a button to listen](docs/screenshots/make-soundboard.png) |
 
-| A soundboard on the hub | Settings, with Check for updates on top |
+| A soundboard on the hub | General settings |
 |---|---|
-| ![The Rust soundboard on the hub, with the helicopter key's sound settings beside it](docs/screenshots/soundboard.png) | ![The General page: updates, start-up, appearance, language, presses and sounds](docs/screenshots/general.png) |
+| ![The Rust soundboard on the hub, with the helicopter key's sound settings beside it](docs/screenshots/soundboard.png) | ![The General page: start-up, appearance, language, presses and sounds](docs/screenshots/general.png) |
 
 | Recording a macro | Ideas: a set of keys in one click |
 |---|---|

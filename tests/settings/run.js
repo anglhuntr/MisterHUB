@@ -559,13 +559,19 @@ const TESTS = {
     });
   },
 
-  async 'Check for updates is on top of General and on About, and says what it found'(page) {
+  async 'Check for updates is on About alone, and says what it found'(page) {
     await page.open();
     await page.run(async () => {
       const button = (text) => [...document.querySelectorAll('#panel button')].find((b) => b.textContent === text);
       const said = () => document.querySelector('#panel [role="status"]').textContent;
       select({ t: 'general' });
-      same(document.querySelector('#panel .section h3').textContent, 'Updates', 'the first section');
+      same(!!button('Check for Updates'), false, 'not on General');
+      select({ t: 'about' });
+      const daily = () => [...document.querySelectorAll('#panel [role="switch"]')].find((x) => /once a day/i.test(x.textContent));
+      daily().click();
+      same(S.doc.update_check, false, 'the daily check goes off there');
+      daily().click();
+      same('update_check' in S.doc, false, 'and on');
       same(said(), '', 'nothing before it’s asked');
       button('Check for Updates').click();
       await until(() => said().includes('is the newest version'), 'the newest version');
@@ -574,7 +580,6 @@ const TESTS = {
       await until(() => said().includes('GitHub answered 503'), 'what went wrong');
       window.__offline = false;
       window.__newer = { version: '99.0.0' };
-      select({ t: 'about' });
       button('Check for Updates').click();
       await until(() => said().includes('MisterHUB 99.0.0 is out'), 'the new one');
       same([!!button('Update Now'), !!button('What’s New'), !!button('Check for Updates')], [true, true, true], 'the buttons');
@@ -968,6 +973,61 @@ const TESTS = {
       window.dispatchEvent(new Event('blur'));
       same([S.macroRec, button('Add the steps', '#modal').disabled], [null, true], 'stopped, with nothing to add');
       button('Cancel', '#modal').click();
+    });
+  },
+
+  async 'keys are recorded by what they type on this keyboard'(page) {
+    await page.open();
+    await page.run(async () => {
+      const key = (key, code, more = {}) => new KeyboardEvent('keydown', { key, code, ...more });
+      const name = (...a) => keyName(key(...a));
+      // As told by the key itself.
+      same([name('z', 'KeyW'), name('Z', 'KeyW', { shiftKey: true }), name('m', 'Semicolon'), name('ü', 'BracketLeft')], ['z', 'z', 'm', 'ü'], 'plain');
+      same([name('&', 'Digit1'), name('+', 'BracketRight'), name('<', 'IntlBackslash')], ['&', 'plus', '<'], 'signs');
+      // Where Shift or Ctrl changes what's told, by the keyboard's own map.
+      keyboardMap = new Map([['KeyW', 'z'], ['Digit1', '&'], ['KeyQ', 'q'], ['KeyC', 'с']]);
+      same([name('1', 'Digit1', { shiftKey: true }), name('\x1a', 'KeyW', { ctrlKey: true })], ['&', 'z'], 'with others down');
+      // Turkish has an I with a dot and one without, each on a key of its own.
+      keyboardMap.set('KeyI', 'ı').set('Quote', 'i');
+      same([name('ı', 'KeyI'), name('I', 'KeyI', { shiftKey: true }), name('I', 'KeyI'), name('İ', 'Quote', { shiftKey: true })], ['ı', 'ı', 'ı', 'i'], 'Turkish');
+      // A letter that isn't Latin goes by the one that is on the key too.
+      same(name('с', 'KeyC', { keyCode: 67 }), 'c', 'Cyrillic');
+      keyboardMap = null;
+      same([name('!', 'Digit1', { shiftKey: true }), name('w', 'KeyW', { ctrlKey: true, keyCode: 90 }), name('w', 'KeyW', { ctrlKey: true })], ['1', 'z', 'w'], 'without a map');
+      same([name('Enter', 'Enter'), name('5', 'Numpad5'), name('F5', 'F5'), name('ArrowUp', 'ArrowUp'), name(' ', 'Space')], ['enter', '5', 'f5', 'up', 'space'], 'the others');
+
+      // AltGr is Ctrl and Alt together, held for as long as it is.
+      commit(() => putKey(P(), 9, { key: 9, action: { macro: [{ keys: '' }] } }));
+      select({ t: 'key', i: 9 });
+      const button = (text, inside = '#panel') => [...document.querySelectorAll(`${inside} button`)].find((b) => b.textContent.toLowerCase() === text.toLowerCase());
+      const press = (type, key, code, more = {}) => document.activeElement.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true, ...more }));
+      const shown = () => [...document.querySelectorAll('.steps-shown li:not(.wait)')].map((x) => x.textContent);
+      button('Record…').click();
+      await until(() => S.macroRec, 'the recorder');
+      if (/Windows/.test(navigator.userAgent)) {
+        press('keydown', 'Control', 'ControlLeft', { ctrlKey: true });
+        press('keydown', 'AltGraph', 'AltRight', { modifierAltGraph: true });
+        press('keydown', '@', 'KeyQ', { modifierAltGraph: true });
+        press('keyup', '@', 'KeyQ', { modifierAltGraph: true });
+        press('keyup', 'AltGraph', 'AltRight');
+        same(shown(), ['ctrl+alt+q'], 'AltGr');
+      }
+      // A key goes up by the name it went down with.
+      press('keydown', 'Escape', 'Escape');
+      button('Record again', '#modal').click();
+      press('keydown', '&', 'Digit1');
+      press('keydown', 'Shift', 'ShiftLeft', { shiftKey: true });
+      press('keyup', '1', 'Digit1', { shiftKey: true });
+      press('keyup', 'Shift', 'ShiftLeft');
+      same(shown(), ['&', 'shift'], 'one key');
+      // Esc held down stops it, and only that.
+      press('keydown', 'Escape', 'Escape');
+      press('keydown', 'Escape', 'Escape', { repeat: true });
+      press('keydown', 'Escape', 'Escape', { repeat: true });
+      same([S.macroRec, $('#modal').hidden, shown().length], [null, false, 2], 'still there');
+      press('keyup', 'Escape', 'Escape');
+      press('keydown', 'Escape', 'Escape');
+      await until(() => $('#modal').hidden, 'pressed again, it closes');
     });
   },
 
@@ -1931,6 +1991,48 @@ Object.assign(TESTS, {
     if (bad.length) throw new Error(bad.slice(0, 10).join('\n'));
   },
 
+  async 'the gallery opens on what is installed here, with its groups beside it'(page) {
+    await page.open();
+    await page.run(async () => {
+      const call = MH.call;
+      const one = (title, group, kind = 'app', more = {}) => ({ id: title, title, about: `What ${title} does`, group, kind, apps: [], ...more });
+      S.apps = [{ id: 'x', name: 'Zed', program: 'zed' }, { id: 'steam', name: 'Doom™', program: null }];
+      S.doc.profiles[0].name = 'Officer';
+      MH.call = async (c, a) => (c === 'galleryList' ? [one('Slack', 'Calls'), one('Chat', 'Calls', 'app', { logo: 'https://x/y.png', apps: ['chat', 'zed: Chat'] }), one('Word 10', 'Office'), one('Word 2', 'Office', 'app', { tested: true }), one('Zed', 'Office', 'app', { apps: ['zed'] }), one('Doom', 'Shooters', 'game', { about: 'Opens the office' }), one('Officer', 'Shooters', 'game', { name: 'Officer' })] : call(c, a));
+      const names = () => [...document.querySelectorAll('#modal .gallery-card strong')].map((x) => x.textContent);
+      const side = () => [...document.querySelectorAll('#modal .gallery-side button')].map((b) => b.textContent);
+      const on = () => document.querySelector('#modal .gallery-side .on').firstChild.textContent;
+      const press = (text) => [...document.querySelectorAll('#modal .gallery-side button')].find((b) => b.firstChild.textContent.toLowerCase() === text).click();
+      const find = (text) => { const s = document.querySelector('#modal input[type=search]'); s.value = text; s.dispatchEvent(new Event('input')); };
+      browseGallery('app');
+      await until(() => names().length, 'the gallery');
+      same([on().toLowerCase(), names()], ['suggested', ['Zed', 'Slack']], 'what’s installed, then what needs no app');
+      same(side().map((x) => x.toLowerCase()), ['suggested2', 'all5', 'calls2', 'office3'], 'the groups of apps');
+      press('office');
+      same([names(), document.querySelectorAll('#modal .gallery-group').length], [['Word 2', 'Word 10', 'Zed'], 1], 'one group, sorted');
+      same([...document.querySelectorAll('#modal .gallery-card .badge')].map((x) => x.closest('.gallery-card').querySelector('strong').textContent), ['Word 2'], 'the one that was tried');
+      find('slack');
+      same([names(), !!document.querySelector('#modal .gallery-side .on')], [['Slack'], false], 'a search looks in every group');
+      find('office');
+      const heads = () => [...document.querySelectorAll('#modal .gallery-group')].map((x) => x.textContent.toLowerCase());
+      same([heads(), names()], [['apps3', 'games2'], ['Word 2', 'Word 10', 'Zed', 'Officer', 'Doom']], 'both halves, names first');
+      same(side().map((x) => x.toLowerCase()), ['suggested2', 'all5', 'calls2', 'office3'], 'the counts stay');
+      find('10 word');
+      same(names(), ['Word 10'], 'words in any order');
+      find('nothing like it');
+      same(document.querySelector('#modal .lib-none').textContent, 'No profile has that name.', 'none');
+      find('');
+      same(on().toLowerCase(), 'office', 'and gives the group back');
+      find('slack');
+      press('office');
+      same([names().length, document.querySelector('#modal input[type=search]').value], [3, ''], 'a group ends the search');
+      document.querySelectorAll('#modal .gallery-tabs button')[1].click();
+      same([on().toLowerCase(), names()], ['suggested', ['Doom', 'Officer']], 'a launcher’s game is known by its name');
+      same([...document.querySelectorAll('#modal .badge')].map((x) => x.textContent), ['Added'], 'the one that’s here already');
+      same([profileApp({ apps: ['zed: Chat'], icon: 'mic' }), profileApp({ apps: ['zed: Chat'] })?.name], [null, 'Zed'], 'a shared program stands only for a profile without an icon');
+    });
+  },
+
   async 'cancelling a gallery profile goes back to the gallery, as it was left'(page) {
     await page.open();
     await page.run(async () => {
@@ -2080,6 +2182,25 @@ Object.assign(TESTS, {
       const b = document.querySelector('#banner').textContent;
       same(/is out|Update Now|What’s New|The base|Don’t warn/i.test(b), false, `no English left: ${b}`);
     });
+  },
+
+  async 'the parts to light fit in every language'(page) {
+    await page.size(980, 640);
+    try {
+      for (const lang of ['en', ...LANGUAGES]) {
+        await page.open(`lang=${lang}`);
+        await page.run(`async () => {
+          await until(() => (T.lang || 'en') === '${lang}', '${lang}');
+          select({ t: 'lighting' });
+          await settle();
+          const parts = [...document.querySelectorAll('.light-to .seg:last-of-type button')];
+          same(parts.length > 3, true, 'the parts');
+          same(parts.filter((b) => b.scrollWidth > b.clientWidth).map((b) => b.textContent), [], 'cut off in ${lang}');
+        }`);
+      }
+    } finally {
+      await page.size(1240, 800);
+    }
   },
 
   async 'no English is left in the names of keys, their labels and the lights'(page) {
