@@ -13,6 +13,7 @@ mod bundle;
 mod catalog;
 pub mod claude;
 pub(crate) mod doc;
+mod dropped;
 mod gallery;
 pub(crate) mod live;
 pub(crate) mod page;
@@ -395,6 +396,16 @@ impl State {
             "pickProgram" => Ok(self.pick_program(window)),
             "pickSound" => Ok(self.pick(window, "Choose a sound", crate::sound::TYPES)),
             "pickSoundFolder" => Ok(self.pick_folder(window, "Choose a folder of sounds")),
+            "pickSounds" => Ok(self.pick_sounds(window)),
+            "soundsInFolder" => self.sounds_in_folder(window),
+            "hearSound" => {
+                dropped::hear(&self.config_dir(), args["file"].as_str().map(Path::new));
+                Ok(Json::Null)
+            }
+            "heard" => Ok(dropped::heard(
+                &self.config_dir(),
+                Path::new(args["file"].as_str().unwrap_or("")),
+            )),
             "importProfiles" => self.import_profiles(window, args),
             "importDone" => self.import_done(args),
             "showOnHub" => Ok(json!(live::request(
@@ -537,6 +548,27 @@ impl State {
                 let id = text("id");
                 Box::new(move || gallery::get(&id))
             }
+            "gallerySounds" => {
+                let id = text("id");
+                Box::new(move || gallery::get_sounds(&id, &dir))
+            }
+            "keepFile" => {
+                let (name, data) = (text("name"), text("data"));
+                Box::new(move || dropped::keep(&dir, &name, &data))
+            }
+            "forgetFiles" => {
+                let files: Vec<PathBuf> =
+                    serde_json::from_value(args["files"].clone()).unwrap_or_default();
+                Box::new(move || {
+                    dropped::forget(&dir, &files);
+                    Ok(Json::Null)
+                })
+            }
+            "galleryLogo" => {
+                let id = text("id");
+                let folder = crate::dirs::local().map(|d| d.join("logos"));
+                Box::new(move || gallery::logo(&id, folder.as_deref()))
+            }
             // A Mac lists them for the thread that asked first, so there the window's own asks.
             "devices" if !cfg!(target_os = "macos") => Box::new(|| Ok(devices())),
             "importMasterHubApp" => {
@@ -657,6 +689,37 @@ impl State {
             .set_parent(window)
             .pick_folder()
             .map_or(Json::Null, |p| Json::String(p.display().to_string()))
+    }
+
+    /// Have any number of sounds picked, for a soundboard. Those in the config's folder go by
+    /// their place in it, so that folder can move.
+    fn pick_sounds(&self, window: &Window) -> Json {
+        let dir = self.config_dir();
+        let picked = rfd::FileDialog::new()
+            .set_title("Choose sounds")
+            .add_filter("Sounds", crate::sound::TYPES)
+            .set_parent(window)
+            .pick_files();
+        json!(picked.map(|files| {
+            (files.iter())
+                .map(|p| p.strip_prefix(&dir).unwrap_or(p).display().to_string())
+                .collect::<Vec<_>>()
+        }))
+    }
+
+    /// Have a folder of sounds picked, for a soundboard: its name, and the sounds in it. Those in
+    /// the config's folder go by their place in it, so that folder can move.
+    fn sounds_in_folder(&self, window: &Window) -> anyhow::Result<Json> {
+        let folder = self.pick_folder(window, "Choose a folder of sounds");
+        let Some(at) = folder.as_str().map(Path::new) else {
+            return Ok(Json::Null);
+        };
+        let dir = self.config_dir();
+        let files: Vec<String> = crate::sound::sounds_in(at)?
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap_or(p).display().to_string())
+            .collect();
+        Ok(json!({ "name": at.file_name().map(|n| n.to_string_lossy()), "files": files }))
     }
 
     fn pick(&self, window: &Window, title: &str, exts: &[&str]) -> Json {

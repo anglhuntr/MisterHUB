@@ -59,7 +59,26 @@ struct Entry {
     source: Option<String>,
     #[serde(default)]
     license: Option<String>,
+    /// The sounds its keys play, which come with it.
+    #[serde(default)]
+    sounds: Vec<SoundFile>,
+    /// Where the app's or game's own icon is, at whoever publishes it ([`good_logo`]).
+    #[serde(default)]
+    logo: Option<String>,
 }
+
+/// A sound that comes with a gallery profile: `sounds/<profile's id>/<name>` in the gallery, and
+/// in the config's folder once it's added.
+#[derive(Debug, Clone, Deserialize)]
+struct SoundFile {
+    name: String,
+    size: usize,
+    sha256: String,
+}
+
+/// How big one sound may be, and how many come with a profile.
+const MAX_SOUND: usize = 1 << 20;
+const MAX_SOUNDS: usize = 24;
 
 static CACHE: Mutex<Option<(Instant, Index)>> = Mutex::new(None);
 
@@ -108,9 +127,163 @@ fn index() -> anyhow::Result<Index> {
                 e.id
             );
         }
+        if e.sounds.len() > MAX_SOUNDS
+            || (e.sounds.iter()).any(|s| !good_sound(&s.name) || s.size > MAX_SOUND)
+        {
+            bail!(
+                "the gallery's index lists sounds it shouldn't, for {:?}",
+                e.id
+            );
+        }
     }
     *cache = Some((Instant::now(), idx.clone()));
     Ok(idx)
+}
+
+/// A sound's name in the gallery: plain, and one of the two kinds it takes.
+fn good_sound(name: &str) -> bool {
+    name.strip_suffix(".wav")
+        .or_else(|| name.strip_suffix(".mp3"))
+        .is_some_and(good_id)
+}
+
+/// Whether `bytes` are the kind of sound `name` says: nothing else gets in under that name.
+fn is_sound(name: &str, bytes: &[u8]) -> bool {
+    if name.ends_with(".wav") {
+        bytes.len() > 44 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE"
+    } else {
+        // A tag, or an MPEG frame's first bits.
+        bytes.starts_with(b"ID3")
+            || matches!(bytes, [0xFF, b, ..] if b & 0xE0 == 0xE0 && b & 0x06 != 0)
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn sound(e: &Entry, s: &SoundFile) -> anyhow::Result<Vec<u8>> {
+    let bytes = fetch(&format!("sounds/{}/{}", e.id, s.name), MAX_SOUND)?;
+    if bytes.len() != s.size || !hex(&bytes).eq_ignore_ascii_case(s.sha256.trim()) {
+        bail!(
+            "{} isn't what the gallery's index says it is (it may be changing right now): try again in a minute",
+            s.name
+        );
+    }
+    if !is_sound(&s.name, &bytes) {
+        bail!("{} isn't a sound", s.name);
+    }
+    Ok(bytes)
+}
+
+/// Get the sounds that come with profile `id` into the config's folder, `dir`. All of them are
+/// checked before the first is written, and one that's there already stays as it is: it may have
+/// been changed for another.
+pub fn get_sounds(id: &str, dir: &Path) -> anyhow::Result<Json> {
+    let idx = index()?;
+    let e = idx
+        .profiles
+        .iter()
+        .find(|e| e.id == id)
+        .with_context(|| format!("the gallery has no profile {id:?}"))?;
+    let to = dir.join("sounds").join(&e.id);
+    let missing: Vec<_> = e
+        .sounds
+        .iter()
+        .filter(|s| !to.join(&s.name).exists())
+        .map(|s| Ok((s, sound(e, s)?)))
+        .collect::<anyhow::Result<_>>()?;
+    if !missing.is_empty() {
+        std::fs::create_dir_all(&to).with_context(|| format!("making {}", to.display()))?;
+    }
+    for (s, bytes) in &missing {
+        let part = to.join(format!("{}.part", s.name));
+        std::fs::write(&part, bytes)
+            .and_then(|()| std::fs::rename(&part, to.join(&s.name)))
+            .with_context(|| format!("saving {}", s.name))?;
+    }
+    Ok(json!(missing.len()))
+}
+
+/// Where logos may come from: the stores that show an app or game with it, GitHub, for
+/// open-source apps, and Wikimedia. The gallery itself holds none, only where each one is.
+const LOGO_HOSTS: [&str; 7] = [
+    "https://shared.akamai.steamstatic.com/community_assets/images/apps/",
+    "https://store-images.s-microsoft.com/image/",
+    "https://images-eds-ssl.xboxlive.com/image?",
+    "https://is1-ssl.mzstatic.com/image/thumb/",
+    "https://thumb.wikimedia.org/wikipedia/commons/",
+    "https://upload.wikimedia.org/wikipedia/commons/",
+    "https://raw.githubusercontent.com/",
+];
+const MAX_LOGO: usize = 2 << 20;
+
+fn good_logo(url: &str) -> bool {
+    url.len() <= 400
+        && !url.contains("/..")
+        && (url.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-._~:/?&=%".contains(&b))
+        && LOGO_HOSTS.iter().any(|h| url.starts_with(h))
+}
+
+/// The kind of picture `bytes` are, by how they begin: only the kinds logos come in.
+fn picture(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [0, 0, 1, 0, ..] => Some("image/x-icon"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// The logo of what profile `id` is for, as a `data:` URL, or null when it has none. It's kept
+/// in `folder`, so its store is asked only once.
+pub fn logo(id: &str, folder: Option<&Path>) -> anyhow::Result<Json> {
+    let idx = index()?;
+    let Some(url) = (idx.profiles.iter().find(|e| e.id == id))
+        .and_then(|e| e.logo.as_deref())
+        .filter(|u| good_logo(u))
+    else {
+        return Ok(Json::Null);
+    };
+    let kept = folder.map(|f| f.join(hex(url.as_bytes())));
+    let shown = |bytes: &[u8]| {
+        picture(bytes)
+            .map(|kind| json!(format!("data:{kind};base64,{}", crate::obs::base64(bytes))))
+    };
+    if let Some(j) = (kept.as_ref())
+        .and_then(|k| std::fs::read(k).ok())
+        .and_then(|b| shown(&b))
+    {
+        return Ok(j);
+    }
+    let bytes = crate::http::get_bytes(url, TIMEOUT, MAX_LOGO)?;
+    let j = shown(&bytes).context("that isn't a picture")?;
+    // Not kept, it's only asked for again next time.
+    if let (Some(k), Some(f)) = (kept, folder) {
+        let part = k.with_extension(format!("{}.part", std::process::id()));
+        let _ = std::fs::create_dir_all(f)
+            .and_then(|()| std::fs::write(&part, &bytes))
+            .and_then(|()| std::fs::rename(&part, &k));
+    }
+    Ok(j)
 }
 
 /// What the gallery has, for Settings to list.
@@ -124,6 +297,7 @@ pub fn list() -> anyhow::Result<Json> {
                     "id": e.id, "name": e.name, "title": e.title, "about": e.about,
                     "apps": e.apps, "icon": e.icon, "tested": e.tested, "group": e.group, "kind": e.kind,
                     "source": e.source, "license": e.license,
+                    "logo": e.logo.as_deref().is_some_and(good_logo),
                 })
             })
             .collect(),
@@ -133,9 +307,7 @@ pub fn list() -> anyhow::Result<Json> {
 /// One profile's config, checked against the index's SHA-256.
 fn profile_text(e: &Entry) -> anyhow::Result<String> {
     let bytes = fetch(&e.file, MAX_PROFILE)?;
-    let sum = Sha256::digest(&bytes);
-    let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
-    if !hex.eq_ignore_ascii_case(e.sha256.trim()) {
+    if !hex(&bytes).eq_ignore_ascii_case(e.sha256.trim()) {
         bail!(
             "“{}” isn't what the gallery's index says it is (it may be changing right now): try again in a minute",
             e.title
@@ -200,10 +372,18 @@ pub fn get(id: &str) -> anyhow::Result<Json> {
         }
         profiles.push(p);
     }
-    let what = review(&profiles);
+    let mut what = review(&profiles);
+    if !e.sounds.is_empty() {
+        // Told once, not key by key; one that doesn't come with it is still told of.
+        let come: Vec<String> = (e.sounds.iter())
+            .map(|s| format!("sounds/{}/{}", e.id, s.name))
+            .collect();
+        what.retain(|r| !come.iter().any(|c| r["text"] == plays(c)));
+        push(&mut what, "note", comes_with(&e.sounds));
+    }
     Ok(json!({
         "id": e.id, "title": e.title, "about": e.about, "tested": e.tested, "source": e.source,
-        "license": e.license,
+        "license": e.license, "sounds": e.sounds.len(),
         "profile": profiles[0],
         "bases": profiles[1..],
         "review": what,
@@ -255,6 +435,13 @@ fn drop_pictures(v: &mut Json) -> usize {
                 n += 1;
             }
             if m.remove("scene").is_some() {
+                n += 1;
+            }
+            let own_icon = (m.get("icon"))
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| s.trim_start().starts_with(crate::icons::PICTURE));
+            if own_icon {
+                m.remove("icon");
                 n += 1;
             }
             // An app's icon by its path: a name (an installed app's id) is fine.
@@ -795,7 +982,29 @@ fn review_close(c: &Json, out: &mut Vec<Json>) {
     }
 }
 
+/// How many sounds come with a profile, as the review says it.
+fn comes_with(sounds: &[SoundFile]) -> String {
+    let mb = sounds.iter().map(|s| s.size).sum::<usize>() as f64 / f64::from(1 << 20);
+    let mb = mb.max(0.1);
+    match sounds.len() {
+        1 => format!("Comes with a sound ({mb:.1} MB), kept in MisterHUB’s sounds folder."),
+        n => format!("Comes with {n} sounds ({mb:.1} MB), kept in MisterHUB’s sounds folder."),
+    }
+}
+
+fn plays(what: &str) -> String {
+    format!("Plays a sound on this PC: {}.", plainly(what))
+}
+
 fn review_sound(s: &Json, out: &mut Vec<Json>) {
+    if let Some(keys) = s["push_to_talk"].as_str().filter(|k| !k.trim().is_empty()) {
+        let run_box = crate::actions::parse_combo(keys).is_ok_and(|k| opens_run_box(&k));
+        push(
+            out,
+            if run_box { "danger" } else { "note" },
+            format!("Holds down {} while a sound plays.", plainly(keys)),
+        );
+    }
     let Some(what) = s
         .as_str()
         .or_else(|| s["file"].as_str())
@@ -816,11 +1025,7 @@ fn review_sound(s: &Json, out: &mut Vec<Json>) {
             ),
         );
     } else {
-        push(
-            out,
-            "note",
-            format!("Plays a sound on this PC: {}.", plainly(what)),
-        );
+        push(out, "note", plays(what));
     }
 }
 
@@ -1367,8 +1572,8 @@ mod tests {
 
     #[test]
     fn pictures_are_left_out() {
-        let mut p = json!({ "name": "a", "keys": [{ "key": 0, "image": "C:\\x.png" }], "dial": { "screen": "pic.gif" }, "knobs": { "left": { "screen": "clock" } } });
-        assert_eq!(drop_pictures(&mut p), 2);
+        let mut p = json!({ "name": "a", "keys": [{ "key": 0, "image": "C:\\x.png" }, { "key": 1, "icon": "picture:C:\\x.png" }], "dial": { "screen": "pic.gif" }, "knobs": { "left": { "screen": "clock" } } });
+        assert_eq!(drop_pictures(&mut p), 3);
         assert_eq!(p["knobs"]["left"]["screen"], "clock");
     }
 
@@ -1380,11 +1585,96 @@ mod tests {
     }
 
     #[test]
+    fn only_sounds_come_as_sounds() {
+        assert!(good_sound("air-horn.wav") && good_sound("a1.mp3"));
+        for bad in ["../a.wav", "a.exe", "a.wav.exe", ".wav", "A.wav", "b/c.mp3"] {
+            assert!(!good_sound(bad), "{bad}");
+        }
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+        wav.resize(60, 0);
+        assert!(is_sound("a.wav", &wav));
+        assert!(!is_sound("a.mp3", &wav));
+        assert!(!is_sound(
+            "a.wav",
+            b"MZ this is a program, not a sound: it's long enough"
+        ));
+        assert!(is_sound("a.mp3", b"ID3\x04") && is_sound("a.mp3", &[0xFF, 0xFB, 0x90]));
+        assert!(!is_sound("a.mp3", b"MZ") && !is_sound("a.mp3", &[]));
+    }
+
+    #[test]
+    fn logos_come_only_from_where_apps_are_published() {
+        let steam =
+            "https://shared.akamai.steamstatic.com/community_assets/images/apps/427520/ab.ico";
+        assert!(good_logo(steam));
+        assert!(good_logo(
+            "https://store-images.s-microsoft.com/image/apps.1.2?w=128&h=128"
+        ));
+        for bad in [
+            "http://shared.akamai.steamstatic.com/community_assets/images/apps/1/a.ico",
+            "https://example.com/a.png",
+            "https://raw.githubusercontent.com.example.com/a.png",
+            "https://raw.githubusercontent.com/a/../b.png",
+            "https://raw.githubusercontent.com/a b.png",
+            "file:///C:/a.png",
+        ] {
+            assert!(!good_logo(bad), "{bad}");
+        }
+        assert_eq!(picture(b"\x89PNG\r\n\x1a\n"), Some("image/png"));
+        assert_eq!(picture(&[0, 0, 1, 0, 2, 0]), Some("image/x-icon"));
+        assert_eq!(picture(b"<svg onload=\"x()\">"), None);
+        assert_eq!(picture(b"MZ"), None);
+    }
+
+    #[test]
+    fn a_push_to_talk_key_is_told() {
+        let one = |k: &str| {
+            levels(json!({ "name": "a", "keys": [{ "key": 0, "action": {
+                "sound": { "file": "a.mp3", "push_to_talk": k } } }] }))
+        };
+        assert!(
+            one("v")
+                .iter()
+                .any(|(l, t)| l == "note" && t.contains("Holds down v"))
+        );
+        assert_eq!(one("win+r")[0].0, "danger");
+        assert_eq!(one("").len(), 1);
+    }
+
+    #[test]
     fn ids_are_plain() {
         assert!(good_id("teams-2"));
         assert!(!good_id("../x"));
         assert!(!good_id(""));
         assert!(!good_id("A"));
+    }
+
+    /// Every sound that comes with profile `id` is right, and its keys play all of those and no
+    /// others.
+    fn idx_logo(id: &str) -> Option<String> {
+        let idx = index().unwrap();
+        idx.profiles.into_iter().find(|e| e.id == id)?.logo
+    }
+
+    fn check_sounds(id: &str, profile: &Json) {
+        let idx = index().unwrap();
+        let e = idx.profiles.iter().find(|e| e.id == id).unwrap();
+        let mut come: Vec<String> = Vec::new();
+        for s in &e.sounds {
+            sound(e, s).unwrap_or_else(|err| panic!("{id}: {err:#}"));
+            come.push(format!("sounds/{id}/{}", s.name));
+        }
+        let mut played: Vec<String> = strings(profile)
+            .filter(|t| t.starts_with("sounds/"))
+            .map(str::to_owned)
+            .collect();
+        come.sort();
+        played.sort();
+        played.dedup();
+        assert_eq!(
+            played, come,
+            "{id}: the sounds it plays, and those it comes with"
+        );
     }
 
     /// Run with MISTERHUB_GALLERY=<folder> to check every profile in a gallery folder before it's
@@ -1400,6 +1690,9 @@ mod tests {
             let id = e["id"].as_str().unwrap();
             let got = get(id).unwrap_or_else(|err| panic!("{id}: {err:#}"));
             assert_eq!(got["profile"]["name"], e["name"], "{id}");
+            check_sounds(id, &got["profile"]);
+            let logo = idx_logo(id);
+            assert!(logo.as_deref().is_none_or(good_logo), "{id}: {logo:?}");
             let dangers: Vec<_> = got["review"]
                 .as_array()
                 .unwrap()

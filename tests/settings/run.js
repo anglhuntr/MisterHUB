@@ -197,7 +197,7 @@ function helpers() {
     actions.push({ lighting: 'profile' }, { sound: 'stop' }, { sound: { folder: 'Sounds', volume: 40 } }, { close: { app: 'spotify', force: true } });
     actions.push(...OBS_DO.map(([k]) => ({ obs: OBS_NEW[k] || k })), { obs: { source: 'Webcam', scene: 'Desk', show: true } });
     actions.push(...SL_DO.map(([k]) => ({ streamlabs: OBS_NEW[k] || k })), ...TWITCH_DO.map(([k]) => ({ twitch: TWITCH_NEW[k] || k })), { twitch: { marker: 'Boss fight' } },
-      ...DISCORD_DO.map(([k]) => ({ discord: k === 'join' ? { join: '' } : k })), { discord: { join: '9', name: 'Lounge' } }, ...CLAUDE_DO.map(([k]) => ({ claude: k })));
+      ...DISCORD_DO.map(([k]) => ({ discord: k === 'join' ? { join: '' } : k })), { discord: { join: '9', name: 'Lounge' } }, { discord: { soundboard: '' } }, { discord: { soundboard: '77', server: '5', name: 'Claude' } }, ...CLAUDE_DO.map(([k]) => ({ claude: k })));
     for (const action of actions) {
       commit(() => putKey(P(), 9, { key: 9, icon: 'play', action }));
       select({ t: 'none' });
@@ -335,6 +335,9 @@ const TESTS = {
       button('Cancel', '#modal').click();
       await settle();
       same(window.__added ?? null, null, 'added without a yes');
+      same([...document.querySelectorAll('#modal .gallery-card strong')].map((x) => x.textContent), ['Lights at Home'], 'back in the list, as it was');
+      button('Close', '#modal').click();
+      await settle();
       window.__refuse = 'it isn’t the file';
       button('Update…').click();
       await until(() => button('Update', '#modal'), 'the question');
@@ -484,6 +487,226 @@ const TESTS = {
       same(keyOf(P(), 9).action, { sound: { folder: 'C:\\Sounds' } }, 'the folder');
       button('Stop Sounds').click();
       same(keyOf(P(), 9).action, { sound: 'stop' }, 'stop');
+    });
+  },
+
+  async 'a sound loops, fades and plays elsewhere, and Settings says where all of them go'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => putKey(P(), 9, { key: 9, action: { sound: 'a.mp3' } }));
+      select({ t: 'key', i: 9 });
+      const now = () => keyOf(P(), 9).action;
+      const pick = (label, v) => { const el = document.querySelector(`#panel select[aria-label="${label}"]`); el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); };
+      const flip = (text) => [...document.querySelectorAll('#panel .switch')].find((b) => b.textContent.trim().startsWith(text)).click();
+      await until(() => [...document.querySelectorAll('#panel select[aria-label="Plays on"] option')].length === 4, 'the devices');
+      flip('Loop');
+      pick('Fade out', '2');
+      same(now(), { sound: { file: 'a.mp3', loop: true, fade_out: 2 } }, 'loop and fade');
+      pick('Plays on', 'CABLE Input (VB-Audio)');
+      flip('On Windows’ own device too');
+      same(now().sound.output, ['default', 'CABLE Input (VB-Audio)'], 'both devices');
+      flip('Loop');
+      pick('Fade out', '0');
+      pick('Plays on', '');
+      same(now(), { sound: 'a.mp3' }, 'all of it off again');
+
+      select({ t: 'general' });
+      pick('Sounds play on', 'CABLE Input (VB-Audio)');
+      same(S.doc.sounds, { output: 'CABLE Input (VB-Audio)' }, 'where all sounds play');
+      const keys = document.querySelector('#panel input[aria-label="Keys to hold while a sound plays"]');
+      keys.value = 'f13'; keys.dispatchEvent(new Event('input', { bubbles: true }));
+      same(S.doc.sounds.push_to_talk, 'f13', 'the keys to hold');
+      keys.value = ''; keys.dispatchEvent(new Event('input', { bubbles: true }));
+      pick('Sounds play on', 'default');
+      same(S.doc.sounds, undefined, 'nothing set');
+    });
+  },
+
+  async 'Discord’s soundboard is offered only when Discord tells its sounds'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit((d) => { d.discord = { client_id: '123' }; });
+      commit(() => putKey(P(), 9, { key: 9, action: { discord: 'mute' } }));
+      window.__noSounds = true;
+      select({ t: 'key', i: 9 });
+      const what = () => document.querySelector('#panel select[aria-label="What Discord does"]');
+      const offered = () => [...what().options].some((o) => o.value === 'soundboard');
+      await new Promise((r) => { setTimeout(r, 100); });
+      same(offered(), false, 'one that doesn’t tell');
+      window.__noSounds = false;
+      loadDiscordSounds(true);
+      await until(offered, 'the choice');
+      const pick = (el, v) => { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); };
+      pick(what(), 'soundboard');
+      pick(document.querySelector('#panel select[aria-label="Sound"]'), '77');
+      same(keyOf(P(), 9).action, { discord: { soundboard: '77', server: '5', name: 'Claude' } }, 'a server’s sound');
+      pick(document.querySelector('#panel select[aria-label="Sound"]'), '1');
+      same(keyOf(P(), 9).action, { discord: { soundboard: '1', name: 'Spotify' } }, 'one of Discord’s own');
+    });
+  },
+
+  async 'Check for updates is on top of General and on About, and says what it found'(page) {
+    await page.open();
+    await page.run(async () => {
+      const button = (text) => [...document.querySelectorAll('#panel button')].find((b) => b.textContent === text);
+      const said = () => document.querySelector('#panel [role="status"]').textContent;
+      select({ t: 'general' });
+      same(document.querySelector('#panel .section h3').textContent, 'Updates', 'the first section');
+      same(said(), '', 'nothing before it’s asked');
+      button('Check for Updates').click();
+      await until(() => said().includes('is the newest version'), 'the newest version');
+      window.__offline = true;
+      button('Check for Updates').click();
+      await until(() => said().includes('GitHub answered 503'), 'what went wrong');
+      window.__offline = false;
+      window.__newer = { version: '99.0.0' };
+      select({ t: 'about' });
+      button('Check for Updates').click();
+      await until(() => said().includes('MisterHUB 99.0.0 is out'), 'the new one');
+      same([!!button('Update Now'), !!button('What’s New'), !!button('Check for Updates')], [true, true, true], 'the buttons');
+      // Asked on one page and answered on another: that one stays as it is.
+      const asked = checkUpdate();
+      select({ t: 'profile' });
+      const panel = document.querySelector('#panel').firstElementChild;
+      await asked;
+      same(document.querySelector('#panel').firstElementChild === panel, true, 'another page isn’t drawn again');
+    });
+  },
+
+  async 'the gallery shows logos, asked for once and only where there is one'(page) {
+    await page.open();
+    await page.run(async () => {
+      const open = async () => {
+        browseGallery('app');
+        await until(() => document.querySelectorAll('#modal .gallery-card').length === 2, 'the cards');
+      };
+      const icons = () => [...document.querySelectorAll('#modal .gallery-card .gallery-icon')].map((x) => x.tagName);
+      await open();
+      await until(() => icons()[0] === 'IMG', 'the logo');
+      same(icons(), ['IMG', 'SPAN'], 'a letter for the one without');
+      document.querySelector('#modal .modal-foot button, #modal .buttons button, #modal button.btn').click();
+      await until(() => document.querySelector('#modal').hidden, 'closed');
+      await open();
+      same(icons(), ['IMG', 'SPAN'], 'there at once the second time');
+      same(window.__logos, ['a'], 'asked for once');
+    });
+  },
+
+  async 'a soundboard is made from sounds that are picked, dropped or in a folder'(page) {
+    await page.open();
+    await page.run(async () => {
+      const { modal, press, dropped } = window.__maker = {
+        modal: () => document.querySelector('#modal'),
+        press: (text) => [...document.querySelectorAll('#modal button')].find((b) => b.textContent === text || b.getAttribute('aria-label') === text).click(),
+        dropped: (el, files) => {
+          const dt = new DataTransfer();
+          for (const [name, text] of files) dt.items.add(new File([text], name));
+          for (const t of ['dragover', 'drop']) el.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true }));
+        },
+      };
+      const names = () => [...document.querySelectorAll('.maker-row input')].map((x) => x.value);
+      same(['03_air-horn.mp3', 'C:\\x\\2 b.wav', '808.wav', 'DJ_set.ogg'].map(soundName), ['Air horn', 'B', '808', 'DJ set'], 'names');
+      let going = soundboardMaker();
+      await until(() => !modal().hidden, 'the window');
+      const make = () => document.querySelector('#modal .btn.primary');
+      same(!!(make().disabled), true, 'nothing to make yet');
+      press('Add Sounds…');
+      await until(() => names().length === 2, 'the picked ones');
+      same(names(), ['Air horn', 'Drum roll'], 'their names');
+      dropped(document.querySelector('.maker'), [['ding.wav', 'abc'], ['old.wav', 'x'], ['readme.txt', 'no']]);
+      await until(() => names().length === 4 && !make().disabled, 'the dropped ones');
+      same(window.__kept, [['ding.wav', 'abc'], ['old.wav', 'x']], 'only sounds are kept, whole');
+      same(!!(document.querySelector('.maker-said').textContent.includes('readme.txt')), true, 'and what wasn’t is told');
+      window.__long = true;
+      press('Listen to “Ding”');
+      await until(() => window.__hears === 'sounds\\mine\\ding.wav', 'it plays');
+      same(document.querySelectorAll('.maker-row .on').length, 1, 'and shows');
+      window.__long = false; window.__wrong = 'Windows can’t play that';
+      await until(() => !document.querySelector('.maker-row .on'), 'its end');
+      same(document.querySelector('.maker-said').textContent, 'Windows can’t play that', 'why it didn’t');
+      window.__wrong = null;
+      press('Move “Ding” up');
+      same(names(), ['Air horn', 'Ding', 'Drum roll', 'Old'], 'moved');
+      press('Remove “Old”');
+      const first = document.querySelector('.maker-row input');
+      first.value = 'Horn'; first.dispatchEvent(new Event('input'));
+      // Icons: a picture dropped on a sound, one from the list for another, a logo for the board.
+      dropped(document.querySelectorAll('.maker-row')[2], [['drum.png', 'x']]);
+      await until(() => document.querySelector('.maker-row .icon-own'), 'its own picture');
+      press('Icon of “Ding”');
+      await until(() => document.querySelector('.icon-choice'), 'the icons');
+      document.querySelector('.icon-choice[title="mic"]').click();
+      await until(() => names().length === 3, 'back, with everything as it was');
+      press('The soundboard’s icon');
+      await until(() => document.querySelector('.icon-choice'), 'the icons again');
+      press('My Own Picture…');
+      await until(() => document.querySelector('.maker-icon .icon-own'), 'the logo');
+      const n = S.doc.profiles.length;
+      make().click();
+      await going;
+      const p = P();
+      same([p.name, p.base], ['My sounds', 'Base'], 'the profile');
+      same(p.keys.map((k) => [k.key, k.label]), [[0, 'Horn'], [1, 'Ding'], [2, 'Drum roll'], [9, 'Stop']], 'its keys');
+      same([p.icon, ...p.keys.map((k) => k.icon)], ['picture:C:\\Pictures\\logo.png', 'music', 'mic', 'picture:pictures\\mine\\drum.png', 'stop'], 'the icons');
+      same(p.keys[2].action, { sound: 'C:\\Sounds\\drum roll.wav' }, 'a key');
+      same(!!(S.doc.profiles.length > n), true, 'added');
+      same(window.__forgot, undefined, 'nothing it uses is removed');
+
+      // A folder names it, and a big one takes pages.
+      window.__sounds = { name: 'Party', files: Array.from({ length: 100 }, (_, i) => `s${i}.wav`) };
+      going = soundboardMaker();
+      await until(() => !modal().hidden, 'the window again');
+      press('Add a Folder…');
+      await until(() => names().length === 100, 'the folder');
+      same(!!(document.querySelector('.maker-said').textContent.includes('80')), true, 'how many fit');
+      make().click();
+      await going;
+      same([P().name, P().pages.length, P().pages[0].keys.length], ['Party', 10, 10], 'a big one');
+      same(P().pages[1].keys[0].action.sound, 's8.wav', 'goes on where the page before ended');
+
+      // Given up on: what was kept for it goes again, but not what was there before.
+      const had = S.doc.profiles.length;
+      going = soundboardMaker();
+      await until(() => !modal().hidden, 'the window once more');
+      dropped(document.querySelector('.maker'), [['gone.wav', 'x'], ['old.wav', 'x']]);
+      await until(() => names().length === 2, 'both');
+      press('Cancel');
+      await going;
+      await until(() => window.__forgot, 'the tidying');
+      same([S.doc.profiles.length, window.__forgot, window.__hears], [had, ['sounds\\mine\\gone.wav'], null], 'nothing left behind');
+    });
+  },
+
+  async 'sounds dropped on the hub go on its keys'(page) {
+    await page.open();
+    await page.run(async () => {
+      const drop = (el, files) => {
+        const dt = new DataTransfer();
+        for (const name of files) dt.items.add(new File(['x'], name));
+        el.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+        const marked = document.querySelectorAll('#stage .drop').length;
+        el.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+        return marked;
+      };
+      const taken = Array.from({ length: 15 }, (_, i) => i).filter((i) => keyHas(keyOf(P(), i)));
+      const at = taken[0];
+      const next = Array.from({ length: 15 }, (_, n) => (at + n) % 15).find((i) => !taken.includes(i));
+      same(drop(document.querySelector(`#stage [data-key="${at}"]`), ['one.wav', 'two.mp3']), 1, 'the key shows it');
+      await until(() => keyOf(P(), next)?.action?.sound, 'the keys');
+      same([keyOf(P(), at).action.sound, keyOf(P(), next).action.sound, keyOf(P(), at).label], ['sounds\\mine\\one.wav', 'sounds\\mine\\two.mp3', 'One'], 'on it and the next empty one');
+      same([S.sel.t, S.sel.i], ['key', at], 'picked, to change it');
+      // A picture is the icon of the key it's dropped on, which does what it did.
+      drop(document.querySelector(`#stage [data-key="${at}"]`), ['logo.png']);
+      await until(() => keyOf(P(), at).icon === 'picture:pictures\\mine\\logo.png', 'the icon');
+      same(keyOf(P(), at).action.sound, 'sounds\\mine\\one.wav', 'its sound stays');
+      // Full: nothing is replaced unless it's dropped on.
+      commit(() => { for (let i = 0; i < 15; i++) if (!keyHas(keyOf(P(), i))) putKey(P(), i, { key: i, label: 'x' }); });
+      drop(document.querySelector('#stage'), ['three.wav']);
+      await until(() => window.__forgot?.length, 'no room');
+      same(window.__forgot, ['sounds\\mine\\three.wav'], 'not kept');
+      const e = new DragEvent('drop', { dataTransfer: (() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'a.wav')); return d; })(), bubbles: true, cancelable: true });
+      document.querySelector('#panel').dispatchEvent(e);
+      same(!!(e.defaultPrevented), true, 'anywhere else, the file isn’t opened');
     });
   },
 
@@ -1579,6 +1802,92 @@ Object.assign(TESTS, {
       return [...out];
     });
     if (bad.length) throw new Error(bad.slice(0, 10).join('\n'));
+  },
+
+  async 'cancelling a gallery profile goes back to the gallery, as it was left'(page) {
+    await page.open();
+    await page.run(async () => {
+      const call = MH.call;
+      const many = (kind) => Array.from({ length: 60 }, (_, i) => ({ id: `${kind}${i}`, title: `${kind} ${i}`, about: 'About it', group: 'All', kind, apps: [] }));
+      let refuse = null;
+      MH.call = async (c, a) => {
+        if (c === 'galleryList') return [...many('app'), ...many('game')];
+        if (c === 'galleryGet') {
+          if (refuse) throw new Error(refuse);
+          return { title: a.id, about: 'x', profile: { name: a.id, keys: [] }, bases: [], review: [], notes: [] };
+        }
+        return call(c, a);
+      };
+      const $m = (sel) => document.querySelector(`#modal ${sel}`);
+      const button = (text) => [...document.querySelectorAll('#modal .buttons button')].find((b) => b.textContent.toLowerCase() === text.toLowerCase());
+      const cards = () => [...document.querySelectorAll('#modal .gallery-card')];
+      const count = S.doc.profiles.length;
+      browseGallery('app');
+      await until(() => cards().length === 60, 'the gallery');
+      document.querySelectorAll('#modal .gallery-tabs button')[1].click();
+      const search = $m('input[type=search]');
+      search.value = 'game';
+      search.dispatchEvent(new Event('input'));
+      same(cards().length, 60, 'found');
+      $m('.gallery-list').scrollTop = 200;
+      const at = $m('.gallery-list').scrollTop;
+      same(at > 0, true, 'it scrolls');
+      const there = async (what) => {
+        await until(() => cards().length === 60, what);
+        same($m('input[type=search]').value, 'game', `${what}: the search`);
+        same($m('.gallery-tabs .on').textContent.startsWith('Games'), true, `${what}: the tab`);
+        same($m('.gallery-list').scrollTop, at, `${what}: the place`);
+        same(document.activeElement, cards()[14], `${what}: the keyboard`);
+      };
+      cards()[14].click();
+      await until(() => button('Cancel'), 'the profile');
+      button('Cancel').click();
+      await there('after Cancel');
+      cards()[14].click();
+      await until(() => button('Cancel'), 'the profile');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await there('after Escape');
+      // One that couldn't be fetched too.
+      refuse = 'No network.';
+      cards()[14].click();
+      await until(() => button('Try again'), 'the reason');
+      button('Close').click();
+      await there('after a failure');
+      refuse = null;
+      // Something else came up over it: the gallery doesn't push that away.
+      cards()[14].click();
+      await until(() => button('Cancel'), 'the profile');
+      newProfile();
+      await settle();
+      same($m('h2').textContent, 'New Profile', 'what came up stays');
+      button('Cancel').click();
+      await settle();
+      same(document.querySelector('#modal').hidden, true, 'and nothing after it');
+      // Settings was asked for another page: that closes it for good.
+      browseGallery('app');
+      await until(() => cards().length === 60, 'the gallery');
+      cards()[0].click();
+      await until(() => button('Cancel'), 'the profile');
+      dialog.close();
+      await settle();
+      same(document.querySelector('#modal').hidden, true, 'put away');
+      // Close leaves, and so does adding one.
+      browseGallery('app');
+      await until(() => cards().length === 60, 'the gallery');
+      button('Close').click();
+      await settle();
+      same(document.querySelector('#modal').hidden, true, 'closed');
+      same(S.doc.profiles.length, count, 'nothing added so far');
+      browseGallery('app');
+      await until(() => cards().length === 60, 'the gallery');
+      cards()[3].click();
+      await until(() => button('Add profile'), 'the profile');
+      button('Add profile').click();
+      await until(() => S.doc.profiles.length > count, 'the profile');
+      await settle();
+      same(document.querySelector('#modal').hidden, true, 'done');
+      same(P().name, 'app3');
+    });
   },
 
   async 'the gallery says it’s being fetched, and what went wrong'(page) {

@@ -98,7 +98,7 @@ fn raster(bytes: &[u8], w: u32, h: u32) -> Option<RgbaImage> {
     Some(out)
 }
 
-fn base64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in s.bytes() {

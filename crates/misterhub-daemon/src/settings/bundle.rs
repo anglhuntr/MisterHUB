@@ -3,6 +3,7 @@
 //! The file is a zip holding `misterhub-profiles.json` (the profiles as the settings page
 //! edits them, with picture paths pointing into the zip) and the pictures under `images/`.
 
+use crate::icons::PICTURE;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -14,7 +15,7 @@ use crate::mhz::{Imported, image_folder};
 
 const INDEX: &str = "misterhub-profiles.json";
 /// The kinds of picture a key, screen or scene can show.
-const PICTURE_TYPES: &[&str] = &["png", "jpg", "jpeg", "gif"];
+pub(super) const PICTURE_TYPES: &[&str] = &["png", "jpg", "jpeg", "gif"];
 const MAX_PICTURE: u64 = 16 << 20;
 /// All the pictures together.
 const MAX_ALL: u64 = 64 << 20;
@@ -23,7 +24,7 @@ const MAX_PICTURES: usize = 2000;
 
 /// Whether a file by this name with these bytes in it is a picture: a file from someone else can
 /// call anything one.
-fn is_picture(name: &str, bytes: &[u8]) -> bool {
+pub(super) fn is_picture(name: &str, bytes: &[u8]) -> bool {
     use image::ImageFormat;
     let named = Path::new(name)
         .extension()
@@ -36,8 +37,8 @@ fn is_picture(name: &str, bytes: &[u8]) -> bool {
         )
 }
 
-/// The picture paths a profile holds: every `image` and key `scene`, and a dial `screen` that
-/// is a file.
+/// The picture paths a profile holds: every `image` and key `scene`, a dial `screen` that is a
+/// file, and icons that are pictures.
 fn pictures(v: &mut Json, config_dir: &Path, f: &mut dyn FnMut(&mut Json)) {
     match v {
         Json::Object(m) => {
@@ -49,6 +50,13 @@ fn pictures(v: &mut Json, config_dir: &Path, f: &mut dyn FnMut(&mut Json)) {
                 };
                 match (k.as_str(), &*x) {
                     ("image" | "scene", Json::String(_)) => f(x),
+                    ("icon", Json::String(s)) if s.starts_with(PICTURE) => {
+                        *x = json!(s.trim_start_matches(PICTURE));
+                        f(x);
+                        if let Json::String(s) = &*x {
+                            *x = json!(format!("{PICTURE}{s}"));
+                        }
+                    }
                     // A dial screen is a picture when it names a file (or one in a bundle);
                     // otherwise it's a live reading such as "clock".
                     ("screen", Json::String(s))
@@ -186,7 +194,7 @@ fn find_plugin(v: &Json) -> Option<String> {
 }
 
 /// A file name with nothing in it but letters, digits, `-`, `_` and `.`.
-fn safe(name: &str) -> String {
+pub(super) fn safe(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| {
@@ -323,7 +331,8 @@ fn drop_left_out(v: &mut Json) {
     match v {
         Json::Object(m) => {
             m.retain(|k, x| {
-                let picture = matches!(k.as_str(), "image" | "scene" | "screen") && x.is_null();
+                let picture =
+                    matches!(k.as_str(), "image" | "scene" | "screen" | "icon") && x.is_null();
                 let remote_icon =
                     k == "app_icon" && x.as_str().is_some_and(crate::config::is_network_path);
                 !picture && !remote_icon
@@ -364,7 +373,7 @@ mod tests {
         std::fs::write(a.join("pics/cat.png"), b"\x89PNG\r\n\x1a\n fake").unwrap();
         let profiles = vec![
             json!({ "name": "Work", "keys": [
-                { "key": 0, "image": "pics/cat.png", "action": { "profile": "Play" } },
+                { "key": 0, "image": "pics/cat.png", "icon": "picture:pics/cat.png", "action": { "profile": "Play" } },
                 { "key": 1, "image": "pics/cat.png", "toggle": { "image": "pics/gone.png" } },
                 { "key": 2, "icon": "mute", "looks": [{ "when": "muted", "icon": "tabler:x" }] },
             ], "dial": { "screen": "clock" } }),
@@ -386,6 +395,7 @@ mod tests {
             b"\x89PNG\r\n\x1a\n fake"
         );
         assert_eq!(p[0]["keys"][1]["image"], json!(pic));
+        assert_eq!(p[0]["keys"][0]["icon"], json!(format!("picture:{pic}")));
         assert_eq!(p[1]["dial"]["screen"], json!(pic));
         assert_eq!(p[0]["dial"]["screen"], "clock");
         // The picture that wasn't packed doesn't come along as a path.
@@ -452,7 +462,7 @@ mod tests {
             "dial": { "screen": "C:/Users/someone/secret.png" },
             "keys": [
                 { "key": 0, "image": "\\\\evil.example\\s\\a.png", "app_icon": "\\\\evil\\s\\a.exe" },
-                { "key": 1, "image": "images/../../x.png", "app_icon": "spotify" },
+                { "key": 1, "image": "images/../../x.png", "icon": "picture:C:\\x.png", "app_icon": "spotify" },
             ] }] });
         zip.write_all(doc.to_string().as_bytes()).unwrap();
         zip.finish().unwrap();
@@ -462,6 +472,7 @@ mod tests {
         assert!(p["keys"][0].get("image").is_none(), "{p}");
         assert!(p["keys"][0].get("app_icon").is_none(), "{p}");
         assert!(p["keys"][1].get("image").is_none(), "{p}");
+        assert!(p["keys"][1].get("icon").is_none(), "{p}");
         assert_eq!(p["keys"][1]["app_icon"], "spotify");
         assert!(
             got.notes.iter().any(|n| n.contains("left out")),

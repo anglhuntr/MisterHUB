@@ -227,6 +227,8 @@ const ICONS = {
   light: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor"/>',
   pencil: '<path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-4-4L4 16v4"/><path d="m13.5 6.5 4 4"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.1M6.6 6.6C3.6 8.5 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m3 3 18 18"/>',
@@ -618,6 +620,8 @@ function appsOf(text) {
 const PIN_TO = [['toggle', 'Switch'], ['on', 'Stay'], ['off', 'Follow apps again']];
 /** What pressing a sound's key again does while it plays. */
 const SOUND_AGAIN = [['stop', 'Stops it'], ['restart', 'Starts it over'], ['overlap', 'Plays it on top']];
+/** How long a sound may take to fade in or out, in seconds. */
+const FADES = [0, 1, 2, 3, 5, 10];
 /** What an OBS action can do. */
 const OBS_DO = [
   ['record', 'Start or stop recording'], ['stream', 'Start or stop streaming'], ['pause', 'Pause or resume recording'],
@@ -1491,7 +1495,7 @@ function profileIcon(p, cls = 'pp-icon') {
 }
 
 /** A tile with `name`'s first letter, colored by the name: for an app that isn't installed
- * here (MisterHUB ships no app logos). */
+ * here and has no logo in the gallery. */
 function letterTile(name, cls) {
   const s = String(name || '?').trim();
   let hash = 0;
@@ -1499,7 +1503,51 @@ function letterTile(name, cls) {
   return h('span', { class: `letter-tile ${cls}`, style: { '--hue': String(hash) }, 'aria-hidden': 'true' }, raw([...s][0]?.toUpperCase() || '?'));
 }
 
-/** What a `sound` action plays: { file, folder, volume, again }. */
+/** The gallery's logos, as they came: a picture's address, or null for none. */
+const LOGOS = new Map();
+let logosWaiting = [];
+let logosAsked = 0;
+/** Get the logos asked for, the newest first and a few at a time. */
+function nextLogo() {
+  while (logosAsked < 6 && logosWaiting.length) {
+    const { id, put } = logosWaiting.pop();
+    logosAsked++;
+    MH.call('galleryLogo', { id }).catch(() => null).then((src) => {
+      LOGOS.set(id, src);
+      logosAsked--;
+      put(src);
+      nextLogo();
+    });
+  }
+}
+
+/**
+ * What a gallery entry shows beside its name: the app's own icon when it's installed here, else
+ * its logo from where it's published, and until that's there (or if it never comes) the
+ * profile's icon or a letter.
+ */
+function entryIcon(e) {
+  const cls = 'card-icon gallery-icon';
+  const installed = (e.apps || []).some((r) => appFor(String(r).split(':')[0]));
+  const plain = () => profileIcon({ apps: e.apps, icon: e.icon }, cls) || letterTile(e.title, cls);
+  if (installed || !e.logo) return plain();
+  const img = (src) => h('img', { class: cls, src, alt: '', draggable: 'false' });
+  if (LOGOS.get(e.id)) return img(LOGOS.get(e.id));
+  const el = plain();
+  if (LOGOS.has(e.id)) return el;
+  // Only for cards someone gets to see.
+  const seen = new IntersectionObserver((rows) => {
+    if (!rows.some((r) => r.isIntersecting)) return;
+    seen.disconnect();
+    logosWaiting = logosWaiting.filter((w) => w.id !== e.id);
+    logosWaiting.push({ id: e.id, put: (src) => { if (src && el.isConnected) el.replaceWith(img(src)); } });
+    nextLogo();
+  }, { rootMargin: '200px' });
+  seen.observe(el);
+  return el;
+}
+
+/** What a `sound` action plays: { file, folder, volume, again, loop, fade_in, fade_out, output }. */
 const soundOf = (a) => (typeof a.sound === 'object' ? a.sound : { file: a.sound === 'stop' ? '' : a.sound });
 const IN_FRONT = 'app_in_front';
 /** What a `close` action closes: { app (undefined: the one in front), force }. */
@@ -1586,6 +1634,7 @@ function describeAction(a) {
   if (a.claude !== undefined) return CLAUDE_DO.find(([k]) => k === a.claude)?.[1] || 'Claude Code';
   if (a.discord !== undefined) {
     const v = a.discord;
+    if (v.soundboard !== undefined) return v.name ? `Play ${v.name}` : 'Play a sound from its soundboard';
     if (typeof v === 'object') return v.name ? `Join ${v.name}` : 'Join or leave a voice channel';
     return DISCORD_DO.find(([k]) => k === v)?.[1] || 'Discord';
   }
@@ -2481,6 +2530,7 @@ function addProfileMenu(anchor) {
   showMenu(anchor, [
     ['New profile…', () => newProfile(false)],
     ['New profile from an idea…', () => browseIdeas(true)],
+    ['Make a soundboard…', () => soundboardMaker()],
     ['Apps from the gallery…', () => browseGallery('app')],
     ['Games from the gallery…', () => browseGallery('game')],
     '-',
@@ -3038,6 +3088,15 @@ function markTargets(a) {
   stage.addEventListener('dragover', (e) => {
     const a = S.dragAction;
     const tg = targetOf(e.target);
+    if (hasFiles(e)) {
+      // Files from a folder: onto a key, or sounds anywhere for the first empty ones.
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      const el = tg?.t === 'key' ? targetEl(e.target) : null;
+      document.querySelectorAll('#stage .drop').forEach((x) => { if (x !== el) x.classList.remove('drop'); });
+      el?.classList.add('drop');
+      return;
+    }
     if (!a || !tg || !fits(a, tg.t)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
@@ -3049,9 +3108,23 @@ function markTargets(a) {
     const el = targetEl(e.target);
     if (el && !el.contains(e.relatedTarget)) el.classList.remove('drop');
   });
+  // Any other place does nothing with files, rather than open them.
+  for (const what of ['dragover', 'drop']) {
+    document.addEventListener(what, (e) => {
+      if (!hasFiles(e) || e.defaultPrevented) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'none';
+    });
+  }
   stage.addEventListener('drop', (e) => {
     const a = S.dragAction;
     const tg = targetOf(e.target);
+    if (hasFiles(e)) {
+      e.preventDefault();
+      document.querySelectorAll('#stage .drop').forEach((x) => x.classList.remove('drop'));
+      dropFiles(droppedFiles(e.dataTransfer), tg?.t === 'key' ? tg.i : null);
+      return;
+    }
     if (!a || !tg) return;
     e.preventDefault();
     S.dragAction = null;
@@ -3424,10 +3497,14 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
     }[kind] || 'For the channel you’re signed in to.'));
   } else if (t === 'discord') {
     const v = a.discord;
-    const kind = typeof v === 'object' ? 'join' : v;
+    const kind = typeof v !== 'object' ? v : v.soundboard !== undefined ? 'soundboard' : 'join';
+    loadDiscordSounds();
+    const sounds = S.discordSounds || [];
+    // Offered only once Discord has said which sounds there are: not every version of it does.
+    const can = sounds.length || kind === 'soundboard' ? [...DISCORD_DO, ['soundboard', 'Play a sound from its soundboard']] : DISCORD_DO;
     kids.push(h('div', { class: 'field' }, h('select', {
-      'aria-label': 'What Discord does', onchange: (e) => set({ discord: e.target.value === 'join' ? { join: '' } : e.target.value }, true),
-    }, DISCORD_DO.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
+      'aria-label': 'What Discord does', onchange: (e) => set({ discord: { join: { join: '' }, soundboard: { soundboard: '' } }[e.target.value] || e.target.value }, true),
+    }, can.map(([k, label]) => h('option', { value: k, selected: k === kind }, label)))));
     if (kind === 'join') {
       loadDiscordChannels();
       const all = S.discordChannels || [];
@@ -3442,7 +3519,20 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       all.map((c) => h('option', { value: c.id, selected: c.id === v.join }, raw(`${c.name} · ${c.server}`))))),
       h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => loadDiscordChannels(true) }, 'Fetch channels')));
     }
+    if (kind === 'soundboard') {
+      const known = sounds.some((s) => s.id === v.soundboard);
+      kids.push(field('Sound', h('select', {
+        'aria-label': 'Sound', onchange: (e) => {
+          const s = sounds.find((x) => x.id === e.target.value);
+          if (s) set({ discord: { soundboard: s.id, ...(s.server ? { server: s.server } : {}), name: s.name } }, true);
+        },
+      }, v.soundboard ? null : h('option', { value: '', selected: true }, sounds.length ? 'Choose a sound' : 'No sounds yet'),
+      v.soundboard && !known ? h('option', { value: v.soundboard, selected: true }, raw(v.name || v.soundboard)) : null,
+      sounds.map((s) => h('option', { value: s.id, selected: s.id === v.soundboard }, raw(`${s.name} · ${s.server_name || 'Discord'}`))))),
+      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => loadDiscordSounds(true) }, 'Fetch sounds')));
+    }
     kids.push(needsOn('discord') || hint({
+      soundboard: 'Plays to everyone in the voice channel you’re in, as Discord’s own soundboard does. Sounds of another server need Nitro.',
       join: 'Joins the channel, also from another one. Pressed again, it leaves.',
       mute: 'Also ends being deafened, as Discord’s own button does.',
       push_to_talk: 'Switches between push to talk and voice activity. The key to hold is the one set in Discord.',
@@ -3621,6 +3711,7 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       const next = { ...soundOf(now()), ...patch };
       if (next.volume === undefined || next.volume === 100) delete next.volume;
       if (next.again === 'stop') delete next.again;
+      for (const k of ['loop', 'fade_in', 'fade_out', 'output']) if (!next[k]) delete next[k];
       set({ sound: Object.keys(next).length === 1 && next.file !== undefined ? next.file : next }, structural, tg);
     };
     kids.push(h('div', { class: 'field' }, seg([['file', 'A sound'], ['folder', 'Random'], ['stop', 'Stop sounds']], stop ? 'stop' : what,
@@ -3644,6 +3735,12 @@ function actionEditor({ caption, captionIcon, get, set, tag, turning = false, st
       field('Pressed again while it plays', h('select', {
         'aria-label': 'Pressed again while it plays', onchange: (e) => store({ again: e.target.value }),
       }, SOUND_AGAIN.map(([v, label]) => h('option', { value: v, selected: v === (s.again || 'stop') }, label)))),
+      toggle('Loop until stopped', s.loop, (on) => store({ loop: on })),
+      // Only Windows' player can be turned up and down as it plays, or play somewhere else.
+      S.os !== 'windows' ? null : h('div', { class: 'two' }, [['fade_in', 'Fade in'], ['fade_out', 'Fade out']].map(([k, label]) => field(label, h('select', {
+        'aria-label': label, onchange: (e) => store({ [k]: Number(e.target.value) }),
+      }, [...new Set([...FADES, s[k] || 0])].sort((x, y) => x - y).map((n) => h('option', { value: n, selected: n === (s[k] || 0) }, n ? `${n} s` : 'Off')))))),
+      S.os !== 'windows' ? null : soundOutput(s.output, (v) => store({ output: v }), true),
       hint(random ? 'Plays one of the folder’s sounds, another one each time.' : 'MP3, WAV, M4A, AAC, WMA, FLAC, OGG or Opus.'));
     }
   } else if (t === 'close') {
@@ -3798,10 +3895,47 @@ function deviceField(kind, value, set) {
   return [h('div', { class: 'field' }, h('select', {
     'aria-label': kind === 'input' ? 'Recording device' : 'Playback device',
     onchange: (e) => set(e.target.value),
-  }, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)))),
+  }, options.map(([v, label]) => h('option', { value: v, selected: v === value }, v === label ? raw(label) : label)))),
   hint(kind === 'input'
     ? 'Makes it the microphone every app records from, calls included, as Windows’ Sound settings do.'
     : 'Makes it where every app plays, calls included, as Windows’ Sound settings do.')];
+}
+
+/** Set what goes for every sound, or clear it. */
+const soundSetting = (k, v, panel, tag = null) => commit((d) => {
+  d.sounds ||= {};
+  setOrDel(d.sounds, k, v || undefined);
+  if (!Object.keys(d.sounds).length) delete d.sounds;
+}, { panel, tag });
+
+/**
+ * Where sounds play: Windows' own device, another one, or both. `own` is for one sound, which
+ * otherwise goes by what Settings says for all of them.
+ */
+function soundOutput(value, set, own = false) {
+  S.audio ||= {};
+  if (!S.audio.output) {
+    S.audio.output = [];
+    MH.call('audioDevices', { input: false })
+      .then((list) => { S.audio.output = list || []; if (!busy()) renderPanel(); })
+      .catch(() => {});
+  }
+  const usual = (n) => !n.trim() || n.trim().toLowerCase() === 'default';
+  const list = value === undefined ? [] : listOf(value);
+  const other = list.find((n) => !usual(n));
+  const both = !!other && list.some(usual);
+  const names = S.audio.output.map((d) => d.name);
+  const options = [...(own ? [['', 'As set under Settings › General']] : []), ['default', 'Windows’ own playback device'], ...names.map((n) => [n, n])];
+  if (other && !names.includes(other)) options.push([other, `${other} (not plugged in now)`]);
+  const at = other || (value === undefined && own ? '' : 'default');
+  return [field(own ? 'Plays on' : 'Sounds play on', h('select', {
+    'aria-label': own ? 'Plays on' : 'Sounds play on',
+    onchange: (e) => {
+      const v = e.target.value;
+      set(!v || (v === 'default' && !own) ? undefined : both && v !== 'default' ? ['default', v] : v);
+    },
+  }, options.map(([v, label]) => h('option', { value: v, selected: v === at }, v === label ? raw(label) : label)))),
+  other ? toggle('On Windows’ own device too, so you hear it', both, (on) => set(on ? ['default', other] : other)) : null];
 }
 
 /** The steps of a macro, each with its own editor, in order. */
@@ -4392,8 +4526,14 @@ function solidIcon([fill, stroke, cut, slash], color) {
   return el;
 }
 
+/** The file of an icon that's someone's own picture (`picture:logos/mine.png`), or null. */
+const PICTURE = 'picture:';
+const ownPicture = (name) => (name?.startsWith(PICTURE) ? name.slice(PICTURE.length) : null);
+
 /** Icon `name` as the keys of the profile being edited show it. */
 function iconEl(name, color) {
+  const own = ownPicture(name);
+  if (own) return h('img', { class: 'icon-glyph icon-own', src: fileUrl(own), alt: '', draggable: 'false' });
   const solid = styled() && solidPaths(name);
   if (solid) return solidIcon(solid, color);
   const g = iconGlyph(name);
@@ -4487,30 +4627,30 @@ function faceParts(k) {
   };
 }
 
-function iconField({ label = 'Icon', value, set }) {
+function iconField({ label = 'Icon', value, set, apps = true }) {
   const shown = value ? iconEl(value) : null;
   return field(label,
     h('div', { class: 'image-field' },
       h('div', { class: 'thumb icon-thumb' }, shown || icon(value ? 'x' : 'image')),
-      h('div', { class: 'path' }, value || 'None'),
+      h('div', { class: 'path' }, ownPicture(value) ? raw(ownPicture(value)) : value || 'None'),
       h('button', {
         class: 'btn small',
-        onclick: async () => { const v = await pickIcon(value); if (v) set(v); },
+        onclick: async () => { const v = await pickIcon(value, apps); if (v) set(v); },
       }, value ? 'Change…' : 'Choose…'),
       value ? h('button', { class: 'icon-btn', title: 'No icon', 'aria-label': 'No icon', onclick: () => set(undefined) }, icon('x')) : null));
 }
 
-/** The icon picker: the common icons, and Tabler's. */
-async function pickIcon(current) {
+/** The icon picker: the common icons, Tabler's, someone's own picture, and (for a key) the apps'. */
+async function pickIcon(current, apps = true) {
   const list = await iconList();
   if (!list) { toast('Couldn’t list the icons.'); return null; }
   let tab = current?.startsWith('tabler-filled:') ? 'filled' : current?.startsWith('tabler:') ? 'outline' : 'common';
   loadApps();
   let q = '';
-  return modal({
+  const picked = await modal({
     title: 'Choose an icon',
     wide: true,
-    buttons: [{ label: 'Cancel', value: null }],
+    buttons: [{ label: 'Cancel', value: null }, { label: 'My own picture…', value: PICTURE }],
     body: (done) => {
       const tabs = h('div');
       const grid = h('div', { class: 'icon-grid' });
@@ -4519,7 +4659,7 @@ async function pickIcon(current) {
         oninput: (e) => { q = e.target.value.trim().toLowerCase(); draw(); },
       });
       const draw = () => {
-        keepFocus(tabs, () => tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled'], ['apps', 'Apps']], tab, (v) => { tab = v; draw(); })));
+        keepFocus(tabs, () => tabs.replaceChildren(seg([['common', 'Common'], ['outline', 'Tabler'], ['filled', 'Tabler filled'], ...(apps ? [['apps', 'Apps']] : [])], tab, (v) => { tab = v; draw(); })));
         if (tab === 'apps') {
           const hits = (S.apps || []).filter((a) => !q || a.name.toLowerCase().includes(q));
           grid.replaceChildren(...(hits.length ? hits.map((a) => h('button', {
@@ -4546,9 +4686,13 @@ async function pickIcon(current) {
       setTimeout(() => search.focus(), 0);
       return h('div', { class: 'icon-picker' }, tabs, h('div', { class: 'lib-find' }, icon('search'), search), grid,
         tab === 'common' ? h('div', { class: 'hint' }, 'Common icons use this computer’s own icon font, and Tabler’s where it has none.') : null,
-        h('div', { class: 'hint' }, 'Apps: an installed app’s own icon, read from Windows. The key keeps its other icon for PCs without the app.'));
+        apps ? h('div', { class: 'hint' }, 'Apps: an installed app’s own icon, read from Windows. The key keeps its other icon for PCs without the app.') : null,
+        h('div', { class: 'hint' }, 'My own picture: a logo or any PNG, JPG or GIF. One with a see-through background looks best.'));
     },
   });
+  if (picked !== PICTURE) return picked;
+  const file = await MH.call('pickImage').catch(() => null);
+  return file ? PICTURE + file : null;
 }
 
 /* ------------------------------------------------------------------ copying keys */
@@ -4777,7 +4921,7 @@ function menuEditor(menu, set) {
         h('div', { class: 'row menu-line' },
           h('button', {
             class: 'icon-btn', title: 'Icon', 'aria-label': `Icon of line ${j + 1}`,
-            onclick: async () => { const v = await pickIcon(m.icon); if (v) change(j, (x) => { x.icon = v; }, true); },
+            onclick: async () => { const v = await pickIcon(m.icon, false); if (v) change(j, (x) => { x.icon = v; }, true); },
           }, m.icon ? iconEl(m.icon) || icon('image') : icon('image')),
           h('input', {
             type: 'text', class: 'grow', value: m.label || '', placeholder: 'What the screen says', 'aria-label': `Title of line ${j + 1}`,
@@ -5163,8 +5307,8 @@ function profilePanel() {
     panelHead(raw(p.name), 'Profile'),
     section('Profile', field('Name', name),
       iconField({
-        label: 'Icon', value: p.icon,
-        set: (v) => commit((d) => { const q = d.profiles[S.p]; if (!v || v.startsWith('app:')) delete q.icon; else q.icon = v; }, { panel: true }),
+        label: 'Icon', value: p.icon, apps: false,
+        set: (v) => commit((d) => setOrDel(d.profiles[S.p], 'icon', v), { panel: true }),
       }),
       hint(profileApp(p)
         ? `Settings shows ${profileApp(p).name}’s own icon for this profile, as it’s installed here; this one where it isn’t.`
@@ -5261,32 +5405,41 @@ function appsSection(p) {
     apps.length && P().stay_in_calls ? hint('While one of these apps uses the microphone or camera, this profile stays on the hub whatever app you’re in, and comes back by itself when a call starts. Its keys can reach the call with “Shortcut in another app”.') : null);
 }
 
-/** General › Updates: the daily check, and what it found. */
-function updatesSection() {
+/** The button that asks for a newer MisterHUB, and under it what came of it. */
+function updateChecker() {
   const u = S.updateCheck;
   const found = S.update;
-  let status;
-  if (u === 'checking') status = hint('Checking…');
-  else if (found) {
-    status = h('div', null, hint(`MisterHUB ${found.version} is out.`), h('div', { class: 'row' },
-      S.portable ? null : h('button', { class: 'btn small primary', onclick: () => installUpdate() }, 'Update now'),
-      h('button', { class: `btn small${S.portable ? ' primary' : ''}`, onclick: () => MH.call('updatePage') }, S.portable ? 'Download' : 'What’s new')),
-    S.portable ? hint('This copy is portable: quit MisterHUB, then unpack the new zip over this folder. Your settings in its data folder stay.') : null);
-  } else if (u && u.error) status = hint(`Couldn’t check: ${u.error}`, true);
-  else if (u) status = hint('You have the newest version.');
-  return section('Updates',
+  const checking = u === 'checking';
+  const check = h('button', { class: `btn small${found ? '' : ' primary'}`, disabled: checking, onclick: () => checkUpdate() },
+    checking ? 'Checking…' : 'Check for updates');
+  let status = null;
+  if (found) status = hint(`MisterHUB ${found.version} is out. You have ${S.version}.`);
+  else if (u?.error) status = hint(`Couldn’t check: ${u.error}`, true);
+  else if (u && !checking) status = hint(`MisterHUB ${S.version} is the newest version.`);
+  return [
+    h('div', { class: 'row' },
+      found && !S.portable ? h('button', { class: 'btn small primary', onclick: () => installUpdate() }, 'Update now') : null,
+      found ? h('button', { class: `btn small${S.portable ? ' primary' : ''}`, onclick: () => MH.call('updatePage') }, S.portable ? 'Download' : 'What’s new') : null,
+      check),
+    h('div', { role: 'status', class: 'update-said' }, status),
+    found && S.portable ? hint('This copy is portable: quit MisterHUB, then unpack the new zip over this folder. Your settings in its data folder stay.') : null,
+  ];
+}
+
+/** General › Updates: checking now, and the daily check. */
+function updatesSection() {
+  return section('Updates', updateChecker(),
     toggle('Look for a newer MisterHUB once a day', S.doc.update_check !== false,
       (on) => commit((d) => setOrDel(d, 'update_check', on ? undefined : false), { panel: true })),
-    hint('MisterHUB asks GitHub for its newest release. Nothing about you or this PC is sent.'),
-    h('div', { class: 'row' },
-      h('button', { class: 'btn small', disabled: u === 'checking', onclick: () => checkUpdate() }, 'Check now'),
-      h('span', { class: 'hint', style: { marginTop: 0 } }, `MisterHUB ${S.version}`)),
-    status);
+    hint('MisterHUB asks GitHub for its newest release. Nothing about you or this PC is sent.'));
 }
 
 async function checkUpdate() {
+  if (S.updateCheck === 'checking') return;
+  // Only the pages with the button: another one may be being typed in by the time it's answered.
+  const show = () => { if (S.sel.t === 'general' || S.sel.t === 'about') renderPanel(); };
   S.updateCheck = 'checking';
-  renderPanel();
+  show();
   try {
     const r = await MH.call('updateCheck', { force: true });
     S.update = r.newer;
@@ -5294,7 +5447,7 @@ async function checkUpdate() {
   } catch (e) {
     S.updateCheck = { error: e.message };
   }
-  renderPanel();
+  show();
 }
 
 async function installUpdate() {
@@ -5342,15 +5495,25 @@ async function autostart(on) {
 }
 
 function generalPanel() {
+  const talk = S.doc.sounds?.push_to_talk || '';
+  const talkProblem = h('div', { class: 'hint bad' }, talk ? comboProblem(talk) : '');
+  const talkKeys = h('input', {
+    type: 'text', class: 'mono', value: talk, placeholder: 'f13', spellcheck: 'false', 'aria-label': 'Keys to hold while a sound plays',
+    oninput: (e) => {
+      const v = e.target.value.trim();
+      talkProblem.textContent = v ? tr(comboProblem(v) || '') : '';
+      soundSetting('push_to_talk', v, false, 'sounds:talk');
+    },
+  });
   return [
     panelHead('General', `MisterHUB ${S.version}`),
+    updatesSection(),
     section('Start-up', field('Profile when MisterHUB starts', h('select', {
       'aria-label': 'Profile when MisterHUB starts',
       onchange: (e) => commit((d) => { d.profile = e.target.value; }, { panel: true }),
     }, S.doc.profiles.map((p) => h('option', { value: p.name, selected: p.name === startProfileName() }, raw(p.name))))),
     S.autostart === undefined ? null : toggle(S.os === 'windows' ? 'Start with Windows' : 'Start at sign-in', S.autostart, (on) => autostart(on)),
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => startTour() }, 'Show the tour again'))),
-    updatesSection(),
     section('Appearance', field('This window', seg(
       [['system', likeSystem()], ['light', 'Light'], ['dark', 'Dark']], theme(),
       (v) => commit((d) => setOrDel(d, 'theme', v === 'system' ? undefined : v), { panel: true }))),
@@ -5385,6 +5548,13 @@ function generalPanel() {
     section('Hub', toggle('Warn when the base keeps the PC awake', S.doc.tilt_warning !== false,
       (on) => commit((d) => setOrDel(d, 'tilt_warning', on ? undefined : false), { panel: true })),
     hint('Standing at an angle, the base sends tilt reports that Windows counts as you using the PC, so it never sleeps. Lying flat, it stops. Turn this off if your hub stays on a stand.')),
+    section('Sounds',
+      S.os !== 'windows' ? null : soundOutput(S.doc.sounds?.output, (v) => soundSetting('output', v, true)),
+      S.os !== 'windows' ? null : hint('For keys that play a sound. To let a call or a game hear them, install a virtual audio cable, pick it here, and choose the same cable as the microphone there.'),
+      field('Keys to hold while a sound plays', h('div', { class: 'row' }, h('div', { class: 'grow' }, talkKeys), h('button', {
+        class: 'btn small', onclick: () => startRecording(talkKeys, (combo) => { if (combo) soundSetting('push_to_talk', combo, true); }),
+      }, 'Record')), talkProblem),
+      hint('For push to talk: set the same keys in the call or game. Empty holds none.')),
     section('Weather',
       field('Place', h('input', {
         type: 'text', value: S.doc.weather?.place || '', placeholder: 'Berlin, or 52.52, 13.41', 'aria-label': 'Weather place',
@@ -5436,6 +5606,7 @@ function signInSection(service, onOff, { idLabel, idName, placeholder, page, pag
         }
         S.who[service] = got || '';
         S.discordAsked = false;
+        S.discordSoundsAsked = false;
         toast(`Signed in to ${name}.`);
       } catch (e) {
         if (current()) toast(`${name}: ${tr(e.message)}`);
@@ -5457,7 +5628,7 @@ function signInSection(service, onOff, { idLabel, idName, placeholder, page, pag
       kids.push(h('div', { class: 'row' }, h('div', { class: 'grow' }, who ? `Signed in as ${who}` : 'Signed in'),
         h('button', {
           class: 'btn small', 'aria-label': `Sign out of ${name}`, onclick: () => MH.call(`${service}SignOut`, { client_id: at.client_id || '' })
-            .then(() => { S.who[service] = null; S.discordChannels = null; toast(`Signed out of ${name}.`); renderPanel(); }).catch((e) => toast(`${name}: ${tr(e.message)}`)),
+            .then(() => { S.who[service] = null; S.discordChannels = null; S.discordSounds = null; toast(`Signed out of ${name}.`); renderPanel(); }).catch((e) => toast(`${name}: ${tr(e.message)}`)),
         }, 'Sign out')));
     } else {
       kids.push(h('div', { class: 'row' },
@@ -5553,6 +5724,13 @@ function loadDiscordChannels(force = false) {
   S.discordAsked = true;
   MH.call('discordChannels', { client_id: S.doc.discord.client_id })
     .then((r) => { S.discordChannels = r; renderPanel(); }).catch((e) => { if (force) toast(`Discord: ${tr(e.message)}`); });
+}
+/** The sounds of Discord's soundboard. One that doesn't tell leaves the choice out. */
+function loadDiscordSounds(force = false) {
+  if (!S.doc.discord?.client_id || (S.discordSoundsAsked && !force)) return;
+  S.discordSoundsAsked = true;
+  MH.call('discordSounds', { client_id: S.doc.discord.client_id })
+    .then((r) => { S.discordSounds = r; if (force || !busy()) renderPanel(); }).catch((e) => { if (force) toast(`Discord: ${tr(e.message)}`); });
 }
 /** Who is signed in to Twitch or Discord: a name, null for nobody, undefined until it's known. */
 function loadWho(service, force = false) {
@@ -5857,6 +6035,7 @@ function aboutPanel() {
       h('div', null,
         h('div', { class: 'about-name' }, 'MisterHUB'),
         h('div', { class: 'hint', style: { marginTop: '2px' } }, 'Open-source software for the Cooler Master MasterHUB. No account, and nothing about you is sent anywhere.'))),
+    section('Updates', updateChecker()),
     S.donate ? section('Support MisterHUB',
       hint('MisterHUB is free and made in spare time. If it’s useful to you, a donation helps keep it going.'),
       h('div', { class: 'row', style: { marginTop: '10px' } }, link('donate', 'Donate', true))) : null,
@@ -6187,42 +6366,46 @@ async function browseCatalog() {
   if (!list) return;
   S.catalog = list;
   let q = '';
-  const picked = await modal({
-    title: 'Plugins',
-    wide: true,
-    buttons: [{ label: 'Close', value: null }],
-    body: (done) => {
-      const box = h('div', { class: 'gallery-list' });
-      const search = h('input', {
-        type: 'search', class: 'lib-search', placeholder: `Search ${list.length} plugins`, 'aria-label': 'Search the plugins',
-        oninput: (ev) => { q = ev.target.value; draw(); },
-      });
-      const card = (e) => h('button', { class: 'gallery-card', onclick: () => done(e) },
-        h('div', { class: 'card-title' }, e.icon ? h('span', { class: 'card-icon gallery-icon' }, iconEl(e.icon)) : letterTile(e.name, 'card-icon gallery-icon'), h('strong', null, raw(e.name)),
-          e.installed == null ? null : h('span', { class: 'badge' }, e.newer ? 'Update' : 'Added')),
-        h('p', null, e.about),
-        h('p', { class: 'hint' }, [raw(e.author), ' · ', raw(e.license)]));
-      const draw = () => {
-        const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const hits = list.filter((e) => {
-          const all = [e.name, e.author, e.needs, ...[e.about, e.group].flatMap((s) => [s, tr(s)])].join(' ').toLowerCase();
-          return words.every((w) => all.includes(w));
+  await browse((place) => {
+    const picked = modal({
+      title: 'Plugins',
+      wide: true,
+      buttons: [{ label: 'Close', value: null }],
+      body: (done) => {
+        const box = h('div', { class: 'gallery-list' });
+        const search = h('input', {
+          type: 'search', class: 'lib-search', placeholder: `Search ${list.length} plugins`, 'aria-label': 'Search the plugins', value: q,
+          oninput: (ev) => { q = ev.target.value; draw(); },
         });
-        const groups = [...new Set(hits.map((e) => e.group))];
-        box.replaceChildren(...(hits.length ? groups.flatMap((g) => [g ? h('h3', { class: 'gallery-group' }, g) : '', h('div', { class: 'gallery-grid' }, hits.filter((e) => e.group === g).map(card))])
-          : [h('div', { class: 'lib-none' }, list.length ? 'No plugin has that name.' : 'There are no plugins for this system yet.')]));
-      };
-      draw();
-      return h('div', { class: 'gallery' },
-        hint('Free Stream Deck plugins that were checked to run in MisterHUB. Each comes from its author’s own page on GitHub.'),
-        h('div', { class: 'lib-find' }, icon('search'), search),
-        box);
-    },
-  });
-  if (picked) await catalogPlugin(picked);
+        place.box = box;
+        const card = (e) => galleryCard(place, e, done,
+          h('div', { class: 'card-title' }, e.icon ? h('span', { class: 'card-icon gallery-icon' }, iconEl(e.icon)) : letterTile(e.name, 'card-icon gallery-icon'), h('strong', null, raw(e.name)),
+            e.installed == null ? null : h('span', { class: 'badge' }, e.newer ? 'Update' : 'Added')),
+          h('p', null, e.about),
+          h('p', { class: 'hint' }, [raw(e.author), ' · ', raw(e.license)]));
+        const draw = () => {
+          const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+          const hits = list.filter((e) => {
+            const all = [e.name, e.author, e.needs, ...[e.about, e.group].flatMap((s) => [s, tr(s)])].join(' ').toLowerCase();
+            return words.every((w) => all.includes(w));
+          });
+          const groups = [...new Set(hits.map((e) => e.group))];
+          box.replaceChildren(...(hits.length ? groups.flatMap((g) => [g ? h('h3', { class: 'gallery-group' }, g) : '', h('div', { class: 'gallery-grid' }, hits.filter((e) => e.group === g).map(card))])
+            : [h('div', { class: 'lib-none' }, list.length ? 'No plugin has that name.' : 'There are no plugins for this system yet.')]));
+        };
+        draw();
+        return h('div', { class: 'gallery' },
+          hint('Free Stream Deck plugins that were checked to run in MisterHUB. Each comes from its author’s own page on GitHub.'),
+          h('div', { class: 'lib-find' }, icon('search'), search),
+          box);
+      },
+    });
+    keptPlace(place);
+    return picked;
+  }, catalogPlugin);
 }
 
-/** One plugin of the catalog: who made it, what it is, and Add. */
+/** One plugin of the catalog: who made it, what it is, and Add. True once it's being added. */
 async function catalogPlugin(e) {
   const mb = (e.size / 1e6).toFixed(e.size < 1e7 ? 1 : 0);
   const fresh = e.installed == null;
@@ -6247,13 +6430,14 @@ async function catalogPlugin(e) {
       fresh || e.newer ? h('div', { class: 'notice' }, h('strong', null, 'A plugin is a program.'), ' ', 'It runs as you and can do whatever you can: read your files, use the network, start other programs. The fingerprint only proves that the file is the one that was checked, not that it’s safe. Add it if you trust its author.') : null,
     ],
   });
-  if (!ok) return;
+  if (!ok) return false;
   const r = await fetched(fresh ? `Adding ${e.name}` : `Updating ${e.name}`, `Couldn’t add ${e.name}`, () => MH.call('catalogAdd', { uuid: e.uuid, sha256: e.sha256 }),
     () => MH.call('catalogCancel').catch(() => {}));
-  if (!r) return;
+  if (!r) return false;
   toast(r.queued ? `Adding ${e.name}…` : `Added ${e.name}.`);
   await loadPlugins();
   loadCatalog();
+  return true;
 }
 
 /* ------------------------------------------------------------------ profiles */
@@ -6322,6 +6506,312 @@ async function newProfile(copy) {
   showPicked();
 }
 const duplicateProfile = () => newProfile(true);
+
+/** A sound file's name as a key's label: “03_air-horn.mp3” is “Air horn”. */
+function soundName(file) {
+  const name = file.split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+  const said = name.replace(/[_-]+/g, ' ').replace(/^\s*\d+[\s.)]+(?=\S)/, '').replace(/\s+/g, ' ').trim() || name;
+  return said[0].toUpperCase() + said.slice(1);
+}
+
+/** A key's color on a soundboard: a run through the colors, over `n` keys. */
+function boardColor(i, n) {
+  const hue = 262 + (i / Math.max(n, 10)) * 250;
+  const f = (k) => { const x = (k + hue / 30) % 12; return Math.round(255 * (0.42 - 0.27 * Math.max(-1, Math.min(x - 3, 9 - x, 1)))); };
+  return `#${[f(0), f(8), f(4)].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+/** A key that plays `sound`, a file and the name on its key. */
+const soundKey = (key, sound, color) => ({ key, color, icon: sound.icon || 'music', ...(sound.app_icon ? { app_icon: sound.app_icon } : {}), icon_color: '#FFFFFF', label: sound.name, action: { sound: sound.file } });
+
+/** How many sounds a profile holds: eight to a page, with more than one page. */
+const MAX_BOARD = 8 * MAX_PAGES;
+
+/** Pages of keys for `sounds`: ten keys to a page, with one to stop the sounds on each, and one to
+ * turn the page when there's more than one. */
+function soundPages(sounds) {
+  const many = sounds.length > 9;
+  const per = many ? 8 : 9;
+  const pages = [];
+  for (let at = 0; at < sounds.length && pages.length < MAX_PAGES; at += per) {
+    const some = sounds.slice(at, at + per);
+    const keys = some.map((s, i) => soundKey(i, s, boardColor(at + i, sounds.length)));
+    keys.push({ key: per, color: '#C62828', icon: 'stop', icon_color: '#FFFFFF', label: tr('Stop'), action: { sound: 'stop' } });
+    if (many) keys.push({ key: 9, icon: 'tabler-filled:dots', icon_color: '#FFFFFF', label: tr('More'), action: { page: 'next' } });
+    pages.push({ keys });
+  }
+  return pages;
+}
+
+/** The largest file that can be dropped on the window (LARGEST in settings/dropped.rs). */
+const MAX_DROP = 20 * 1024 * 1024;
+const SOUND_FILE = /\.(mp3|wav|m4a|aac|wma|flac|ogg|opus)$/i;
+const PICTURE_FILE = /\.(png|jpe?g|gif)$/i;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+
+/** The files in a drop, with those in the folders among them. Folders in those aren't looked at. */
+async function droppedFiles(dt) {
+  // Both have to be asked for before the drop is over.
+  const entries = [...dt.items].map((i) => i.webkitGetAsEntry?.());
+  const files = [...dt.files];
+  const out = [];
+  let folder = '';
+  for (const [i, file] of files.entries()) {
+    const dir = entries[i]?.isDirectory ? entries[i] : null;
+    if (!dir) { out.push(file); continue; }
+    folder ||= dir.name;
+    const reader = dir.createReader();
+    const inside = [];
+    // It gives them a hundred at a time.
+    for (;;) {
+      const some = await new Promise((done) => { reader.readEntries(done, () => done([])); });
+      if (!some.length) break;
+      inside.push(...some.filter((x) => x.isFile && SOUND_FILE.test(x.name)));
+    }
+    inside.sort((a, b) => a.name.localeCompare(b.name));
+    for (const x of inside) out.push(await new Promise((done) => { x.file(done, () => done(null)); }));
+  }
+  return { folder, files: out.filter(Boolean) };
+}
+
+/** Keep dropped sounds and pictures in MisterHUB's folder, as the page can't know where they are:
+ * `kept` are the sounds, `pictures` the pictures, `why` is why any wasn't. */
+async function keepFiles(files) {
+  const kept = [];
+  const pictures = [];
+  let why = '';
+  for (const f of files) {
+    const picture = PICTURE_FILE.test(f.name);
+    if (!picture && !SOUND_FILE.test(f.name)) { why = `“${f.name}” is neither a sound (MP3, WAV, M4A, AAC, WMA, FLAC, OGG, Opus) nor a picture (PNG, JPG, GIF).`; continue; }
+    if (f.size > MAX_DROP) { why = `“${f.name}” is larger than 20 MB: choose it with a button instead.`; continue; }
+    try {
+      const data = await new Promise((done, failed) => {
+        const r = new FileReader();
+        r.onload = () => done(String(r.result).split(',')[1] || '');
+        r.onerror = () => failed(new Error('it can’t be read'));
+        r.readAsDataURL(f);
+      });
+      const got = await MH.call('keepFile', { name: f.name, data });
+      (picture ? pictures : kept).push({ file: got.file, name: soundName(f.name), fresh: got.new });
+    } catch (e) {
+      why = `Couldn’t add “${f.name}”: ${e.message || e}`;
+    }
+  }
+  return { kept, pictures, why };
+}
+
+/** Remove those of `kept` that were kept just now: nothing uses them after all. */
+function forgetFiles(kept) {
+  const files = kept.filter((x) => x.fresh).map((x) => x.file);
+  if (files.length) MH.call('forgetFiles', { files }).catch(() => {});
+}
+
+/** Put dropped files on keys: a picture is the icon of key `at`, which it was dropped on. Sounds go
+ * on that key and the empty ones after it; dropped on none, on the empty ones. */
+async function dropFiles(dropped, at) {
+  const [name, page] = [P().name, curPage()];
+  const { files } = await dropped;
+  const { kept, pictures, why } = await keepFiles(files);
+  const p = S.doc.profiles.find((x) => x.name === name);
+  if (!p) return;
+  // On no key in particular, a picture has no use.
+  const [logo, ...others] = at === null ? [null, ...pictures] : pictures;
+  forgetFiles(others);
+  if (logo && at !== null && !kept.length) {
+    commit(() => {
+      const k = keyEnsure(p, at, page);
+      k.icon = PICTURE + logo.file;
+      delete k.app_icon;
+      if (k.display === 'label') delete k.display;
+    }, { panel: true });
+    if (P().name === name && curPage() === page) select({ t: 'key', i: at });
+    toast(others.length ? 'A key shows one picture: the first is its icon now.' : `That picture is key ${at + 1}’s icon now.`);
+    return;
+  }
+  if (!kept.length) { toast(why || (pictures.length ? 'Drop a picture on the key it’s for.' : 'There are no sounds in that.')); return; }
+  if (logo && kept.length === 1) kept[0].icon = PICTURE + logo.file;
+  else if (logo) forgetFiles([logo]);
+  const start = at ?? 0;
+  const free = Array.from({ length: 15 }, (_, n) => (start + n) % 15).filter((i) => i === at || !keyHas(keyOf(p, i, page)));
+  const put = kept.slice(0, free.length);
+  const left = kept.slice(free.length);
+  forgetFiles(left);
+  if (!put.length) { toast('Every key on this page is taken. Drop it on the key it should replace.'); return; }
+  commit(() => {
+    put.forEach((s, n) => putKey(p, free[n], soundKey(free[n], s, boardColor(free[n], 10)), page));
+  }, { panel: true });
+  if (P().name === name && curPage() === page) select({ t: 'key', i: free[0] });
+  toast(left.length ? `This page had room for ${put.length} of ${kept.length} sounds.`
+    : why || (put.length === 1 ? `“${put[0].name}” is on key ${free[0] + 1}.` : `${put.length} sounds are on their keys.`));
+}
+
+/** Make a soundboard: add sounds, listen to them, name and order them, and get a profile with a
+ * key for each. */
+async function soundboardMaker() {
+  const sounds = [];
+  const fresh = new Set();
+  let busy = 0;
+  let over = false;
+  let on = null;
+  let named = false;
+  let boardIcon = 'music';
+  await iconList();
+  const base = S.doc.profiles.find((p) => p.name === 'Base') || await MH.call('baseProfile').catch(() => null);
+  const newBase = base && !S.doc.profiles.some((p) => p.name === 'Base') ? base : null;
+  const nameIn = h('input', { type: 'text', value: uniqueName(tr('My sounds')), 'aria-label': 'Name', oninput: () => { named = true; } });
+  const list = h('div', { class: 'maker-list' });
+  const said = h('p', { class: 'hint maker-said', role: 'status' });
+  const keys = h('div', { class: 'maker-keys' });
+  const listen = (file) => {
+    on = file;
+    MH.call('hearSound', { file }).catch(() => {});
+    draw();
+    if (!file) return;
+    const look = async () => {
+      if (on !== file || over) return;
+      const got = await MH.call('heard', { file }).catch(() => null);
+      if (on !== file || over) return;
+      if (got?.wrong) said.textContent = tr(got.wrong);
+      if (got?.on) { setTimeout(look, 300); return; }
+      on = null;
+      draw();
+    };
+    setTimeout(look, 600);
+  };
+  const move = (i, by) => { sounds.splice(i + by, 0, sounds.splice(i, 1)[0]); draw(); };
+  let later = 0;
+  const drawKeys = () => keys.replaceChildren(miniKeys({ keys: soundPages(sounds)[0]?.keys || [] }, base || undefined));
+  const iconOf = (s) => (s.app_icon ? h('img', { class: 'app-thumb', src: appIconUrl(s.app_icon), alt: '' }) : iconEl(s.icon || 'music') || icon('image'));
+  const row = (s, i) => h('div', {
+    class: 'maker-row',
+    // A picture dropped on a sound is that sound's icon.
+    ondragover: (e) => { if (hasFiles(e)) e.currentTarget.classList.add('over'); },
+    ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove('over'); },
+    'data-row': i,
+  },
+    h('button', { class: `btn small icon-btn${on === s.file ? ' on' : ''}`, 'aria-label': `Listen to “${s.name}”`, title: on === s.file ? 'Stop' : 'Listen', 'aria-pressed': String(on === s.file), onclick: () => listen(on === s.file ? null : s.file) }, icon(on === s.file ? 'stop' : 'play')),
+    h('button', { class: 'btn small icon-btn own', 'aria-label': `Icon of “${s.name}”`, title: 'Icon', onclick: () => pickFor(s) }, iconOf(s)),
+    h('input', {
+      type: 'text', value: s.name, 'aria-label': `Name on key ${i + 1}`, spellcheck: 'false',
+      oninput: (e) => { s.name = e.target.value; clearTimeout(later); later = setTimeout(drawKeys, 250); },
+    }),
+    h('button', { class: 'btn small icon-btn up', 'aria-label': `Move “${s.name}” up`, title: 'Move up', disabled: i === 0, onclick: () => move(i, -1) }, icon('chevron')),
+    h('button', { class: 'btn small icon-btn', 'aria-label': `Move “${s.name}” down`, title: 'Move down', disabled: i === sounds.length - 1, onclick: () => move(i, 1) }, icon('chevron')),
+    h('button', { class: 'btn small icon-btn', 'aria-label': `Remove “${s.name}”`, title: 'Remove', onclick: () => { sounds.splice(i, 1); if (on === s.file) listen(null); else draw(); } }, icon('x')));
+  const draw = () => {
+    if (over) return;
+    keepFocus(list, () => list.replaceChildren(...(sounds.length ? sounds.map(row)
+      : [h('div', { class: 'maker-none' }, h('strong', null, 'Drop sounds here'), h('span', null, 'MP3, WAV, M4A, AAC, WMA, FLAC, OGG or Opus, or a whole folder of them. A picture dropped on a sound is its icon.'))])));
+    drawKeys();
+    const make = $('#modal .btn.primary');
+    if (make) make.disabled = !sounds.length || busy > 0;
+  };
+  /** What there is now, unless something went wrong. */
+  const tell = (why) => {
+    const pages = soundPages(sounds).length;
+    said.textContent = tr(why || (busy ? 'Adding…' : sounds.length > MAX_BOARD ? `A profile holds ${MAX_BOARD} sounds: the ones after that are left out.`
+      : pages > 1 ? `${sounds.length} sounds on ${pages} pages. Each page has a key that stops them.`
+        : sounds.length ? 'One key stops them all. Pressing a key again stops its sound.' : ''));
+  };
+  /** Choosing an icon takes the window's place for a moment (see below). */
+  let close = null;
+  const pickFor = (s) => close({ s });
+  const add = async (get, at = null) => {
+    busy += 1;
+    draw(); tell();
+    let why = '';
+    try {
+      const got = await get();
+      for (const s of got?.kept || []) if (s.fresh) fresh.add(s.file);
+      const pictures = got?.pictures || [];
+      for (const x of pictures) if (x.fresh) fresh.add(x.file);
+      const [logo] = pictures;
+      if (logo && at) { at.icon = PICTURE + logo.file; delete at.app_icon; } else if (logo) { boardIcon = PICTURE + logo.file; drawIcon(); }
+      why = got?.why || (got && !got.kept.length && !logo ? 'There are no sounds in that.' : '');
+      // The same sound twice would only be two keys that do the same.
+      const more = (got?.kept || []).filter((s, i, all) => !sounds.some((x) => x.file === s.file) && all.findIndex((x) => x.file === s.file) === i);
+      sounds.push(...more.map(({ file, name }) => ({ file, name })));
+      if (got?.folder && !named && more.length) { nameIn.value = uniqueName(got.folder); named = true; }
+    } catch (e) {
+      why = tr(e.message || String(e));
+    }
+    busy -= 1;
+    if (over) { tidy([]); return; }
+    draw(); tell(why);
+  };
+  /** Files that were kept for this and aren't on it go again. */
+  const tidy = (used) => {
+    const files = [...fresh].filter((f) => !used.includes(f));
+    fresh.clear();
+    if (files.length) MH.call('forgetFiles', { files }).catch(() => {});
+  };
+  const from = (files) => files.map((file) => ({ file, name: soundName(file) }));
+  const boardBtn = h('button', { class: 'icon-btn maker-icon', title: 'The soundboard’s icon', 'aria-label': 'The soundboard’s icon', onclick: () => pickFor(null) });
+  const drawIcon = () => boardBtn.replaceChildren(iconEl(boardIcon) || icon('image'));
+  let box = null;
+  const show = () => modal({
+    title: 'Make a soundboard',
+    wide: true,
+    buttons: [{ label: 'Cancel', value: null }, { label: 'Make soundboard', value: true, kind: 'primary' }],
+    body: (done) => {
+      close = done;
+      box ||= h('div', {
+        class: 'maker',
+        ondragover: (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; box.classList.add('over'); } },
+        ondragleave: (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove('over'); },
+        ondrop: (e) => {
+          box.classList.remove('over');
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          const dropped = droppedFiles(e.dataTransfer);
+          add(async () => { const { folder, files } = await dropped; return { folder, ...await keepFiles(files) }; }, sounds[e.target.closest('[data-row]')?.dataset.row] || null);
+        },
+      },
+      h('div', { class: 'maker-side' },
+        h('div', { class: 'field' }, h('label', null, 'Name'), h('div', { class: 'row' }, boardBtn, h('div', { class: 'grow' }, nameIn))),
+        keys,
+        h('div', { class: 'maker-add' },
+          h('button', { class: 'btn', onclick: () => add(async () => { const files = await MH.call('pickSounds'); return files && { kept: from(files) }; }) }, icon('plus'), 'Add sounds…'),
+          h('button', { class: 'btn', onclick: () => add(async () => { const got = await MH.call('soundsInFolder'); return got && { folder: got.name, kept: from(got.files) }; }) }, icon('plus'), 'Add a folder…'))),
+      h('div', { class: 'maker-main' }, list, said));
+      return box;
+    },
+  });
+  drawIcon();
+  let ok;
+  for (;;) {
+    const made = show();
+    draw();
+    $('#modal .maker-add .btn')?.focus();
+    ok = await made;
+    if (!ok?.s && ok?.s !== null) break;
+    // Its icon, then back to where it was; unless something else took over meanwhile.
+    const { s } = ok;
+    const before = putAway;
+    const v = await pickIcon(s ? s.icon : boardIcon, !!s);
+    ok = null;
+    if (dialog || putAway !== before) break;
+    if (v?.startsWith('app:')) s.app_icon = v.slice(4);
+    else if (v && s) { s.icon = v; delete s.app_icon; } else if (v) { boardIcon = v; drawIcon(); }
+  }
+  over = true;
+  clearTimeout(later);
+  MH.call('hearSound', { file: null }).catch(() => {});
+  if (!ok || !sounds.length) { tidy([]); return; }
+  const pages = soundPages(sounds);
+  tidy([boardIcon, ...pages.flatMap((p) => p.keys.flatMap((k) => [k.action.sound, k.icon]))].map((x) => ownPicture(x) || x));
+  commit((d) => {
+    if (newBase) d.profiles.push(newBase);
+    const board = { name: uniqueName(nameIn.value.trim() || tr('My sounds')), icon: boardIcon, base: 'Base', ...sameStyle() };
+    if (pages.length > 1) board.pages = pages; else board.keys = pages[0].keys;
+    d.profiles.push(board);
+    S.p = d.profiles.length - 1;
+  }, { panel: true });
+  S.sel = { t: 'none' };
+  renderAll();
+  showPicked();
+  toast(`Added “${P().name}”. Click a key to change its icon, color or volume.`);
+}
 
 /** A key as a small picture, with made-up readings. */
 function miniKey(k, pad = {}) {
@@ -6392,57 +6882,62 @@ async function browseGallery(kind = 'app') {
   const kindOf = (e) => (e.kind === 'game' ? 'game' : 'app');
   const count = (k) => list.filter((e) => kindOf(e) === k).length;
   let q = '';
-  const picked = await modal({
-    title: 'Profile gallery',
-    wide: true,
-    buttons: [{ label: 'Close', value: null }],
-    body: (done) => {
-      const box = h('div', { class: 'gallery-list' });
-      const tabs = h('div', { class: 'seg gallery-tabs', role: 'tablist' });
-      const search = h('input', {
-        type: 'search', class: 'lib-search', 'aria-label': 'Search the gallery',
-        oninput: (ev) => { q = ev.target.value; draw(); },
-      });
-      const card = (e) => h('button', { class: 'gallery-card', onclick: () => done(e) },
-        h('div', { class: 'card-title' }, profileIcon({ apps: e.apps, icon: e.icon }, 'card-icon gallery-icon') || letterTile(e.title, 'card-icon gallery-icon'), h('strong', null, e.title),
-          e.tested ? null : h('span', { class: 'badge', title: 'Made from the app’s documentation; nobody has tried it with the app yet' }, 'Untested')),
-        h('p', null, e.about));
-      const draw = () => {
-        keepFocus(tabs, () => tabs.replaceChildren(...[['app', 'Apps'], ['game', 'Games']].map(([k, label]) => h('button', {
-          class: k === kind ? 'on' : '', role: 'tab', 'aria-selected': String(k === kind),
-          onclick: () => { if (k !== kind) { kind = k; box.scrollTop = 0; draw(); } },
-        }, label, ' ', h('span', { class: 'n' }, count(k))))));
-        oneStop(tabs);
-        search.placeholder = tr(kind === 'game' ? `Search ${count(kind)} games` : `Search ${count(kind)} apps`);
-        const words = q.trim().toLowerCase();
-        const matches = (e) => !words || `${e.title} ${e.about} ${(e.apps || []).join(' ')} ${e.group || ''}`.toLowerCase().includes(words);
-        const hits = list.filter((e) => kindOf(e) === kind && matches(e));
-        const parts = groups.flatMap((g) => {
-          const these = hits.filter((e) => (e.group || 'More') === g);
-          return these.length ? [h('h3', { class: 'gallery-group' }, g, h('span', { class: 'n' }, these.length)), h('div', { class: 'gallery-grid' }, these.map(card))] : [];
+  await browse((place) => {
+    const picked = modal({
+      title: 'Profile gallery',
+      wide: true,
+      buttons: [{ label: 'Close', value: null }],
+      body: (done) => {
+        const box = h('div', { class: 'gallery-list' });
+        const tabs = h('div', { class: 'seg gallery-tabs', role: 'tablist' });
+        const search = h('input', {
+          type: 'search', class: 'lib-search', 'aria-label': 'Search the gallery', value: q,
+          oninput: (ev) => { q = ev.target.value; draw(); },
         });
-        // Nothing here, but the other half has it: say so rather than "no profile".
-        const other = kind === 'game' ? 'app' : 'game';
-        const elsewhere = words ? list.filter((e) => kindOf(e) === other && matches(e)).length : 0;
-        box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'lib-none' },
-          !count(kind) ? 'The gallery is empty for now.'
-            : elsewhere ? h('button', { class: 'btn small', onclick: () => { kind = other; draw(); } }, other === 'game' ? `Found in Games (${elsewhere})` : `Found in Apps (${elsewhere})`)
-              : 'No profile has that name.')]));
-      };
-      draw();
-      return h('div', { class: 'gallery' },
-        tabs,
-        h('div', { class: 'lib-find' }, icon('search'), search),
-        box);
-    },
-  });
-  if (picked) await galleryProfile(picked);
+        place.box = box;
+        const card = (e) => galleryCard(place, e, done,
+          h('div', { class: 'card-title' }, entryIcon(e), h('strong', null, e.title),
+            e.tested ? null : h('span', { class: 'badge', title: 'Made from the app’s documentation; nobody has tried it with the app yet' }, 'Untested')),
+          h('p', null, e.about));
+        const draw = () => {
+          keepFocus(tabs, () => tabs.replaceChildren(...[['app', 'Apps'], ['game', 'Games']].map(([k, label]) => h('button', {
+            class: k === kind ? 'on' : '', role: 'tab', 'aria-selected': String(k === kind),
+            onclick: () => { if (k !== kind) { kind = k; box.scrollTop = 0; draw(); } },
+          }, label, ' ', h('span', { class: 'n' }, count(k))))));
+          oneStop(tabs);
+          search.placeholder = tr(kind === 'game' ? `Search ${count(kind)} games` : `Search ${count(kind)} apps`);
+          const words = q.trim().toLowerCase();
+          const matches = (e) => !words || `${e.title} ${e.about} ${(e.apps || []).join(' ')} ${e.group || ''}`.toLowerCase().includes(words);
+          const hits = list.filter((e) => kindOf(e) === kind && matches(e));
+          const parts = groups.flatMap((g) => {
+            const these = hits.filter((e) => (e.group || 'More') === g);
+            return these.length ? [h('h3', { class: 'gallery-group' }, g, h('span', { class: 'n' }, these.length),
+              g === 'Soundboards' ? h('button', { class: 'btn small', onclick: () => { done(null); soundboardMaker(); } }, 'Make your own…') : null), h('div', { class: 'gallery-grid' }, these.map(card))] : [];
+          });
+          // Nothing here, but the other half has it: say so rather than "no profile".
+          const other = kind === 'game' ? 'app' : 'game';
+          const elsewhere = words ? list.filter((e) => kindOf(e) === other && matches(e)).length : 0;
+          box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'lib-none' },
+            !count(kind) ? 'The gallery is empty for now.'
+              : elsewhere ? h('button', { class: 'btn small', onclick: () => { kind = other; draw(); } }, other === 'game' ? `Found in Games (${elsewhere})` : `Found in Apps (${elsewhere})`)
+                : 'No profile has that name.')]));
+        };
+        draw();
+        return h('div', { class: 'gallery' },
+          tabs,
+          h('div', { class: 'lib-find' }, icon('search'), search),
+          box);
+      },
+    });
+    keptPlace(place);
+    return picked;
+  }, galleryProfile);
 }
 
-/** One gallery profile: its keys, what it does besides pressing keys, and Add. */
+/** One gallery profile: its keys, what it does besides pressing keys, and Add. True once added. */
 async function galleryProfile(entry) {
   const got = await fetched(`Add “${entry.title}”?`, `Couldn’t get “${entry.title}”`, () => MH.call('galleryGet', { id: entry.id }));
-  if (!got) return;
+  if (!got) return false;
   // Built on Base: MisterHUB has that one built in.
   let bases = got.bases || [];
   const last = bases.length ? bases[bases.length - 1] : got.profile;
@@ -6460,7 +6955,8 @@ async function galleryProfile(entry) {
         h('div', null,
           h('p', null, got.about),
           got.tested ? null : h('p', { class: 'hint' }, 'Nobody has tried this one with the app yet: its shortcuts come from the app’s own documentation.'),
-          got.source ? h('p', { class: 'hint' }, `Shortcuts from ${got.source}.`) : null)),
+          // A soundboard has none.
+          got.source && !got.sounds ? h('p', { class: 'hint' }, `Shortcuts from ${got.source}.`) : null)),
       h('h3', null, 'What it does besides pressing keys'),
       got.review.length
         ? h('ul', { class: 'review' }, got.review.map((r) => h('li', { class: r.level }, r.level === 'danger' ? icon('warn') : null, h('span', null, r.text))))
@@ -6469,8 +6965,11 @@ async function galleryProfile(entry) {
       got.notes?.length ? h('ul', { class: 'notes' }, got.notes.map((n) => h('li', null, n))) : null),
     buttons: [{ label: 'Cancel', value: false }, { label: danger.length ? 'Add anyway' : 'Add profile', value: true, kind: danger.length ? 'danger' : 'primary' }],
   });
-  if (!ok) return;
+  if (!ok) return false;
+  // Its sounds first: without them its keys would do nothing.
+  if (got.sounds && await fetched(`Add “${entry.title}”?`, 'Couldn’t get its sounds', () => MH.call('gallerySounds', { id: entry.id })) === null) return false;
   addWithBases(got.profile, bases);
+  return true;
 }
 
 /** Short names for live readings on the small key pictures. */
@@ -6618,6 +7117,8 @@ document.addEventListener('mousedown', (e) => { if (!$('#menu').contains(e.targe
 /** The dialog that's open: `close` puts it away as its first button would, and `must` says it's
  * a question about losing work, which has to be answered. */
 let dialog = null;
+/** How many dialogs were put away by something other than the person answering them. */
+let putAway = 0;
 
 function modal({ title, text, list, buttons, input, body, wide, must = false }) {
   // One at a time: the one before it is taken as given up on.
@@ -6642,7 +7143,7 @@ function modal({ title, text, list, buttons, input, body, wide, must = false }) 
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(buttons[0].value); }
       if (e.key === 'Enter' && field && e.target === field) { e.preventDefault(); e.stopPropagation(); done(field.value); }
     };
-    dialog = { close: () => done(buttons[0].value), must };
+    dialog = { close: () => { putAway += 1; done(buttons[0].value); }, must };
     if (input) field = h('input', { type: 'text', value: input.value, 'aria-label': input.label });
     back.replaceChildren(h('div', { class: `modal${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('h2', null, title),
@@ -6684,6 +7185,34 @@ async function fetched(title, failed, ask, giveUp = null) {
     const again = await modal({ title: failed, text: r.why, buttons: [{ label: 'Close', value: false }, { label: 'Try again', value: true, kind: 'primary' }] });
     if (!again) return null;
   }
+}
+
+/** A card of a list `browse` shows, which remembers where the list was when it's picked. */
+function galleryCard(place, e, done, ...kids) {
+  const card = h('button', { class: 'gallery-card', onclick: () => { place.id = e; place.top = place.box.scrollTop; done(e); } }, kids);
+  if (place.id === e) place.card = card;
+  return card;
+}
+
+/** Pick something from a list of cards and look it over; anything but adding it leads back to the
+ * list as it was. `show(place)` opens the list and gives what was picked, or null, and keeps in
+ * `place` what `keptPlace` needs. `look` says true once it's settled. */
+async function browse(show, look) {
+  const place = {};
+  for (;;) {
+    const picked = await show(place);
+    if (!picked) return;
+    const before = putAway;
+    // Something else took over meanwhile: the list doesn't come back over it.
+    if (await look(picked) || dialog || putAway !== before) return;
+  }
+}
+
+/** Put a list that's shown again where it was, with the keyboard on the card that was open. */
+function keptPlace(place) {
+  if (!place.card) return;
+  place.box.scrollTop = place.top;
+  place.card.focus({ preventScroll: true });
 }
 
 const askText = (title, label, value) => modal({

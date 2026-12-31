@@ -655,6 +655,12 @@ pub struct Service {
     countdown: Countdown,
     /// What the `stopwatch` action counts.
     stopwatch: Stopwatch,
+    /// The keys whose sound is playing.
+    sounding: [bool; 15],
+    /// The push-to-talk keys held down for what's playing.
+    talking: Vec<String>,
+    /// Whether they went down.
+    talks: bool,
     /// The app last seen in front, and its window's title, for looks that go by it.
     window: (String, String),
     /// When the hub was last touched, for the screensaver.
@@ -818,6 +824,9 @@ impl Service {
             dots: [None; 15],
             countdown: Countdown::default(),
             stopwatch: Stopwatch::default(),
+            sounding: [false; 15],
+            talking: Vec::new(),
+            talks: false,
             window: Default::default(),
             touched: Instant::now(),
             saver: None,
@@ -968,6 +977,7 @@ impl Service {
                 self.plugin_switch(s);
             }
             self.tick_menu();
+            self.tick_sounds();
             self.tick_anims();
             for cmd in std::mem::take(&mut self.once_lit) {
                 self.command(cmd, &ctl.status);
@@ -2112,7 +2122,7 @@ impl Service {
         };
         let scene = a.keys_anim.as_ref().and_then(|ka| ka.scene.clone());
         if let Some(tiles) = scene {
-            let faces = if on_scene(p, key, state) {
+            let faces = if on_scene(p, key, state) && self.sound_view(key).is_none() {
                 Some(self.scene_faces(&tiles, p, key, state, a.key_size())?)
             } else {
                 None
@@ -2130,6 +2140,7 @@ impl Service {
         }
         match p.key(key).and_then(|k| k.show) {
             Some(kind) => self.draw_live_key(a, key, &self.view(kind, false, Some(key))),
+            None if let Some(view) = self.sound_view(key) => self.draw_live_key(a, key, &view),
             None => {
                 let frames = key_faces(&self.renderer, p, key, state, None, a.key_size())?;
                 self.show_frames(a, AnimAt::Key(key), frames)
@@ -2426,6 +2437,7 @@ impl Service {
                     Pressable::Key(k) => Place::Key(k),
                     Pressable::Dial => Place::Dial,
                     Pressable::Knob(pos) => Place::Knob(pos),
+                    Pressable::Sound => return Err("that isn't on the hub".into()),
                 };
                 if how == How::Press && self.has_plugin(place) {
                     let mut redraw = self.deck.press(place, true);
@@ -2442,6 +2454,7 @@ impl Service {
                     let name = match control {
                         Pressable::Key(k) => format!("key:{k}"),
                         Pressable::Dial => "dial".to_owned(),
+                        Pressable::Sound => "sound".to_owned(),
                         Pressable::Knob(pos) => {
                             format!("knob:{}", format!("{pos:?}").to_lowercase())
                         }
@@ -3108,6 +3121,54 @@ impl Service {
             .collect()
     }
 
+    /// What `key` shows while its sound plays: how much longer it goes on, and the key's name.
+    /// Keys with a reading, looks or states of their own keep to those.
+    fn sound_view(&self, key: u8) -> Option<View> {
+        let k = self.profile().key(key)?;
+        let Some(Action::Sound(sound)) = &k.action else {
+            return None;
+        };
+        if k.show.is_some() || k.plugin.is_some() || k.toggle.is_some() {
+            return None;
+        }
+        let folder = self.config_path.parent().unwrap_or(Path::new("."));
+        let ends = crate::sound::playing(sound, folder)?;
+        Some(sound_reading(
+            ends,
+            k.label.as_deref().unwrap_or(""),
+            Instant::now(),
+        ))
+    }
+
+    /// Light up the keys whose sound plays, put them back once it's over, and hold down the
+    /// push-to-talk keys meanwhile.
+    fn tick_sounds(&mut self) {
+        let talk = crate::sound::talk();
+        // Everything the hub holds down goes up when it turns to another profile: not this.
+        let dropped = self.talks && !self.runner.is_holding(Pressable::Sound);
+        if talk != self.talking || dropped {
+            self.runner.let_go(Pressable::Sound);
+            self.talks = !talk.is_empty();
+            if self.talks
+                && let Err(e) = self.runner.hold(Pressable::Sound, &talk.join("+"))
+            {
+                log!("push to talk: {e:#}");
+                self.talks = false;
+            }
+            self.talking = talk;
+        }
+        let mut now = [false; 15];
+        for key in 0..15u8 {
+            now[key as usize] = self.sound_view(key).is_some();
+        }
+        if now != self.sounding {
+            let was = std::mem::replace(&mut self.sounding, now);
+            for key in (0..15u8).filter(|&k| was[k as usize] != now[k as usize]) {
+                self.redraw_key(key);
+            }
+        }
+    }
+
     /// Draw the keys whose dot changed. Which apps are open is looked at about once a second.
     fn refresh_dots(&mut self) {
         if self.asleep {
@@ -3240,7 +3301,8 @@ impl Service {
         self.refresh_status();
         self.refresh_dots();
         let (keys, dial) = self.live_shown();
-        if (keys.is_empty() && dial.is_none()) || self.saver.is_some() {
+        let sounding = self.sounding.contains(&true);
+        if (keys.is_empty() && dial.is_none() && !sounding) || self.saver.is_some() {
             return;
         }
         if (keys.iter().any(|(_, l)| *l == Live::AppVolume) || dial == Some(Live::AppVolume))
@@ -3252,6 +3314,11 @@ impl Service {
             .iter()
             .filter(|&&(k, _)| !self.is_covered(k))
             .map(|&(k, l)| (k, self.view(l, false, Some(k))))
+            .chain(
+                (0..15u8)
+                    .filter(|&k| self.sounding[k as usize] && !self.is_covered(k))
+                    .filter_map(|k| Some((k, self.sound_view(k)?))),
+            )
             .collect();
         let dial_view = dial.map(|l| self.view(l, true, None));
         let mut mods = std::mem::take(&mut self.mods);
@@ -4244,6 +4311,28 @@ impl Countdown {
                 art: Art::Plain,
             },
         }
+    }
+}
+
+/// A playing sound on its key: how much longer it goes on, over the key's name.
+fn sound_reading(ends: crate::sound::Ends, name: &str, now: Instant) -> View {
+    use crate::sound::Ends;
+    let (value, level) = match ends {
+        Ends::Unknown => ("\u{25b6}".to_owned(), Some(100)),
+        Ends::Never => ("\u{221e}".to_owned(), Some(100)),
+        Ends::At { end, total } => {
+            let left = end.saturating_duration_since(now);
+            let part = left.as_secs_f32() / total.as_secs_f32().max(0.001);
+            (clock_text(left), Some((part * 100.0).round() as u8))
+        }
+    };
+    let name = name.lines().next().unwrap_or("").trim();
+    View::Reading {
+        value,
+        caption: if name.is_empty() { "PLAYING" } else { name }.into(),
+        level,
+        dim: false,
+        art: Art::Plain,
     }
 }
 

@@ -42,7 +42,11 @@
 #                                  { sound = { file = "...", volume = 50, again = "restart" } }
 #                                  (again: "stop", when left out, "restart" or "overlap");
 #                                  { sound = { folder = "sounds" } } a random one of a folder's;
-#                                  { sound = "stop" } stops them
+#                                  { sound = "stop" } stops them. With loop = true it goes on
+#                                  until stopped; fade_in = 2, fade_out = 2 (seconds) and
+#                                  output = "CABLE Input", or ["default", "CABLE Input"], on
+#                                  Windows; push_to_talk = "v" holds a key meanwhile. [sounds]
+#                                  output = and push_to_talk = say it once for every sound
 #   { lighting = { effect = "breathing", color = "#FF0000" } }
 #                                  light the LEDs another way, with brightness and lights (as
 #                                  for status lights) if wanted, until the same again, another
@@ -63,7 +67,8 @@
 #                                  { ad = 60 }, { title = "..." }, { say = "..." }
 #                                  (all need [twitch] client_id = "..." and signing in)
 #   { discord = "mute" }           Discord: "mute", "deafen", "push_to_talk",
-#                                  "noise_suppression", "leave", { join = "<channel id>" }
+#                                  "noise_suppression", "leave", { join = "<channel id>" },
+#                                  { soundboard = "<sound id>", server = "<server id>" }
 #                                  (all need [discord] client_id = "..." and signing in)
 #   { home_assistant = { service = "light.toggle", entity = "light.desk" } }
 #                                  a Home Assistant service (needs [home_assistant])
