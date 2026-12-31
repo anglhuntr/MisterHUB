@@ -1368,7 +1368,8 @@ const TESTS = {
     });
   },
 
-  ...Object.fromEntries(['', 'de', 'es', 'fr', 'ja', 'zh-Hans'].map((lang) => [`choices fit on one line in the smallest window ${lang || 'en'}`, async (page) => {
+  // Measured in Windows' own font, which the texts are cut to: others are wider.
+  ...Object.fromEntries((process.platform === 'win32' ? ['', 'de', 'es', 'fr', 'ja', 'zh-Hans'] : []).map((lang) => [`choices fit on one line in the smallest window ${lang || 'en'}`, async (page) => {
     await page.size(980, 800);
     await page.open(lang && `lang=${lang}`);
     await page.run(async () => {
