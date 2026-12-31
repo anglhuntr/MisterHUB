@@ -996,7 +996,12 @@ const TESTS = {
       same([name('!', 'Digit1', { shiftKey: true }), name('w', 'KeyW', { ctrlKey: true, keyCode: 90 }), name('w', 'KeyW', { ctrlKey: true })], ['1', 'z', 'w'], 'without a map');
       same([name('Enter', 'Enter'), name('5', 'Numpad5'), name('F5', 'F5'), name('ArrowUp', 'ArrowUp'), name(' ', 'Space')], ['enter', '5', 'f5', 'up', 'space'], 'the others');
 
-      // AltGr is Ctrl and Alt together, held for as long as it is.
+      // On Windows AltGr is Ctrl and Alt together, held for as long as it is. Elsewhere it's a key
+      // of its own, and nothing is made up for it.
+      const system = (value) => Object.defineProperty(navigator, 'userAgent', { value, configurable: true });
+      system('X11; Linux');
+      same(modsOf(key('@', 'KeyQ', { modifierAltGraph: true })), { ctrl: false, shift: false, alt: false, win: false }, 'AltGr on Linux');
+      system('Windows NT 10.0');
       commit(() => putKey(P(), 9, { key: 9, action: { macro: [{ keys: '' }] } }));
       select({ t: 'key', i: 9 });
       const button = (text, inside = '#panel') => [...document.querySelectorAll(`${inside} button`)].find((b) => b.textContent.toLowerCase() === text.toLowerCase());
@@ -1004,14 +1009,13 @@ const TESTS = {
       const shown = () => [...document.querySelectorAll('.steps-shown li:not(.wait)')].map((x) => x.textContent);
       button('Record…').click();
       await until(() => S.macroRec, 'the recorder');
-      if (/Windows/.test(navigator.userAgent)) {
-        press('keydown', 'Control', 'ControlLeft', { ctrlKey: true });
-        press('keydown', 'AltGraph', 'AltRight', { modifierAltGraph: true });
-        press('keydown', '@', 'KeyQ', { modifierAltGraph: true });
-        press('keyup', '@', 'KeyQ', { modifierAltGraph: true });
-        press('keyup', 'AltGraph', 'AltRight');
-        same(shown(), ['ctrl+alt+q'], 'AltGr');
-      }
+      press('keydown', 'Control', 'ControlLeft', { ctrlKey: true });
+      press('keydown', 'AltGraph', 'AltRight', { modifierAltGraph: true });
+      press('keydown', '@', 'KeyQ', { modifierAltGraph: true });
+      press('keyup', '@', 'KeyQ', { modifierAltGraph: true });
+      press('keyup', 'AltGraph', 'AltRight');
+      same(shown(), ['ctrl+alt+q'], 'AltGr');
+      delete navigator.userAgent;
       // A key goes up by the name it went down with.
       press('keydown', 'Escape', 'Escape');
       button('Record again', '#modal').click();
