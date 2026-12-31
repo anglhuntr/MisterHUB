@@ -61,6 +61,9 @@ pub struct Config {
     pub twitch: Option<SignInApp>,
     /// `[discord]`: the same for Discord and `discord` actions.
     pub discord: Option<SignInApp>,
+    /// `[sounds]`: where sounds play and what's held down meanwhile, for those that don't say so
+    /// themselves.
+    pub sounds: Option<SoundSettings>,
     /// What the keypad and dial screens do when the hub is left alone a while.
     pub screensaver: Option<Screensaver>,
     /// LEDs that show what's going on, over the profiles' lighting. For each LED module the
@@ -1523,9 +1526,74 @@ pub struct PlaySound {
     pub volume: u8,
     #[serde(default)]
     pub again: Again,
+    /// Over and over, until it's stopped.
+    #[serde(default, rename = "loop")]
+    pub looped: bool,
+    /// Seconds it takes to come up to its volume, and to die away at its end or when it's
+    /// stopped by its own key: 0 to [`PlaySound::LONGEST_FADE`].
+    pub fade_in: Option<u8>,
+    pub fade_out: Option<u8>,
+    /// Where it plays: a playback device by part of its name, `"default"`, or several.
+    pub output: Option<SoundOutput>,
+    /// A key to hold down while it plays, as push-to-talk needs: `"v"`; `""` for none, whatever
+    /// `[sounds]` says.
+    pub push_to_talk: Option<String>,
+}
+
+/// See [`PlaySound::output`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum SoundOutput {
+    One(String),
+    Several(Vec<String>),
+}
+
+impl SoundOutput {
+    pub fn names(&self) -> &[String] {
+        match self {
+            SoundOutput::One(s) => std::slice::from_ref(s),
+            SoundOutput::Several(v) => v,
+        }
+    }
+
+    /// Whether `name` means the device Windows plays on.
+    pub fn is_default(name: &str) -> bool {
+        let n = name.trim();
+        n.is_empty() || n.eq_ignore_ascii_case("default")
+    }
+}
+
+/// `[sounds]`: what goes for every sound that doesn't say it itself.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundSettings {
+    pub output: Option<SoundOutput>,
+    pub push_to_talk: Option<String>,
+}
+
+impl SoundSettings {
+    pub const NONE: Self = Self {
+        output: None,
+        push_to_talk: None,
+    };
+
+    fn check(&self) -> Result<(), String> {
+        check_talk(self.push_to_talk.as_deref())
+    }
+}
+
+fn check_talk(keys: Option<&str>) -> Result<(), String> {
+    match keys.map(str::trim) {
+        None | Some("") => Ok(()),
+        Some(k) => crate::actions::parse_combo(k)
+            .map(|_| ())
+            .map_err(|e| format!("push_to_talk: {e}")),
+    }
 }
 
 impl PlaySound {
+    pub const LONGEST_FADE: u8 = 10;
+
     /// `file`, played with everything as it is when left out.
     pub fn of(file: &Path) -> Self {
         Self {
@@ -1533,7 +1601,35 @@ impl PlaySound {
             folder: None,
             volume: full_volume(),
             again: Again::default(),
+            looped: false,
+            fade_in: None,
+            fade_out: None,
+            output: None,
+            push_to_talk: None,
         }
+    }
+
+    /// It, with what it leaves out as `usual` says.
+    pub fn or(mut self, usual: &SoundSettings) -> Self {
+        self.output = self.output.or_else(|| usual.output.clone());
+        self.push_to_talk = self.push_to_talk.or_else(|| usual.push_to_talk.clone());
+        self
+    }
+
+    pub fn fade_in(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.fade_in.unwrap_or(0).into())
+    }
+
+    pub fn fade_out(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.fade_out.unwrap_or(0).into())
+    }
+
+    /// The key to hold down while it plays.
+    pub fn talk(&self) -> Option<&str> {
+        self.push_to_talk
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
     }
 }
 
@@ -1890,6 +1986,21 @@ impl TwitchDo {
 pub enum DiscordDo {
     Verb(DiscordVerb),
     Join(DiscordJoin),
+    Sound(DiscordSound),
+}
+
+/// `{ soundboard = "1106714396018884649", server = "81384788765712384" }`: play one of Discord's
+/// own soundboard sounds in the voice channel.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordSound {
+    /// The sound's id.
+    pub soundboard: String,
+    /// The server it belongs to; none for Discord's own.
+    pub server: Option<String>,
+    /// What it's called, for Settings.
+    #[allow(dead_code)]
+    pub name: Option<String>,
 }
 
 /// `{ join = "81384788765712384" }`: join a voice channel, or leave it when in it.
@@ -1924,6 +2035,14 @@ impl DiscordDo {
                 if j.join.is_empty() || !j.join.bytes().all(|b| b.is_ascii_digit()) =>
             {
                 Err("Discord: choose a voice channel".into())
+            }
+            DiscordDo::Sound(s)
+                if [Some(&s.soundboard), s.server.as_ref()]
+                    .iter()
+                    .flatten()
+                    .any(|id| id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                Err("Discord: choose a sound".into())
             }
             _ => Ok(()),
         }
@@ -2430,6 +2549,13 @@ impl Config {
                 *path = base.join(&*path);
             }
         };
+        let fix_icon = |icon: &mut Option<IconName>| {
+            if let Some(IconName::Picture(p)) = icon {
+                let mut path = Some(std::mem::take(&mut p.path));
+                fix(&mut path);
+                *icon = path.map(|p| IconName::Picture(crate::icons::OwnPicture::new(p)));
+            }
+        };
         fix(&mut self.font);
         if let Some(s) = self.screensaver.as_mut() {
             fix(&mut s.image);
@@ -2437,6 +2563,10 @@ impl Config {
         for p in &mut self.profiles {
             fix(&mut p.keypad.screen);
             fix(&mut p.keypad.scene);
+            fix_icon(&mut p.icon);
+            for m in &mut p.dial.menu {
+                fix_icon(&mut m.icon);
+            }
             if let Some(Screen::Image(s)) = &p.dial.screen {
                 let mut s = Some(s.clone());
                 fix(&mut s);
@@ -2444,11 +2574,14 @@ impl Config {
             }
             for k in p.all_keys_mut() {
                 fix(&mut k.image);
+                fix_icon(&mut k.icon);
                 if let Some(t) = k.toggle.as_mut() {
                     fix(&mut t.image);
+                    fix_icon(&mut t.icon);
                 }
                 for l in &mut k.looks {
                     fix(&mut l.image);
+                    fix_icon(&mut l.icon);
                 }
             }
         }
@@ -2622,6 +2755,9 @@ impl Config {
             if s.show == SaverShow::Picture && s.image.is_none() {
                 bail!("a picture screensaver needs an image");
             }
+        }
+        if let Some(Err(e)) = self.sounds.as_ref().map(SoundSettings::check) {
+            bail!("[sounds] {e}");
         }
         for (i, s) in self.status_lights.iter().enumerate() {
             if let Err(e) = s.when.check() {
@@ -2871,6 +3007,11 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
             if s.volume > 100 {
                 return Err(format!("sound: volume {} is over 100", s.volume));
             }
+            let longest = PlaySound::LONGEST_FADE;
+            if s.fade_in.max(s.fade_out).is_some_and(|f| f > longest) {
+                return Err(format!("sound: fades take up to {longest} seconds"));
+            }
+            check_talk(s.push_to_talk.as_deref())?;
         }
         Action::Lighting(SetLighting::Set(s)) => {
             if s.effect.is_none() && s.color.is_none() && s.brightness.is_none() {
@@ -3267,6 +3408,7 @@ mod tests {
                 folder: Some("x".into()),
                 volume: 40,
                 again: Again::Overlap,
+                ..PlaySound::of(Path::new(""))
             }))
         );
         assert!(action(r#"{ sound = { volume = 40 } }"#).is_err());

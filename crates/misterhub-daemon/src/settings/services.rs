@@ -30,6 +30,14 @@ pub fn job(cmd: &str, args: &Json) -> Option<Job> {
             Ok(json!(discord::sign_in(&app)?))
         }),
         "discordSignOut" => Box::new(|| discord::sign_out().map(|()| Json::Null)),
+        "discordSounds" => Box::new(move || {
+            Ok(discord::sounds(&app)?
+                .into_iter()
+                .map(|s| {
+                    json!({ "id": s.id, "name": s.name, "server": s.server, "server_name": s.server_name })
+                })
+                .collect())
+        }),
         "discordChannels" => Box::new(move || {
             Ok(discord::channels(&app)?
                 .into_iter()

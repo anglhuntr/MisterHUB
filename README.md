@@ -17,14 +17,18 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   the dial, then pick a title, icon and color. The picture of the hub matches how your modules
   sit on the base, and shows the same key pictures and lights as the hub itself.
 - **Actions:** shortcuts, typed text, media keys, volume (master, per app, mic), audio devices,
-  monitor brightness, programs and websites, closing apps, sounds (a soundboard, with a random
-  one from a folder), macros, game hotkeys, timers, lighting, profile switches,
+  monitor brightness, programs and websites, closing apps, sounds, macros, game hotkeys, timers,
+  lighting, profile switches,
   push to talk, a monitor's input. Keys can also act on a hold or a double press, toggle between
   two states, or ask for a second press first. A key for an app shows when
   it's open, and one that didn't work says so.
+- **Your own soundboard:** drop your sounds in, listen, name and order them, and it's on the keys.
+  With loops, fades, and a device of its own so calls and games hear it. Ready-made ones are in
+  the gallery.
 - **Key styles:** soft gradient, solid, glow or classic, for one profile or all of them at once,
   with rings and graphs for live levels.
-- **Key looks:** 7,000 icons built in, colors, label size and place, GIFs, and looks that change with a
+- **Key looks:** 7,000 icons built in, or your own logo or picture, colors, label size and
+  place, GIFs, and looks that change with a
   condition (muted, recording, a timer running, the app in front, the time of day, a busy PC).
 - **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, disk, network,
   battery, temperatures, weather, timer, stopwatch, and what's playing with its cover art. GIFs
@@ -61,6 +65,14 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 - **Languages:** English, Spanish, French, German, Japanese and Simplified Chinese.
 - **Scripts and AI assistants:** a local HTTP API and an MCP server (off until you turn it on).
 
+| A gallery of profiles, with each app's and game's logo | Your own soundboard |
+|---|---|
+| ![The profile gallery in Settings: shooters and other games, each with its logo and what its keys do](docs/screenshots/gallery.png) | ![Making a soundboard: its keys on the left, its sounds on the right, each with an icon, a name and a button to listen](docs/screenshots/make-soundboard.png) |
+
+| A soundboard on the hub | Settings, with Check for updates on top |
+|---|---|
+| ![The Rust soundboard on the hub, with the helicopter key's sound settings beside it](docs/screenshots/soundboard.png) | ![The General page: updates, start-up, appearance, language, presses and sounds](docs/screenshots/general.png) |
+
 | Ideas: a set of keys in one click | A menu on the dial |
 |---|---|
 | ![The Ideas dialog, with sets for music, focus time, the PC's readings and lights](docs/screenshots/ideas.png) | ![Settings with the dial selected and a menu on it](docs/screenshots/dial-menu.png) |
@@ -68,6 +80,10 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
 | Four styles for the keys | Lighting, shown on your hub |
 |---|---|
 | ![The keypad's settings with the four key styles: soft gradient, solid, glow and classic](docs/screenshots/key-styles.png) | ![The Lighting page: the lit hub beside the effects, colors and brightness](docs/screenshots/lighting.png) |
+
+| Connections: OBS, Streamlabs, Twitch, Discord and more | The hub on a phone or this screen |
+|---|---|
+| ![The Connections page: OBS Studio, Streamlabs Desktop, Twitch, Discord, Claude Code, Home Assistant and MIDI](docs/screenshots/connections.png) | ![The Phone & Screen page, to show the hub in a window or on a phone](docs/screenshots/screens.png) |
 
 | Plugins, added from their authors' pages | Claude Code sessions on keys |
 |---|---|
@@ -118,7 +134,9 @@ No account and no usage data. MisterHUB goes online only for these:
 
 - **Updates:** once a day it asks GitHub for the newest release (General › Updates turns it off).
 - **Weather keys:** [Open-Meteo](https://open-meteo.com), for the place you type in.
-- **When you ask:** the profile gallery (GitHub), the plugin catalog and its plugins (GitHub;
+- **When you ask:** the profile gallery (GitHub, with each app's logo from where its publisher
+  shows it: Steam, the Microsoft Store, the App Store, Wikimedia or GitHub), the plugin
+  catalog and its plugins (GitHub;
   a download must match the catalog's checksum) and Node.js for plugins (nodejs.org; the
   download must match a checksum list signed by the Node.js team).
 - **What you set up yourself:** OBS, Streamlabs Desktop, Twitch, Discord, Home Assistant, the

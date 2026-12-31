@@ -125,7 +125,7 @@ pub enum IconArt<'a> {
     Lines(&'a FontVec, char),
     /// One of MisterHUB's own solid icons, in the icon colour.
     Solid(&'static Solid),
-    /// An installed app's own icon, drawn as it is.
+    /// An installed app's own icon or someone's own picture, drawn as it is.
     Picture(&'a RgbaImage),
 }
 

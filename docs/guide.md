@@ -41,7 +41,8 @@ the answer No keeps them for next time.
 
 **Updates.** Once a day MisterHUB asks GitHub's public list of releases whether there's a
 newer version. Nothing about you or the PC is sent (only what any web request carries, such
-as its address). When there is one, the tray menu and Settings say so. **Update now**
+as its address). When there is one, the tray menu and Settings say so. **Check for
+updates** in Settings › General, and on its About page, asks right away. **Update now**
 downloads the new setup from GitHub, checks it against the SHA-256 GitHub lists for it, and
 runs it quietly; MisterHUB restarts by itself. Turn the check off in Settings › General ›
 Updates, or with `update_check = false` in the config. The last answer is kept in
@@ -146,6 +147,19 @@ from a terminal, it prints its log there too.
   `"overlap"` plays it on top. `{ sound = "stop" }` stops them all. MP3, WAV, M4A, AAC, WMA,
   FLAC, OGG and Opus; on Linux it needs PipeWire's `pw-play`, mpv or ffmpeg. Sound files don't
   go along when a profile is exported.
+  - `loop = true` plays it over and over until it's stopped, and on Windows `fade_in = 2` and
+    `fade_out = 2` bring it up and let it die away in as many seconds, up to 10.
+  - `output = "CABLE Input"` plays it on another device than Windows' own, by part of its name, and
+    `output = ["default", "CABLE Input"]` on both, so you hear it too (Windows only). That's how a
+    call or a game hears your sounds: install a virtual audio cable, play them on it, and choose
+    the cable as the microphone there. `push_to_talk = "v"` holds a key down meanwhile.
+  - `[sounds]` with `output` and `push_to_talk` says both once for every sound (**Settings ›
+    General › Sounds**).
+  - **Add › Make a soundboard…** makes a profile out of your own sounds, a key for each: drop files
+    or a folder on it (or pick them), listen to them, name and order them, and give each its own
+    icon or logo. Sounds and pictures can be dropped straight onto the hub's keys in Settings as
+    well. Dropped files are copied to `sounds\mine`
+    and `pictures\mine` next to `config.toml`; picked ones play from where they are.
 - Lighting from a key: `{ lighting = { effect = "breathing", color = "#FF0000" } }`, with a
   `brightness` and the `lights` it's for (`all`, `base`, `knobs`, `sliders`) if wanted, goes over
   the profile's lighting. The same again takes it off, and so do `{ lighting = "profile" }` and
@@ -184,6 +198,9 @@ from a terminal, it prints its log there too.
   `"noise_suppression"` (each on or off), `"leave"`, and `{ discord = { join = "<channel id>" } }`,
   which leaves again when pressed in that channel. Key looks can use `when = "discord_muted"`,
   `"discord_deafened"` or `"discord_in_voice"`.
+  `{ discord = { soundboard = "<sound id>" } }` plays one of Discord's own soundboard sounds in the
+  voice channel you're in, with `server = "<server id>"` for a server's. Settings lists the sounds,
+  where Discord tells which there are.
 - Keys for these three have the same dot as OBS's while what they do is on.
 - Twitch and Discord need an application of your own, which is free, and its ID, which isn't a
   secret (`[twitch]` and `[discord]` with `client_id = "…"`, or **Settings › Connections**,
@@ -236,7 +253,9 @@ from a terminal, it prints its log there too.
   which the system draws with its own icon font (Segoe Fluent Icons on Windows) and, where
   that has no such icon, from Tabler Icons. `icon = "tabler:brand-spotify"` or
   `"tabler-filled:heart"` takes any of [Tabler Icons](https://tabler.io/icons)' 7,000 (MIT),
-  which are built into MisterHUB and draw the same wherever it runs.
+  which are built into MisterHUB and draw the same wherever it runs. `icon =
+  "picture:logos/mine.png"` is your own logo or picture (PNG, JPG or GIF), from the folder
+  `config.toml` is in: in Settings, **Choose… › My own picture…**, or drop the file on the key.
 - Key styles: `style` under a profile's `[profiles.keypad]` says how all its keys are drawn, and
   the dial's menu and readings with them. `"gradient"` (shaded colors), `"solid"` (flat ones)
   and `"glow"` (black keys whose icons shine in the key's color) have solid versions of the
@@ -315,7 +334,11 @@ from a terminal, it prints its log there too.
   half offers what it found in the other. Picking one
   shows its keys and everything it would do besides pressing keys (programs it starts, text it
   types), with anything risky in red, before **Add**. A profile it's built on comes too, if you
-  don't have one by that name. Pictures never come from the gallery. **Untested** means its
+  don't have one by that name, and so do the sounds of a soundboard, into a folder of its own under
+  `sounds` beside the config: only WAV and MP3 files that match the gallery's list. Pictures for
+  keys never come from the gallery. The logo beside an app or game is its publisher's, loaded from
+  where they show it (Steam, the Microsoft Store, the App Store, Wikimedia or GitHub) when you
+  browse, and kept on this PC. **Untested** means its
   shortcuts come from the app's documentation and nobody has tried it with the app yet.
   Most are built on **Base** (the mic, volume, what's playing, the clock and speakers along
   the bottom row, with the dial, knobs and wheels), which MisterHUB has built in and adds with

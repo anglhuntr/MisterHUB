@@ -115,6 +115,7 @@ impl Runner {
 
     /// Take the addresses of other programs from a newly loaded config.
     pub fn connect(&mut self, cfg: &crate::config::Config) {
+        crate::sound::set_up(cfg.sounds.as_ref());
         self.obs = cfg.obs.as_ref().map(|o| o.address.clone());
         self.home_assistant = cfg.home_assistant.as_ref().map(|h| h.url.clone());
         crate::obs::watch(self.obs.as_deref());
@@ -462,6 +463,11 @@ impl Runner {
         while let Some((by, _)) = self.held.first() {
             self.let_go(*by);
         }
+    }
+
+    /// Whether `by` holds keys down now.
+    pub fn is_holding(&self, by: Control) -> bool {
+        self.held.iter().any(|(c, _)| *c == by)
     }
 
     /// The controls that hold keys down now.

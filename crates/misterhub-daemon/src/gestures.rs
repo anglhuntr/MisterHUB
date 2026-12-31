@@ -16,6 +16,8 @@ pub enum Control {
     Key(u8),
     Dial,
     Knob(KnobPos),
+    /// Not on the hub: a sound that's playing, which can hold a push-to-talk key down.
+    Sound,
 }
 
 /// What a control does under a profile.
@@ -41,6 +43,7 @@ impl<'a> Binding<'a> {
                 hold: p.dial.hold.as_ref(),
                 double: p.dial.double.as_ref(),
             },
+            Control::Sound => Self::default(),
             Control::Knob(pos) => p.knobs.get(&pos).map_or_else(Self::default, |k| Self {
                 press: k.press.as_ref(),
                 hold: k.hold.as_ref(),

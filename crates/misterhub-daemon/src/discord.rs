@@ -90,6 +90,7 @@ impl Seen {
                 DiscordVerb::Leave => false,
             },
             DiscordDo::Join(j) => self.channel.as_deref() == Some(j.join.as_str()),
+            DiscordDo::Sound(_) => false,
         }
     }
 
@@ -450,6 +451,17 @@ impl Conn {
             // The same again leaves it.
             DiscordDo::Join(_) if s.is_on(what) => self.select(None),
             DiscordDo::Join(j) => self.select(Some(&j.join)),
+            // Discord plays it to whoever is in the channel, so without one there's nobody.
+            DiscordDo::Sound(_) if s.channel.is_none() => {
+                Err(Refused("join a voice channel first".into()).into())
+            }
+            DiscordDo::Sound(sound) => {
+                let mut args = json!({ "sound_id": sound.soundboard });
+                if let Some(server) = &sound.server {
+                    args["guild_id"] = json!(server);
+                }
+                self.call("PLAY_SOUNDBOARD_SOUND", args, ANSWER).map(|_| ())
+            }
         }
     }
 
@@ -532,6 +544,23 @@ pub fn channels(client_id: &str) -> anyhow::Result<Vec<Channel>> {
     c.channels()
 }
 
+/// A soundboard sound: its id and name, and the id and name of the server it belongs to (empty
+/// for Discord's own).
+pub struct Sound {
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub server_name: String,
+}
+
+/// The soundboard sounds whoever signed in can play. Discord doesn't document this for others,
+/// so a version of it may refuse.
+pub fn sounds(client_id: &str) -> anyhow::Result<Vec<Sound>> {
+    let mut c = Conn::open(client_id)?;
+    c.authenticate(&STORE, client_id, TOKEN_URL)?;
+    c.sounds()
+}
+
 /// A secret and what is shown of it at first, so that only who began signing in can finish.
 fn verifier() -> anyhow::Result<(String, String)> {
     let secret = crate::api::random_hex(32)?;
@@ -586,6 +615,36 @@ impl Conn {
         Ok(login.name)
     }
 
+    fn sounds(&mut self) -> anyhow::Result<Vec<Sound>> {
+        let text = |v: &Json| v.as_str().unwrap_or("").to_owned();
+        let got = self.call("GET_SOUNDBOARD_SOUNDS", json!({}), JOIN)?;
+        // A list, or a list inside what's answered: only seen described, not in use.
+        let list = got
+            .as_array()
+            .or_else(|| got["soundboard_sounds"].as_array())
+            .or_else(|| got["sounds"].as_array())
+            .context("it doesn't tell which sounds there are")?
+            .clone();
+        let servers = self.call("GET_GUILDS", json!({}), ANSWER)?;
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        Ok((list.iter())
+            .map(|s| {
+                // Discord's own come with a server "0", or none.
+                let server = Some(text(&s["guild_id"])).filter(|g| g != "0" && digits(g));
+                let server = server.unwrap_or_default();
+                let named = (servers["guilds"].as_array().into_iter().flatten())
+                    .find(|g| !server.is_empty() && g["id"] == server.as_str());
+                Sound {
+                    id: text(&s["sound_id"]),
+                    name: text(&s["name"]),
+                    server_name: named.map(|g| text(&g["name"])).unwrap_or_default(),
+                    server,
+                }
+            })
+            .filter(|s| digits(&s.id))
+            .collect())
+    }
+
     fn channels(&mut self) -> anyhow::Result<Vec<Channel>> {
         let list = |v: &Json| v.as_array().cloned().unwrap_or_default();
         let text = |v: &Json| v.as_str().unwrap_or("").to_owned();
@@ -612,7 +671,7 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DiscordJoin;
+    use crate::config::{DiscordJoin, DiscordSound};
     use crate::oauth::tests::{login, server};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
@@ -694,9 +753,13 @@ mod tests {
                         json!({ "mute": false, "deaf": false, "mode": { "type": "VOICE_ACTIVITY" }, "noise_suppression": true })
                     }
                     "GET_SELECTED_VOICE_CHANNEL" => Json::Null,
-                    "GET_GUILDS" => json!({ "guilds": [{ "id": "g", "name": "Friends" }] }),
+                    "GET_GUILDS" => json!({ "guilds": [{ "id": "5", "name": "Friends" }] }),
                     "GET_CHANNELS" => json!({ "channels": [
                         { "id": "1", "name": "chat", "type": 0 }, { "id": "2", "name": "Lounge", "type": 2 }] }),
+                    "GET_SOUNDBOARD_SOUNDS" => json!([
+                        { "sound_id": "1", "name": "quack", "guild_id": "0" },
+                        { "sound_id": "77", "name": "horn", "guild_id": "5" },
+                        { "sound_id": "x", "name": "not one" }]),
                     // The settings as they are now.
                     "SET_VOICE_SETTINGS" => args.clone(),
                     _ => Json::Null,
@@ -736,8 +799,17 @@ mod tests {
         assert!(!c.state.deafened);
         c.key(&verb(DiscordVerb::PushToTalk)).unwrap();
         assert!(c.state.push_to_talk);
+        let horn = DiscordDo::Sound(DiscordSound {
+            soundboard: "77".into(),
+            server: Some("5".into()),
+            name: None,
+        });
+        let e = c.key(&horn).unwrap_err().to_string();
+        assert!(e.contains("join a voice channel"), "{e}");
         c.key(&lounge).unwrap();
         assert!(c.state.is_on(&lounge));
+        c.key(&horn).unwrap();
+        assert!(!c.state.is_on(&horn));
         c.key(&lounge).unwrap();
         assert!(!c.state.is_on(&lounge));
         assert_eq!(
@@ -747,6 +819,7 @@ mod tests {
                 r#"SET_VOICE_SETTINGS {"deaf":false}"#,
                 r#"SET_VOICE_SETTINGS {"mode":{"type":"PUSH_TO_TALK"}}"#,
                 r#"SELECT_VOICE_CHANNEL {"channel_id":"2","force":true}"#,
+                r#"PLAY_SOUNDBOARD_SOUND {"sound_id":"77","guild_id":"5"}"#,
                 r#"SELECT_VOICE_CHANNEL {"channel_id":null}"#,
             ]
         );
@@ -757,6 +830,14 @@ mod tests {
                 c.news(&m);
             }
         }
+        let got = c.sounds().unwrap();
+        let got: Vec<_> = (got.iter())
+            .map(|s| [&s.id, &s.name, &s.server, &s.server_name].map(|x| x.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [["1", "quack", "", ""], ["77", "horn", "5", "Friends"]]
+        );
         let got = c.channels().unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(

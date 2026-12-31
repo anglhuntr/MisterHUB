@@ -157,7 +157,7 @@ impl Solid {
     pub fn of(icon: &IconName) -> Option<&'static Solid> {
         match icon {
             IconName::Common(c) => Self::named(c.name),
-            IconName::Tabler { filled: true, .. } => None,
+            IconName::Tabler { filled: true, .. } | IconName::Picture(_) => None,
             IconName::Tabler { name, .. } => Self::named(&format!("tabler:{name}")).or_else(|| {
                 let common = COMMON.iter().find(|c| c.tabler == name)?;
                 Self::named(common.name)
@@ -202,8 +202,61 @@ impl Solid {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IconName {
     Common(&'static Common),
-    Tabler { filled: bool, name: String },
+    Tabler {
+        filled: bool,
+        name: String,
+    },
+    /// Someone's own picture or logo: `"picture:logos/mine.png"`.
+    Picture(OwnPicture),
 }
+
+/// How an icon that's a picture file starts.
+pub const PICTURE: &str = "picture:";
+
+/// A picture used as an icon, read when it's first drawn.
+#[derive(Debug, Clone)]
+pub struct OwnPicture {
+    pub path: PathBuf,
+    read: OnceLock<Option<Box<image::RgbaImage>>>,
+}
+
+impl OwnPicture {
+    /// Large enough for the dial, and for a key on a sharp screen.
+    const PX: u32 = 192;
+
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            read: OnceLock::new(),
+        }
+    }
+
+    /// The picture, or the first one of a GIF; `None` when it can't be read.
+    fn art(&self) -> Option<&image::RgbaImage> {
+        use crate::render::{Picture, load_picture};
+        let read = || {
+            // Its place was checked when the config was read (Config::resolve_paths).
+            let img = match load_picture(&self.path, (Self::PX, Self::PX)) {
+                Ok(Picture::Still(img)) => img,
+                Ok(Picture::Moving(frames)) => frames.into_iter().next()?.0,
+                Err(e) => {
+                    crate::log!("icon: {e:#}");
+                    return None;
+                }
+            };
+            Some(Box::new(img.to_rgba8()))
+        };
+        self.read.get_or_init(read).as_deref()
+    }
+}
+
+impl PartialEq for OwnPicture {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Eq for OwnPicture {}
 
 impl IconName {
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -224,6 +277,12 @@ impl IconName {
                 ))
             }
         };
+        if let Some(path) = s.strip_prefix(PICTURE) {
+            return match path.trim() {
+                "" => Err(format!("icon {s:?} names no picture")),
+                path => Ok(Self::Picture(OwnPicture::new(path.into()))),
+            };
+        }
         if let Some(name) = s.strip_prefix("tabler-filled:") {
             return tabler(true, name);
         }
@@ -252,6 +311,7 @@ impl std::fmt::Display for IconName {
                 name,
             } => write!(f, "tabler:{name}"),
             Self::Tabler { filled: true, name } => write!(f, "tabler-filled:{name}"),
+            Self::Picture(p) => write!(f, "{PICTURE}{}", p.path.display()),
         }
     }
 }
@@ -356,7 +416,11 @@ impl Icons {
 
     /// What draws `icon` on a key in `style`: in every style but the classic one, MisterHUB's
     /// own solid icon where it has one, and Tabler's other outlines with thicker lines.
-    pub fn art(&self, icon: &IconName, style: KeyStyle) -> Option<IconArt<'_>> {
+    /// A picture is drawn as it is in every style.
+    pub fn art<'a>(&'a self, icon: &'a IconName, style: KeyStyle) -> Option<IconArt<'a>> {
+        if let IconName::Picture(p) = icon {
+            return p.art().map(IconArt::Picture);
+        }
         if style == KeyStyle::Classic {
             return self.glyph(icon).map(IconArt::from);
         }
@@ -386,6 +450,7 @@ impl Icons {
                 Pack::outline()
             }
             .glyph(name),
+            IconName::Picture(_) => None,
         }
     }
 }
