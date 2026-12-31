@@ -100,25 +100,23 @@ impl Reading {
     }
 }
 
-/// What the pictures are drawn with, and what it was made from: the font and whether the icon
-/// pack is here.
-type Made = ((Option<PathBuf>, bool), Arc<Renderer>);
+/// What the pictures are drawn with, and the font it was made from.
+type Made = (Option<PathBuf>, Arc<Renderer>);
 static RENDERER: Mutex<Option<Made>> = Mutex::new(None);
 
 /// The last still key scene, cut to the keys' size: all 15 keys ask for a part of it.
 type Scene = ((PathBuf, u32), Option<Arc<RgbImage>>);
 
-fn renderer(font: Option<PathBuf>, dir: &Path) -> anyhow::Result<Arc<Renderer>> {
-    let of = (font, crate::icons::pack_installed(dir));
+fn renderer(font: Option<PathBuf>) -> anyhow::Result<Arc<Renderer>> {
     let mut kept = RENDERER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((was, r)) = kept.as_ref()
-        && *was == of
+        && *was == font
     {
         return Ok(r.clone());
     }
-    let icons = crate::icons::Icons::load(dir);
-    let r = Arc::new(Renderer::new(of.0.as_deref())?.with_icons(icons));
-    *kept = Some((of, r.clone()));
+    let icons = crate::icons::Icons::load();
+    let r = Arc::new(Renderer::new(font.as_deref())?.with_icons(icons));
+    *kept = Some((font, r.clone()));
     Ok(r)
 }
 
@@ -137,7 +135,7 @@ pub fn draw(args: &Json, dir: &Path) -> anyhow::Result<Json> {
             c.font
         });
     // With a font that won't load, the hub keeps the last one; here the standard one does.
-    let r = renderer(font, dir).or_else(|_| renderer(None, dir))?;
+    let r = renderer(font).or_else(|_| renderer(None))?;
     let scene: Mutex<Option<Scene>> = Mutex::new(None);
     let one = |ask: &Json| -> Json {
         serde_json::from_value::<Ask>(ask.clone())

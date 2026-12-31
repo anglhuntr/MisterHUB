@@ -998,8 +998,6 @@ span.chip { display: inline-flex; align-items: center; gap: 4px; cursor: default
 .icon-choice .icon-glyph { font-size: 26px; line-height: 1; }
 .icon-choice small { font-size: 10.5px; color: var(--text-2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .icon-grid .more { grid-column: 1 / -1; color: var(--text-3); font-size: 13px; padding: 6px 2px; }
-.get-pack { grid-column: 1 / -1; padding: 8px 2px 4px; }
-.get-pack p { color: var(--text-2); margin: 0 0 12px; }
 .look { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
 .look-head { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .look-head select { flex: 1; }

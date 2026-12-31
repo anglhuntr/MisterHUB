@@ -24,11 +24,12 @@ from the protocol notes in [`docs/`](docs/protocol.md), with no vendor code or a
   it's open, and one that didn't work says so.
 - **Key styles:** soft gradient, solid, glow or classic, for one profile or all of them at once,
   with rings and graphs for live levels.
-- **Key looks:** icons, colors, label size and place, GIFs, and looks that change with a
+- **Key looks:** 7,000 icons built in, colors, label size and place, GIFs, and looks that change with a
   condition (muted, recording, a timer running, the app in front, the time of day, a busy PC).
 - **Live keys and dial:** clock (any time zone), volume, CPU, memory, GPU, disk, network,
   battery, temperatures, weather, timer, stopwatch, and what's playing with its cover art. GIFs
   play on keys and the dial.
+- **Three profiles to start with:** Home, Media and Gaming.
 - **Profiles** that switch with the app in front (`obs64`, `chrome: YouTube`), or stay put when
   you pin one, with pages of keys. A [gallery](https://github.com/anglhuntr/MisterHUB-profiles)
   of ready-made ones for popular apps and games, and for media, calls and everyday work (each
@@ -118,9 +119,8 @@ No account and no usage data. MisterHUB goes online only for these:
 - **Updates:** once a day it asks GitHub for the newest release (General › Updates turns it off).
 - **Weather keys:** [Open-Meteo](https://open-meteo.com), for the place you type in.
 - **When you ask:** the profile gallery (GitHub), the plugin catalog and its plugins (GitHub;
-  a download must match the catalog's checksum), extra icons (Tabler Icons via jsDelivr) and
-  Node.js for plugins (nodejs.org; the download must match a checksum list signed by the
-  Node.js team).
+  a download must match the catalog's checksum) and Node.js for plugins (nodejs.org; the
+  download must match a checksum list signed by the Node.js team).
 - **What you set up yourself:** OBS, Streamlabs Desktop, Twitch, Discord, Home Assistant, the
   plugins you add, the local API, and phones you link, which reach MisterHUB over your own
   network.

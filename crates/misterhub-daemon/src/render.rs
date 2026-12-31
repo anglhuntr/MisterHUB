@@ -1257,48 +1257,52 @@ mod tests {
     #[test]
     fn labels_go_where_asked_and_icons_draw() {
         let Some(r) = renderer() else { return };
-        let r = r.with_icons(crate::icons::Icons::load(std::path::Path::new(".")));
-        let icon = crate::icons::IconName::parse("mute").unwrap();
-        let Some(glyph) = r.icons.glyph(&icon) else {
-            return;
-        };
+        let r = r.with_icons(crate::icons::Icons::load());
         let white = Color([255, 255, 255]);
         let lit_rows = |face: &RgbImage| -> Vec<u32> {
             (0..72)
                 .filter(|&y| (0..72).any(|x| face.get_pixel(x, y).0[0] > 128))
                 .collect()
         };
-        let face = |position| {
-            r.face(
-                (72, 72),
-                &Face {
-                    icon: Some(glyph.into()),
-                    label: Some("Mute"),
-                    position,
-                    ..Face::plain(Color([0, 0, 0]), white)
-                },
-            )
-        };
-        // With an icon the label goes to the bottom: lit rows reach the lower edge area.
-        let bottom = lit_rows(&face(None));
-        let top = lit_rows(&face(Some(LabelPosition::Top)));
-        assert!(*bottom.last().unwrap() > 60, "{bottom:?}");
-        assert!(*top.first().unwrap() < 12, "{top:?}");
-        assert!(*bottom.first().unwrap() > *top.first().unwrap());
-        // The icon alone is centred and drawn.
-        let alone = r.face(
-            (72, 72),
-            &Face {
-                icon: Some(glyph.into()),
-                ..Face::plain(Color([0, 0, 0]), white)
-            },
-        );
-        let rows = lit_rows(&alone);
-        let (first, last) = (rows[0], *rows.last().unwrap());
-        assert!(
-            (first as i32 + last as i32 - 71).abs() <= 3,
-            "{first}..{last}"
-        );
+        // The system's own icon where it has one, and Tabler's, which fill their space
+        // differently.
+        for name in ["mute", "tabler:volume-off", "tabler:microphone-off"] {
+            let icon = crate::icons::IconName::parse(name).unwrap();
+            let glyph = r.icons.glyph(&icon).expect(name);
+            let face = |label, position| {
+                r.face(
+                    (72, 72),
+                    &Face {
+                        icon: Some(glyph.into()),
+                        label,
+                        position,
+                        ..Face::plain(Color([0, 0, 0]), white)
+                    },
+                )
+            };
+            // With an icon the label goes to the bottom.
+            let bottom = lit_rows(&face(Some("Mute"), None));
+            let top = lit_rows(&face(Some("Mute"), Some(LabelPosition::Top)));
+            assert!(*bottom.last().unwrap() > 60, "{name}: {bottom:?}");
+            assert!(*top.first().unwrap() < 12, "{name}: {top:?}");
+            // Icon and label are apart, and it's the same label at either edge.
+            let parts = |rows: &[u32]| -> Vec<usize> {
+                rows.chunk_by(|a, b| a + 1 == *b)
+                    .map(<[u32]>::len)
+                    .collect()
+            };
+            let (b, t) = (parts(&bottom), parts(&top));
+            assert_eq!((b.len(), t.len()), (2, 2), "{name}: {bottom:?} {top:?}");
+            assert!(b[1].abs_diff(t[0]) <= 1, "{name}: {bottom:?} {top:?}");
+            assert!(b[0] > b[1] && t[1] > t[0], "{name}: {bottom:?} {top:?}");
+            // The icon alone is centred and drawn.
+            let rows = lit_rows(&face(None, None));
+            let (first, last) = (rows[0], *rows.last().unwrap());
+            assert!(
+                (first as i32 + last as i32 - 71).abs() <= 3,
+                "{name}: {first}..{last}"
+            );
+        }
     }
 
     #[test]

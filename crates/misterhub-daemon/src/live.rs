@@ -97,6 +97,20 @@ pub fn minute() -> u16 {
     sys::minute()
 }
 
+/// Readings missed in a row that are passed over, as Windows' counters miss one when programs
+/// start or end.
+const MISSES: u8 = 3;
+
+/// `now`, or `last` in its place while no more than [`MISSES`] in a row have been missed.
+fn steady(now: Option<u8>, last: Option<u8>, missed: &mut u8) -> Option<u8> {
+    if now.is_some() {
+        *missed = 0;
+        return now;
+    }
+    *missed = missed.saturating_add(1);
+    last.filter(|_| *missed <= MISSES)
+}
+
 /// Add `now` to the readings of a load; one that stopped being read starts over.
 fn remember(was: &mut Vec<u8>, now: Option<u8>) {
     match now {
@@ -262,6 +276,7 @@ fn run(
     join_com();
     let mut cpu = sys::CpuLoad::default();
     let mut gpu: Option<sys::GpuLoad> = None;
+    let (mut gpu_missed, mut disk_missed) = (0, 0);
     let mut net: Option<sys::Network> = None;
     let mut disk: Option<sys::DiskLoad> = None;
     let mut snap = Snapshot::default();
@@ -277,7 +292,8 @@ fn run(
             snap.cpu = cpu.sample();
             snap.ram = sys::memory_load();
             snap.gpu = if w & WANT_GPU != 0 {
-                gpu.get_or_insert_with(sys::GpuLoad::open).sample()
+                let now = gpu.get_or_insert_with(sys::GpuLoad::open).sample();
+                steady(now, snap.gpu, &mut gpu_missed)
             } else {
                 gpu = None;
                 None
@@ -289,7 +305,8 @@ fn run(
                 None
             };
             snap.disk = if w & WANT_DISK != 0 {
-                disk.get_or_insert_with(sys::DiskLoad::open).sample()
+                let now = disk.get_or_insert_with(sys::DiskLoad::open).sample();
+                steady(now, snap.disk, &mut disk_missed)
             } else {
                 disk = None;
                 None
@@ -1121,6 +1138,20 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missed_reading_does_not_wipe_a_graph() {
+        let (mut last, mut was, mut missed) = (None, Vec::new(), 0);
+        for now in [Some(10), Some(20), None, Some(30), None, None, None] {
+            last = steady(now, last, &mut missed);
+            remember(&mut was, last);
+        }
+        assert_eq!(was, [10, 20, 20, 30, 30, 30, 30]);
+        // Gone for good: it starts over.
+        last = steady(None, last, &mut missed);
+        remember(&mut was, last);
+        assert_eq!((last, was), (None, vec![]));
+    }
 
     #[test]
     fn a_media_app_that_hangs_holds_up_nothing_else() {

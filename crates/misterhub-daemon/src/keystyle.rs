@@ -566,16 +566,16 @@ impl Renderer {
                     self.write(
                         &mut img,
                         k,
-                        (6.0, 17.5),
-                        &text(value, 20.0, 40.0),
+                        (6.0, 17.0),
+                        &text(value, 18.0, 35.0),
                         Side::Left,
                         fg,
                     );
                     self.write(
                         &mut img,
                         k,
-                        (67.0, 13.5),
-                        &text(caption, 10.5, 24.0),
+                        (67.0, 17.0),
+                        &text(caption, 10.0, 21.0),
                         Side::Right,
                         quiet,
                     );

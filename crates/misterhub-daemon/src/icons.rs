@@ -6,21 +6,17 @@
 //!   font (Segoe Fluent Icons on Windows) and, where that font lacks it, from the Tabler pack.
 //!   A profile using these looks the same wherever it goes.
 //! - `icon = "tabler:brand-spotify"` or `"tabler-filled:heart"`: any icon of the
-//!   [Tabler Icons](https://tabler.io/icons) pack (MIT), which MisterHUB downloads on request
-//!   into `icons\tabler` beside the config. Being a plain font file, it draws the same on every
-//!   system.
+//!   [Tabler Icons](https://tabler.io/icons) pack (MIT), which is built in (`icons/tabler`).
+//!   Being a plain font file, it draws the same on every system.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use ab_glyph::{Font, FontVec};
-use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 use crate::config::KeyStyle;
-use crate::log;
 use crate::render::IconArt;
 
 /// A common icon: its name in configs, its code in Segoe Fluent Icons, and its Tabler name.
@@ -266,98 +262,15 @@ impl<'de> Deserialize<'de> for IconName {
     }
 }
 
-/// The Tabler version MisterHUB downloads, and where from.
-pub const TABLER_VERSION: &str = "3.59.0";
-const TABLER_URL: &str = "https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.59.0/";
-
-/// Each file of the pack: where it is under [`TABLER_URL`], its name here, its size and its
-/// SHA-256, so a changed file is refused.
-const TABLER_FILES: &[(&str, &str, usize, &str)] = &[
-    (
-        "LICENSE",
-        "LICENSE",
-        1_073,
-        "b740a1d46122672da62833e97f7e7c8a13fa85cbc7445b584b297cc00dde93db",
-    ),
-    (
-        "dist/fonts/tabler-icons.ttf",
-        "tabler-icons.ttf",
-        2_010_048,
-        "8a50916a8e5aca826f27d5d5e469e0ea6c66d0bd39f39f3b5f87e28fa213713a",
-    ),
-    (
-        "dist/fonts/tabler-icons-filled.ttf",
-        "tabler-icons-filled.ttf",
-        300_436,
-        "209f8b15c350caace6cadb1f0fc6a36aa0c1b0b8a33d4a3fd4c0e85f4740a105",
-    ),
-    (
-        "dist/tabler-icons.min.css",
-        "tabler-icons.min.css",
-        259_585,
-        "990f59426d86b94676c0e19582a41c4c856fdfff14e98cc148f95318a3f5520d",
-    ),
-    (
-        "dist/tabler-icons-filled.min.css",
-        "tabler-icons-filled.min.css",
-        59_372,
-        "764950c726c727572e9bc56bb5c6f43b118f14e1c241e816ccc1fd2963835a33",
-    ),
-];
-
-/// Where the Tabler pack goes: `icons\tabler` beside the config.
-pub fn pack_dir(config_dir: &Path) -> PathBuf {
-    config_dir.join("icons").join("tabler")
-}
-
-/// Whether the whole pack is there.
-pub fn pack_installed(config_dir: &Path) -> bool {
-    let dir = pack_dir(config_dir);
-    TABLER_FILES
-        .iter()
-        .all(|(_, f, _, _)| dir.join(f).is_file())
-}
-
-/// The pack's total size, for telling people before they download it.
-pub fn pack_size() -> usize {
-    TABLER_FILES.iter().map(|(_, _, n, _)| n).sum()
-}
-
-/// Download the Tabler pack into [`pack_dir`]. Each file is checked against its SHA-256 before
-/// anything is written, so the folder is never left with a changed or partial pack.
-pub fn download_pack(config_dir: &Path) -> anyhow::Result<()> {
-    use sha2::{Digest, Sha256};
-    let mut got = Vec::new();
-    for (url, file, size, sha) in TABLER_FILES {
-        let bytes = crate::http::get_bytes(
-            &format!("{TABLER_URL}{url}"),
-            Duration::from_secs(60),
-            size + 1,
-        )
-        .with_context(|| format!("downloading {file}"))?;
-        let hash: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if hash != *sha {
-            bail!("{file} isn't the file it should be (its SHA-256 doesn't match)");
-        }
-        got.push((file, bytes));
-    }
-    let dir = pack_dir(config_dir);
-    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
-    for (file, bytes) in got {
-        std::fs::write(dir.join(file), bytes).with_context(|| format!("writing {file}"))?;
-    }
-    log!(
-        "icons: Tabler Icons {TABLER_VERSION} downloaded to {}",
-        dir.display()
-    );
-    Ok(())
-}
+/// Tabler Icons 3.59.0, built in as published (npm's `@tabler/icons-webfont`), so a profile's
+/// icons show on every PC with nothing to download.
+pub const OUTLINE_TTF: &[u8] = include_bytes!("icons/tabler/tabler-icons.ttf");
+pub const FILLED_TTF: &[u8] = include_bytes!("icons/tabler/tabler-icons-filled.ttf");
+const OUTLINE_CSS: &str = include_str!("icons/tabler/tabler-icons.min.css");
+const FILLED_CSS: &str = include_str!("icons/tabler/tabler-icons-filled.min.css");
 
 /// The icon names in one of Tabler's style sheets, with their characters, in the sheet's order.
-pub fn names_in_css(css: &str) -> Vec<(String, char)> {
+fn names_in_css(css: &str) -> Vec<(String, char)> {
     let mut out = Vec::new();
     let mut rest = css;
     while let Some(i) = rest.find(".ti-") {
@@ -381,35 +294,44 @@ pub fn names_in_css(css: &str) -> Vec<(String, char)> {
 }
 
 /// One style of the Tabler pack: its font and names.
-struct Pack {
+pub struct Pack {
     font: FontVec,
+    /// In the pack's own order, for the icon picker.
+    pub list: Vec<(String, char)>,
     names: HashMap<String, char>,
 }
 
 impl Pack {
-    fn load(dir: &Path, font: &str, css: &str) -> Option<Self> {
-        let bytes = std::fs::read(dir.join(font)).ok()?;
-        let css = std::fs::read_to_string(dir.join(css)).ok()?;
-        let font = match FontVec::try_from_vec(bytes) {
-            Ok(f) => f,
-            Err(e) => {
-                log!("icons: {font}: {e}");
-                return None;
-            }
-        };
-        Some(Self {
-            font,
-            names: names_in_css(&css).into_iter().collect(),
-        })
+    fn read(font: &[u8], css: &str) -> Self {
+        let list = names_in_css(css);
+        Self {
+            font: FontVec::try_from_vec(font.to_vec()).expect("Tabler's font reads (tested)"),
+            names: list.iter().cloned().collect(),
+            list,
+        }
+    }
+
+    /// Read once, when an icon is first drawn or listed.
+    pub fn outline() -> &'static Self {
+        static PACK: OnceLock<Pack> = OnceLock::new();
+        PACK.get_or_init(|| Self::read(OUTLINE_TTF, OUTLINE_CSS))
+    }
+
+    pub fn filled() -> &'static Self {
+        static PACK: OnceLock<Pack> = OnceLock::new();
+        PACK.get_or_init(|| Self::read(FILLED_TTF, FILLED_CSS))
+    }
+
+    fn glyph(&self, name: &str) -> Option<(&FontVec, char)> {
+        let ch = *self.names.get(name)?;
+        has(&self.font, ch).then_some((&self.font, ch))
     }
 }
 
-/// The icon fonts this computer has.
+/// The icon fonts: this computer's own, and Tabler's.
 #[derive(Default)]
 pub struct Icons {
     system: Option<FontVec>,
-    outline: Option<Pack>,
-    filled: Option<Pack>,
 }
 
 /// The system's icon font: Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10
@@ -426,16 +348,9 @@ fn system_font() -> Option<FontVec> {
 }
 
 impl Icons {
-    pub fn load(config_dir: &Path) -> Self {
-        let dir = pack_dir(config_dir);
+    pub fn load() -> Self {
         Self {
             system: system_font(),
-            outline: Pack::load(&dir, "tabler-icons.ttf", "tabler-icons.min.css"),
-            filled: Pack::load(
-                &dir,
-                "tabler-icons-filled.ttf",
-                "tabler-icons-filled.min.css",
-            ),
         }
     }
 
@@ -463,24 +378,20 @@ impl Icons {
                     let ch = char::from_u32(c.windows)?;
                     has(f, ch).then_some((f, ch))
                 });
-                system.or_else(|| tabler(self.outline.as_ref(), c.tabler))
+                system.or_else(|| Pack::outline().glyph(c.tabler))
             }
-            IconName::Tabler { filled, name } => tabler(
-                if *filled { &self.filled } else { &self.outline }.as_ref(),
-                name,
-            ),
+            IconName::Tabler { filled, name } => if *filled {
+                Pack::filled()
+            } else {
+                Pack::outline()
+            }
+            .glyph(name),
         }
     }
 }
 
 fn has(f: &FontVec, ch: char) -> bool {
     f.glyph_id(ch).0 != 0
-}
-
-fn tabler<'a>(pack: Option<&'a Pack>, name: &str) -> Option<(&'a FontVec, char)> {
-    let p = pack?;
-    let ch = *p.names.get(name)?;
-    has(&p.font, ch).then_some((&p.font, ch))
 }
 
 #[cfg(test)]
@@ -503,24 +414,52 @@ mod tests {
         for name in ones.as_object().unwrap().keys() {
             assert!(solid(name).is_some(), "{name}");
         }
-        // Classic keys keep Tabler's own, so without the pack there's nothing to draw.
-        let none = Icons::load(Path::new("no-such-folder"));
+        // Classic keys keep Tabler's own.
+        let icons = Icons::load();
         let icon = IconName::parse("tabler:backpack").unwrap();
-        assert!(none.art(&icon, KeyStyle::Classic).is_none());
-        assert!(none.art(&icon, KeyStyle::Glow).is_some());
+        let art = |style| icons.art(&icon, style);
+        assert!(matches!(art(KeyStyle::Classic), Some(IconArt::Glyph(..))));
+        assert!(matches!(art(KeyStyle::Glow), Some(IconArt::Solid(_))));
     }
 
-    /// Run with MISTERHUB_GET_TABLER=<folder> to download the pack there, as Settings does.
     #[test]
-    fn the_pack_downloads() {
-        let Some(dir) = std::env::var_os("MISTERHUB_GET_TABLER") else {
-            return;
-        };
-        let dir = Path::new(&dir);
-        let started = std::time::Instant::now();
-        download_pack(dir).unwrap();
-        eprintln!("downloaded in {:?}", started.elapsed());
-        assert!(pack_installed(dir));
+    fn tabler_is_built_in_as_published() {
+        use sha2::{Digest, Sha256};
+        for (bytes, sha) in [
+            (
+                OUTLINE_TTF,
+                "8a50916a8e5aca826f27d5d5e469e0ea6c66d0bd39f39f3b5f87e28fa213713a",
+            ),
+            (
+                FILLED_TTF,
+                "209f8b15c350caace6cadb1f0fc6a36aa0c1b0b8a33d4a3fd4c0e85f4740a105",
+            ),
+            (
+                OUTLINE_CSS.as_bytes(),
+                "990f59426d86b94676c0e19582a41c4c856fdfff14e98cc148f95318a3f5520d",
+            ),
+            (
+                FILLED_CSS.as_bytes(),
+                "764950c726c727572e9bc56bb5c6f43b118f14e1c241e816ccc1fd2963835a33",
+            ),
+        ] {
+            let hash: String = Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(hash, sha);
+        }
+        // What the picker lists can be drawn.
+        for (pack, least) in [(Pack::outline(), 5000), (Pack::filled(), 1000)] {
+            assert!(pack.list.len() > least, "{}", pack.list.len());
+            for (name, _) in &pack.list {
+                assert!(pack.glyph(name).is_some(), "{name}");
+            }
+        }
+        // Where the system has no icon for a common one, Tabler does.
+        for c in COMMON {
+            assert!(Pack::outline().glyph(c.tabler).is_some(), "{}", c.name);
+        }
     }
 
     #[test]
@@ -569,7 +508,6 @@ mod tests {
     fn windows_draws_the_common_icons() {
         let icons = Icons {
             system: system_font(),
-            ..Default::default()
         };
         if icons.system.is_none() {
             return;
@@ -583,25 +521,5 @@ mod tests {
             missing.is_empty(),
             "not in this Windows' icon font: {missing:?}"
         );
-    }
-
-    /// Run with MISTERHUB_TABLER pointing at a folder holding the pack.
-    #[test]
-    fn tabler_has_every_fallback() {
-        let Some(dir) = std::env::var_os("MISTERHUB_TABLER") else {
-            return;
-        };
-        let pack = Pack::load(Path::new(&dir), "tabler-icons.ttf", "tabler-icons.min.css")
-            .expect("the pack loads");
-        assert!(pack.names.len() > 5000);
-        for c in COMMON {
-            let ch = pack.names.get(c.tabler).copied();
-            assert!(
-                ch.is_some_and(|ch| pack.font.glyph_id(ch).0 != 0),
-                "{} -> {}",
-                c.name,
-                c.tabler
-            );
-        }
     }
 }
