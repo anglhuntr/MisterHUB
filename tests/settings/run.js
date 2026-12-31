@@ -233,6 +233,20 @@ function helpers() {
     select({ t: 'key', i: 9 });
     window.MH.input({ t: 'failed', key: 9, text: '…' });
     await visit('a key with every look');
+    const rec = recordSteps(false);
+    await visit('the macro recorder');
+    S.macroRec.stop();
+    await visit('nothing recorded');
+    document.querySelector('.rec-row .btn').click();
+    S.macroRec.key(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA' }));
+    S.macroRec.stop();
+    await visit('a recording');
+    dialog.close();
+    await rec;
+    const row = keysInARow(false);
+    await visit('keys in a row');
+    dialog.close();
+    await row;
     for (const because of ['pinned', 'not_following', 'call', 'app', 'picked', 'home']) {
       window.MH.input({ t: 'why', why: { because, app: 'spotify' } });
       select({ t: 'none' });
@@ -249,7 +263,7 @@ function helpers() {
 }
 
 /** What is the same in every language: names, keys, colours, addresses, files. */
-const NAMES = /^(ms|media|play|zoom|(ctrl|shift|alt|win)\+[\w+]+|#[0-9A-F]{6}|\w+:(\/\/|\\).*|[\w-]+\.exe|toggle|light\.\w+|\{.*\}|spotify|Mic\/Aux|.*\n.*|OBS Studio|OBS|Home Assistant|MIDI|MisterHUB|MasterHUB|MasterCTRL|Stream Deck|Tabler Icons|Discord|Spotify|Claude.*|GitHub|Windows|macOS|Linux|English|Español|Français|Deutsch|日本語|简体中文)$/;
+const NAMES = /^(ctrl|ms|media|play|zoom|(ctrl|shift|alt|win)\+[\w+]+|#[0-9A-F]{6}|\w+:(\/\/|\\).*|[\w-]+\.exe|toggle|light\.\w+|\{.*\}|spotify|Mic\/Aux|.*\n.*|OBS Studio|OBS|Home Assistant|MIDI|MisterHUB|MasterHUB|MasterCTRL|Stream Deck|Tabler Icons|Discord|Spotify|Claude.*|GitHub|Windows|macOS|Linux|English|Español|Français|Deutsch|日本語|简体中文)$/;
 
 const TESTS = {
   async 'linking a phone and removing it'(page) {
@@ -864,6 +878,119 @@ const TESTS = {
       same(partOf(P(), 'dial').menu.length, 3, 'from its base');
       commit(() => { P().dial = { menu: [] }; });
       same([partOf(P(), 'dial').menu, finalDoc().profiles[2].dial], [[], { menu: [] }], 'without it');
+    });
+  },
+
+  async 'a macro’s step holds keys for the next ones'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => putKey(P(), 9, { key: 9, action: { macro: [{ keys: '' }, { game_keys: 'w' }, { wait: 200 }] } }));
+      select({ t: 'key', i: 9 });
+      const steps = () => keyOf(P(), 9).action.macro;
+      const step = (j) => document.querySelectorAll('#panel .step-row')[j];
+      const pick = (j, t) => {
+        const s = step(j).querySelector('select');
+        s.value = t;
+        s.dispatchEvent(new Event('change'));
+      };
+      pick(0, 'hold_keys');
+      const input = step(0).querySelector('input');
+      same([input.placeholder, input.getAttribute('aria-label')], ['ctrl', 'Keys to hold'], 'its box');
+      input.value = 'ctrl';
+      input.dispatchEvent(new Event('input'));
+      same(step(0).textContent.includes('while the next steps run'), true, 'says how long');
+      pick(2, 'let_go');
+      same(step(2).querySelector('select').value, 'let_go', 'still chosen');
+      const want = [{ hold_keys: 'ctrl' }, { game_keys: 'w' }, { let_go: 'all' }];
+      same(steps(), want, 'the steps');
+      same(steps().map(describeAction), ['Hold ctrl', 'Game: w', 'Let go of the keys'], 'in words');
+      await until(() => JSON.stringify(window.__config?.profiles[0].keys.find((k) => k.key === 9)?.action?.macro) === JSON.stringify(want), 'the save');
+      // Only a macro has something to let go of.
+      select({ t: 'key', i: 10 });
+      same([...document.querySelectorAll('#panel option')].some((o) => o.value === 'let_go'), false, 'not on a key');
+    });
+  },
+
+  async 'recordings become the steps MisterHUB’s import makes'(page) {
+    const cases = JSON.parse(fs.readFileSync(path.join(__dirname, 'recorded.json'), 'utf8'));
+    await page.open();
+    await page.run(`() => {
+      for (const c of ${JSON.stringify(cases)}) same(stepsFrom(c.events, c), c.steps, c.what);
+    }`);
+  },
+
+  async 'a macro is recorded'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => putKey(P(), 9, { key: 9, action: { macro: [{ keys: '' }] } }));
+      select({ t: 'key', i: 9 });
+      const steps = () => keyOf(P(), 9)?.action.macro;
+      const button = (text, inside = '#panel') => [...document.querySelectorAll(`${inside} button`)].find((b) => b.textContent.toLowerCase() === text.toLowerCase());
+      const press = (type, key, code, more = {}) => {
+        const e = new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true, ...more });
+        document.activeElement.dispatchEvent(e);
+        same(e.defaultPrevented, true, `${key} goes nowhere else`);
+      };
+      button('Record…').click();
+      await until(() => S.macroRec, 'the recorder');
+      // Enter came up from the press that opened it, which is no part of the recording.
+      press('keyup', 'Enter', 'Enter');
+      press('keydown', 'Control', 'ControlLeft');
+      for (const [k, code] of [['w', 'KeyW'], ['s', 'KeyS'], ['1', 'Numpad1']]) {
+        press('keydown', k, code, { ctrlKey: true });
+        press('keydown', k, code, { ctrlKey: true, repeat: true });
+        press('keyup', k, code, { ctrlKey: true });
+      }
+      press('keyup', 'Control', 'ControlLeft');
+      same([...document.querySelectorAll('.steps-shown li:not(.wait)')].map((x) => x.textContent), ['Hold ctrl', 'w', 's', 'num1'], 'shown as it goes');
+      press('keydown', 'Escape', 'Escape');
+      same([S.macroRec, document.activeElement.textContent.toLowerCase(), $('#modal').hidden], [null, 'record again', false], 'Esc only stops');
+      button('Keep my pauses', '#modal').click();
+      button('For a game', '#modal').click();
+      button('Add the steps', '#modal').click();
+      const want = [{ hold_keys: 'ctrl' }, { game_keys: 'w' }, { game_keys: 's' }, { game_keys: 'num1' }];
+      await until(() => steps().length > 1, 'the steps');
+      same(steps(), want, 'in place of the empty one');
+      // Given up on, it adds nothing and hears nothing more.
+      button('Record…').click();
+      await until(() => S.macroRec, 'the recorder again');
+      // Held since before it began, and let go where it wasn't heard.
+      press('keydown', 'a', 'KeyA', { shiftKey: true });
+      press('keyup', 'a', 'KeyA', { shiftKey: true });
+      press('keydown', 'b', 'KeyB');
+      same([...document.querySelectorAll('.steps-shown li:not(.wait)')].map((x) => x.textContent), ['Game: shift+a', 'Game: b'], 'the modifier too');
+      button('Cancel', '#modal').click();
+      await until(() => !S.macroRec && $('#modal').hidden, 'closed');
+      same(steps(), want, 'as it was');
+      // Another window in front: what's typed there is no part of it.
+      button('Record…').click();
+      await until(() => S.macroRec, 'the recorder once more');
+      window.dispatchEvent(new Event('blur'));
+      same([S.macroRec, button('Add the steps', '#modal').disabled], [null, true], 'stopped, with nothing to add');
+      button('Cancel', '#modal').click();
+    });
+  },
+
+  async 'keys in a row become steps'(page) {
+    await page.open();
+    await page.run(async () => {
+      commit(() => putKey(P(), 9, { key: 9, action: { macro: [{ game_keys: 'e' }] } }));
+      select({ t: 'key', i: 9 });
+      [...document.querySelectorAll('#panel button')].find((b) => b.textContent.toLowerCase() === 'keys in a row…').click();
+      const [keys, hold, pause] = document.querySelectorAll('#modal input');
+      const add = document.querySelector('#modal .btn.primary');
+      const type = (box, text) => { box.value = text; box.dispatchEvent(new Event('input')); };
+      same(add.disabled, true, 'nothing yet');
+      type(keys, 'w nokey');
+      same([add.disabled, document.querySelector('#modal .hint.bad')?.textContent.includes('nokey')], [true, true], 'what’s wrong');
+      type(keys, 'w, s  d');
+      type(hold, 'ctrl');
+      type(pause, '40');
+      same(document.querySelectorAll('.steps-shown li').length, 8, 'shown');
+      add.click();
+      await until(() => keyOf(P(), 9).action.macro.length > 1, 'the steps');
+      // The macro was for a game already.
+      same(keyOf(P(), 9).action.macro, [{ game_keys: 'e' }, { hold_keys: 'ctrl' }, { wait: 40 }, { game_keys: 'w' }, { wait: 40 }, { game_keys: 's' }, { wait: 40 }, { game_keys: 'd' }, { let_go: 'all' }], 'added after');
     });
   },
 

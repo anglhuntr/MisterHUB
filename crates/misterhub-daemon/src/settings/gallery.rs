@@ -566,8 +566,9 @@ impl Apart {
                         ("text", Json::String(_)) => self.types = true,
                         ("macro", Json::Array(steps)) => {
                             let mut opened = false;
+                            let mut held = Vec::new();
                             for s in any_app(steps) {
-                                opened |= combo(s).is_some_and(|k| opens_run_box(&k));
+                                opened |= presses(s, &mut held).is_some_and(|(_, opens)| opens);
                                 self.types |= !opened && s["text"].is_string();
                             }
                             self.opens |= opened;
@@ -596,10 +597,41 @@ fn combo(action: &Json) -> Option<Vec<enigo::Key>> {
     .and_then(|k| crate::actions::parse_combo(k).ok())
 }
 
-/// Whether `keys` open the Run box, the Start menu or Windows' search.
+/// The keys a macro's step presses, and whether they open the Run box: alone, or along with
+/// `held`, the keys that steps before it hold down. A step that lets go of those isn't counted
+/// on: it may be for another app only.
+fn presses(step: &Json, held: &mut Vec<enigo::Key>) -> Option<(Vec<enigo::Key>, bool)> {
+    let keys = combo(step)?;
+    let mut all = held.clone();
+    all.extend(&keys);
+    let opens = opens_run_box(&keys) || opens_run_box(&all);
+    if step["hold_keys"].is_string() {
+        *held = all;
+    }
+    Some((keys, opens))
+}
+
+/// Whether `keys`, pressed in this order, open the Run box, the Start menu or Windows' search.
+/// Windows acts as each goes down, by the Ctrl, Shift, Alt and Windows keys down by then.
 fn opens_run_box(keys: &[enigo::Key]) -> bool {
     use enigo::Key;
-    // Ctrl+Esc opens the Start menu, as the Windows key does.
+    let mut with: Vec<Key> = Vec::new();
+    for &k in keys {
+        match k {
+            Key::Control | Key::Shift | Key::Alt | Key::Meta => {
+                if !with.contains(&k) {
+                    with.push(k);
+                }
+            }
+            // Ctrl+Esc opens the Start menu, as the Windows key does.
+            Key::Escape if with == [Key::Control] => return true,
+            Key::Unicode(c) if with == [Key::Meta] && "qrsx".contains(c.to_ascii_lowercase()) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    // Whatever the order, those keys and no others count, and so does the Windows key alone.
     let start = keys.len() == 2 && keys.contains(&Key::Control) && keys.contains(&Key::Escape);
     start
         || keys.contains(&Key::Meta)
@@ -864,9 +896,10 @@ fn review_macro(steps: &[Json], out: &mut Vec<Json>) {
     let mut opened = false;
     // Everything typed since the last Enter, or since the Run box opened.
     let mut typed = String::new();
+    let mut held = Vec::new();
     for s in any_app(steps) {
-        if let Some(keys) = combo(s) {
-            if opens_run_box(&keys) {
+        if let Some((keys, opens)) = presses(s, &mut held) {
+            if opens {
                 opened = true;
                 typed.clear();
             } else if opened
@@ -1444,6 +1477,33 @@ mod tests {
     }
 
     #[test]
+    fn keys_a_step_holds_count_with_the_ones_after() {
+        for steps in [
+            json!([{ "hold_keys": "win" }, { "keys": "r" }, { "text": "x.exe" }]),
+            json!([{ "hold_keys": "ctrl" }, { "keys": "esc" }, { "text": "x.exe" }]),
+            json!([{ "hold_keys": "f13" }, { "hold_keys": "ctrl" }, { "wait": 9 },
+                { "game_keys": "esc" }, { "let_go": "all" }, { "text": "x.exe" }]),
+            // Letting go for some other app hides nothing.
+            json!([{ "hold_keys": "ctrl" }, { "by_app": { "zoom": { "let_go": "all" } } },
+                { "keys": "esc" }, { "text": "x.exe" }]),
+            // Windows acts on the keys as they go down, whatever is pressed after.
+            json!([{ "keys": "win+r+shift" }, { "text": "x.exe" }]),
+        ] {
+            let got = macro_dangers(steps.clone());
+            assert!(
+                got.iter().any(|t| t.contains("types “x.exe”")),
+                "{steps}: {got:?}"
+            );
+        }
+        let key = |action: Json| json!({ "name": "a", "keys": [{ "key": 0, "action": action }] });
+        let apart = review(&[
+            key(json!({ "macro": [{ "hold_keys": "ctrl" }, { "keys": "esc" }] })),
+            key(json!({ "text": "x.exe" })),
+        ]);
+        assert!(apart.iter().any(|r| r["level"] == "danger"), "{apart:?}");
+    }
+
+    #[test]
     fn steps_in_between_dont_hide_a_typed_command() {
         let long = format!("{} | sh", "x".repeat(80));
         for steps in [
@@ -1463,6 +1523,8 @@ mod tests {
             json!([{ "keys": "shift" }, { "wait": 40 }, { "keys": "shift" }]),
             json!([{ "keys": "win+shift+s" }, { "wait": 40 }, { "keys": "enter" }]),
             json!([{ "text": "hello" }, { "volume": 0 }, { "keys": "enter" }]),
+            json!([{ "hold_keys": "ctrl" }, { "game_keys": "w" }, { "game_keys": "s" }]),
+            json!([{ "hold_keys": "ctrl+shift" }, { "keys": "esc" }, { "text": "hello" }]),
         ] {
             let got = macro_dangers(steps);
             assert!(got.is_empty(), "{got:?}");

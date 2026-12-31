@@ -86,8 +86,23 @@ from a terminal, it prints its log there too.
 - Push to talk: `{ hold_keys = "f13" }` holds keys down for as long as you hold the key, the
   knob or the dial. Give the app the same keys. They go up when you let go, and also when the
   profile or page changes, the module is unplugged, the hub goes dark or MisterHUB stops, so
-  nothing stays stuck. A control that holds keys has no `hold` or `double` of its own, and a
-  macro can't hold keys.
+  nothing stays stuck. A control that holds keys has no `hold` or `double` of its own.
+- Holding a key during a macro: as a step, `hold_keys` keeps its keys down while the steps after
+  it run, for a menu that's only open while a key is held:
+  `{ macro = [{ hold_keys = "ctrl" }, { wait = 100 }, { game_keys = "w" }, { game_keys = "s" }] }`.
+  They go up when the macro ends, or sooner at `{ let_go = "all" }`. A macro runs to its end even
+  if the profile changes meanwhile, and what it holds stays down until then; when the hub goes
+  dark or MisterHUB stops, both end at once. If the keys can't be held, the rest of the macro is
+  left out. In Settings the steps are **Keys held down** and **Let go of the keys**. Many online
+  games don't allow macros: check the game's rules first.
+- Stopping a macro: press the same key, knob or dial again while its macro runs. The rest of it
+  is dropped, and the keys it holds go up. The press after that starts it from the beginning.
+- Making a macro in Settings: pick **Several steps**, then **Record…** and press the keys. Esc
+  stops. Keys held down for others are held in the macro too, and the pauses between them are
+  kept unless you turn that off. It hears keys only in that window while it says it's recording,
+  and not the ones Windows keeps for itself, such as those with the Windows key. **Keys in a
+  row…** makes steps from a list you type, such as `w s d a w`, with a key held down meanwhile if
+  you like. Turn on **For a game** to have the keys pressed as game hotkeys.
 - Asking first: a key with `confirm = true` (**Ask before it does it**) shows "Press again" on
   the first press, and does what it does only when pressed again within 4 seconds. `hold` and
   `double` aren't asked about.

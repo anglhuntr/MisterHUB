@@ -1371,8 +1371,11 @@ pub enum Action {
     GameKeys(String),
     /// Hold a key combination for as long as the control is held down, as push-to-talk needs:
     /// `hold_keys = "ctrl+shift+m"`. It has the press to itself: with it, `hold` and `double` do
-    /// nothing. Run any other way, it's a short press.
+    /// nothing. Run any other way, it's a short press. As a step of a macro it holds the keys
+    /// down while the steps after it run, until the macro ends or a [`Self::LetGo`].
     HoldKeys(String),
+    /// Inside a macro: let go of the keys it holds down before it ends (`let_go = "all"`).
+    LetGo(LetGo),
     /// Seek in what's playing by this many seconds (negated anticlockwise).
     Seek(i32),
     /// A countdown: `timer = 25` starts 25 minutes, or pauses or resumes the one going;
@@ -1464,6 +1467,13 @@ impl Action {
         let all = format!("{self:?}");
         all.split(['(', ' ', '{']).next().unwrap_or("").to_owned()
     }
+}
+
+/// See [`Action::LetGo`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LetGo {
+    All,
 }
 
 /// See [`Action::Close`].
@@ -2911,6 +2921,9 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         Action::Wait(_) if !in_macro => {
             return Err("wait only works inside a macro".into());
         }
+        Action::LetGo(_) if !in_macro => {
+            return Err("let_go only works inside a macro".into());
+        }
         Action::Wait(ms) if *ms > WAIT_MAX_MS => {
             return Err(format!("wait {ms} is over {WAIT_MAX_MS} ms"));
         }
@@ -2935,9 +2948,6 @@ fn check_action(a: &Action, profiles: &[&str], in_macro: bool) -> Result<(), Str
         }
         Action::GameKeys(combo) => {
             crate::actions::parse_combo(combo)?;
-        }
-        Action::HoldKeys(_) if in_macro => {
-            return Err("hold_keys can't be a step: it lasts as long as the press".into());
         }
         Action::HoldKeys(combo) => {
             crate::actions::parse_combo(combo)?;
@@ -3324,8 +3334,12 @@ mod tests {
     fn keys_are_held_by_a_press_only() {
         assert!(action(r#"{ hold_keys = "ctrl+shift+m" }"#).is_ok());
         assert!(action(r#"{ hold_keys = "nokey" }"#).is_err());
-        // A step is over at once: nothing would hold them.
-        assert!(action(r#"{ macro = [{ hold_keys = "f13" }] }"#).is_err());
+        // In a macro they're held for its next steps instead.
+        assert!(
+            !action(r#"{ macro = [{ hold_keys = "f13" }] }"#)
+                .unwrap()
+                .holds()
+        );
         // Which app is in front may decide.
         assert!(action(r#"{ by_app = { discord = { hold_keys = "f13" } } }"#).is_ok());
     }
@@ -4064,12 +4078,28 @@ mod tests {
                 Action::Text("done".into())
             ]))
         );
+        // A step can hold keys down for the ones after it.
+        let held = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=1\n\
+                    action={macro=[{hold_keys='ctrl'},{game_keys='w'},{let_go='all'}]}";
+        assert_eq!(
+            Config::parse(held).unwrap().profiles[0]
+                .key(1)
+                .unwrap()
+                .action,
+            Some(Action::Macro(vec![
+                Action::HoldKeys("ctrl".into()),
+                Action::GameKeys("w".into()),
+                Action::LetGo(LetGo::All),
+            ]))
+        );
         assert_eq!(cfg.timing.hold().as_millis(), 700);
         assert_eq!(cfg.timing.double().as_millis(), 300);
 
         let p = "[[profiles]]\nname='a'\n[[profiles.keys]]\nkey=1\n";
         for (bad, why) in [
             ("action={wait=100}", "only works inside a macro"),
+            ("action={let_go='all'}", "only works inside a macro"),
+            ("action={macro=[{hold_keys='ctrl+nope'}]}", "nope"),
             ("action={macro=[]}", "no steps"),
             ("action={macro=[{macro=[{text='x'}]}]}", "another macro"),
             ("hold={macro=[{wait=20000}]}", "over 10000"),

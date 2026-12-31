@@ -283,6 +283,7 @@ impl Runner {
                 let ports = m.input.all().iter().map(|p| p.0).collect();
                 crate::brightness::switch_input(m.monitor, ports);
             }
+            Action::LetGo(_) => self.let_go(Control::Macro),
             // With nothing to hold them, the keys are pressed and let go.
             Action::GameKeys(combo) | Action::HoldKeys(combo) => {
                 let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
@@ -384,6 +385,19 @@ impl Runner {
     /// Hold down the keys of `combo` until `by` is let go ([`Self::let_go`]).
     pub fn hold(&mut self, by: Control, combo: &str) -> anyhow::Result<()> {
         self.let_go(by);
+        self.hold_too(by, combo)
+    }
+
+    /// Hold down the keys of `combo` for the rest of the macro, along with those it holds
+    /// already.
+    pub fn hold_for_macro(&mut self, combo: &str) -> anyhow::Result<()> {
+        self.hold_too(Control::Macro, combo)?;
+        // A game that checks the keyboard once a frame has to see them down before the next key.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        Ok(())
+    }
+
+    fn hold_too(&mut self, by: Control, combo: &str) -> anyhow::Result<()> {
         let keys = parse_combo(combo).map_err(|e| anyhow!(e))?;
         #[cfg(windows)]
         let keys = codes(&keys)?;
@@ -458,6 +472,13 @@ impl Runner {
         return self.is_held(k);
     }
 
+    /// Let go of every key held down, but for those a macro holds while it runs.
+    pub fn let_go_controls(&mut self) {
+        while let Some((by, _)) = self.held.iter().find(|(c, _)| *c != Control::Macro) {
+            self.let_go(*by);
+        }
+    }
+
     /// Let go of every key held down.
     pub fn let_go_all(&mut self) {
         while let Some((by, _)) = self.held.first() {
@@ -468,6 +489,13 @@ impl Runner {
     /// Whether `by` holds keys down now.
     pub fn is_holding(&self, by: Control) -> bool {
         self.held.iter().any(|(c, _)| *c == by)
+    }
+
+    /// The keys `by` holds down now.
+    #[cfg(all(test, windows))]
+    pub fn held_by(&self, by: Control) -> Vec<Held> {
+        let of = self.held.iter().filter(|(c, _)| *c == by);
+        of.flat_map(|(_, keys)| keys.clone()).collect()
     }
 
     /// The controls that hold keys down now.
