@@ -29,7 +29,7 @@ tao = "0.38.0"
 toml = "1.2.3"
 toml_edit = "0.25.21"
 tungstenite = { version = "0.30.0", features = ["native-tls"] }
-tray-icon = "0.28.0"
+tray-icon = "0.29.0"
 wry = "0.58.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
